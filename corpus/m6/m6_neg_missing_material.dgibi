@@ -1,0 +1,10 @@
+* Negative case: a stiffness needs the Young modulus of its material.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'SEG2';
+A = 0. 0.;
+B = 1.4 0.;
+L = DROI 2 A B;
+MO = MODE L 'MECANIQUE' 'ELASTIQUE' 'BARR';
+MA = MATE MO 'SECT' 2.E-4;
+K = RIGI MO MA;
+FIN;

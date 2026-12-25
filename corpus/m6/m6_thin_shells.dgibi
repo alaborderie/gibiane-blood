@@ -1,0 +1,61 @@
+* Thin shells whose exact answer the elements hold. SI units.
+OPTI 'ECHO' 0;
+* COQ2 in revolution: open cylinder, R = 0.6, H = 0.01, inner pressure 2.E5.
+* u = p R**2 / (E H), N22 = p R, no axial force, height less by NU u Z / R.
+OPTI 'DIME' 2 'ELEM' 'SEG2' 'MODE' 'AXIS';
+A = 0.6 0.;
+B = 0.6 0.4;
+LC = DROI 4 B A;
+MC = MODE LC 'MECANIQUE' 'ELASTIQUE' 'COQ2';
+AC = MATE MC 'YOUN' 7.2E10 'NU' 0.25 'EPAI' 0.01;
+FC = PRES 'COQU' MC 2.E5 'NORM';
+BC = BLOQ 'UZ' A;
+UC = RESO ((RIGI MC AC) ET BC) FC;
+U1 = EXTR UC 'UR' B;
+MESS 'RESULT_COQ2_UR' U1;
+U2 = EXTR UC 'UZ' B;
+MESS 'RESULT_COQ2_UZ' U2;
+SC = SIGM MC AC UC;
+N1 = EXTR SC 'N22' 1 1 1;
+MESS 'RESULT_COQ2_N22' N1;
+* Flat plate 1.2 x 0.3, H = 0.02, clamped at x = 0, in TRI3. With NU = 0 a
+* moment m per unit of width at the end bends it as a circle:
+* D = E H**3 / 12, w = m X**2 / (2 D), slope m X / D.
+OPTI 'DIME' 3 'ELEM' 'QUA4' 'MODE' 'TRID';
+P1 = 0. 0. 0.;
+P2 = 1.2 0. 0.;
+P3 = 1.2 0.3 0.;
+P4 = 0. 0.3 0.;
+SP = CHAN 'TRI3' ((DROI 4 P1 P2) TRAN 1 (0. 0.3 0.));
+Q3 = SP POIN 'PROC' P3;
+E1 = SP POIN 'DROI' P1 P4;
+E2 = SP POIN 'DROI' P2 P3;
+MD = MODE SP 'MECANIQUE' 'ELASTIQUE' 'DKT';
+AD = MATE MD 'YOUN' 6.E10 'NU' 0. 'EPAI' 0.02;
+BD = BLOQ 'DEPL' 'ROTA' E1;
+* m = 100 N: 30 N.m in all shared by the two corners, about -y to bend upwards.
+UD = RESO ((RIGI MD AD) ET BD) (MOME 'MY' -30. E2);
+W1 = EXTR UD 'UZ' P2;
+MESS 'RESULT_DKT_W' W1;
+T1 = EXTR UD 'RY' Q3;
+MESS 'RESULT_DKT_RY' T1;
+* M11 + M22 is m in every direction of the axes, negative as the upper side
+* is pressed.
+SD = CHAN 'CHPO' MD (SIGM MD AD UD);
+S1 = (EXTR SD 'M11' P2) + (EXTR SD 'M22' P2);
+MESS 'RESULT_DKT_MOMENT' S1;
+* The same plate in COQ3, pulled by 6000 N per unit of width: u = n X / (E H),
+* then bent as above.
+MT = MODE SP 'MECANIQUE' 'ELASTIQUE' 'COQ3';
+AT = MATE MT 'YOUN' 6.E10 'NU' 0. 'EPAI' 0.02;
+KT = (RIGI MT AT) ET BD;
+UT = RESO KT (FORC 'FX' 1800. E2);
+U3 = EXTR UT 'UX' Q3;
+MESS 'RESULT_COQ3_UX' U3;
+ST = CHAN 'CHPO' MT (SIGM MT AT UT);
+S2 = (EXTR ST 'N11' P2) + (EXTR ST 'N22' P2);
+MESS 'RESULT_COQ3_FORCE' S2;
+UB = RESO KT (MOME 'MY' -30. E2);
+W3 = EXTR UB 'UZ' Q3;
+MESS 'RESULT_COQ3_W' W3;
+FIN;

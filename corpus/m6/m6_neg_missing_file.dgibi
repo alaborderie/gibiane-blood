@@ -1,0 +1,4 @@
+* Negative case: the data directory is given but holds no such file.
+OPTI 'ECHO' 0;
+T = LIRE 'CSV' 'm6_nowhere.csv';
+FIN;

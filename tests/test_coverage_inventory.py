@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "check_coverage_inventory.py"
@@ -138,7 +139,7 @@ class CoverageInventoryTest(unittest.TestCase):
         result = run_script(REPO, "--check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "373 items (0 passed, 0 failed, 206 blocked, 167 untested)",
+            "373 items (0 passed, 0 failed, 208 blocked, 165 untested)",
             result.stdout)
 
     def test_dropping_items_below_minimum_fails(self):
@@ -564,7 +565,7 @@ class CoverageInventoryTest(unittest.TestCase):
                        f"{counts['failed']} | {counts['blocked']} | "
                        f"{counts['untested']} | {len(items)} |")
                 self.assertIn(row, text)
-            self.assertIn("| **total** | 0 | 0 | 206 | 167 | 373 |", text)
+            self.assertIn("| **total** | 0 | 0 | 208 | 165 | 373 |", text)
             self.assertIn("0/373 (0.0%)", text)
             self.assertIn("1,578", text)
             self.assertIn("1,457", text)
@@ -979,6 +980,229 @@ class Wave56Test(unittest.TestCase):
         self.check("meshing/DINI_DFIN", False, "S = L TRAN 3 (0. 1.);")
 
 
+# item -> the m6 decks that exercise it: every item written for this corpus.
+M6 = {
+    **{f"language/{n}": ["m6_lang_surface"] for n in (
+        "SAUT", "operator_shadowing", "MOT", "TAN", "ATG", "TEMP")},
+    **{f"meshing/{n}": ["m6_mesh_ops"] for n in (
+        "SURF", "ROTA", "PAVE", "CONT", "INTE", "MOIN", "HOMO", "SYME",
+        "TOUR", "DEPL_move", "DENS")},
+    **{f"meshing/{n}": ["m6_mesh_shapes"] for n in (
+        "CU20", "TET4", "TE10", "PRI6")},
+    "meshing/CHAN": ["m6_mesh_shapes", "m6_thin_shells"],
+    "meshing/MANU": ["m6_mesh_shapes", "m6_neg_invalid_mesh"],
+    "operators/XTY": ["m6_capa_diffusion", "m6_field_table"],
+    "operators/PVEC": ["m6_field_table"],
+    "operators/INDE": ["m6_field_table"],
+    "linear_mechanics/INVA": ["m6_field_table"],
+    "thermal/CAPA": ["m6_capa_diffusion"],
+    "couplings/diffusion_species": ["m6_capa_diffusion"],
+    "operators/MANU_CHML": ["m6_hand_fields"],
+    "operators/CHAN_CHAM": ["m6_hand_fields", "m6_neg_incompatible_supports"],
+    "materials/VMIS_kinematic": ["m6_kinematic_plasticity"],
+    **{f"linear_mechanics/{n}": ["m6_thin_shells"] for n in (
+        "COQ2", "COQ3", "DKT")},
+    "dynamics/VIBR_simultaneous": ["m6_vibr_modes"],
+    "dynamics/VIBR_interval": ["m6_vibr_modes"],
+    **{f"negative/{n}": [f"m6_neg_{n}"] for n in (
+        "missing_material", "incompatible_supports", "missing_file",
+        "invalid_mesh")},
+}
+
+
+class M6Test(unittest.TestCase):
+    """The detectors of the Milestone 6 items, on the decks that carry them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = mapper()
+        cls.decks = {
+            path.stem: cls.module.Deck(path.stem, path.read_text("utf-8"))
+            for path in sorted((REPO / "corpus/m6").glob("*.dgibi"))}
+
+    def found(self, key, text):
+        return bool(self.module.DETECTORS[key](self.module.Deck("x", text)))
+
+    def test_each_item_is_found_in_its_decks_only(self):
+        for key, expected in M6.items():
+            with self.subTest(item=key):
+                self.assertEqual(
+                    [name for name, deck in self.decks.items()
+                     if self.module.DETECTORS[key](deck)], expected)
+
+    def test_every_operator_of_the_decks_reaches_an_item(self):
+        for name, deck in self.decks.items():
+            reached = {self.module.four(key.split("/")[1])
+                       for key, found in self.module.DETECTORS.items()
+                       if found(deck)}
+            with self.subTest(deck=name):
+                self.assertFalse(deck.unparsed)
+                self.assertFalse(deck.ambiguous)
+                self.assertEqual(
+                    deck.ops & self.module.READER.OPERATORS - reached, set())
+
+    def test_integration_of_a_field_is_not_claimed(self):
+        # Blood integrates curves only: `INTG` of an MCHAML does not ship.
+        items = ledger_and_items(load_coverage(REPO))[1]
+        self.assertNotIn("operators/INTG", self.module.DETECTORS)
+        self.assertEqual(items["operators/INTG"]["status"], "untested")
+        self.assertFalse(any("INTG" in d.ops for d in self.decks.values()))
+
+    def test_fields_and_supports_are_no_meshes(self):
+        for key, text, expected in (
+                ("MANU", "V = MANU 'TRI3' A B C;", True),
+                ("MANU", "V = MANU 'CHPO' S 'UX' 1.;", False),
+                ("MANU", "V = MANU 'CHML' MO 'X' 1.;", False),
+                ("MANU", "K = MANU 'RIGI' S L P;", False),
+                ("CHAN", "V = CHAN 'QUADRATIQUE' S;", True),
+                ("CHAN", "V = CHAN 'CHPO' MO S;", False),
+                ("CHAN", "V = CHAN 'NOEUD' MO S;", False)):
+            with self.subTest(text=text):
+                self.assertIs(self.found(f"meshing/{key}", text), expected)
+
+    def test_manu_is_told_by_its_first_argument(self):
+        head = "OPTI 'DIME' 2;\nA = 0. 0.;\n"
+        for key, text, expected in (
+                ("meshing/MANU", "V = MANU 'CHPO' A 'TRI3' 1.;", False),
+                ("meshing/TRI3", "V = MANU 'CHPO' A 'TRI3' 1.;", False),
+                ("meshing/MANU", "V = MANU 'TRI3' A A A;", True),
+                ("meshing/TRI3", "V = MANU ('tri3') A A A;", True),
+                ("operators/MANU_CHPO", "V = MANU 'CHPO' A 'CHML' 1.;", True),
+                ("operators/MANU_CHML", "V = MANU 'CHPO' A 'CHML' 1.;", False),
+                ("operators/MANU_CHPO", "V = MANU 'CHML' A 'CHPO' 1.;", False),
+                ("operators/MANU_CHML", "V = MANU 'RIGI' A 'CHML' 1.;", False),
+                ("meshing/MANU", "V = MANU 'RIGI' A 'TRI3' 1.;", False)):
+            with self.subTest(item=key, text=text):
+                self.assertIs(self.found(key, head + text), expected)
+
+    def test_hiding_needs_a_reachable_call(self):
+        body = "DEBP ABS X*'FLOTTANT';\nY = X + 1.;\nFINP Y;\n"
+        dorm = "DEBP DORM;\nV = ABS 2.;\nFINP;\n"
+        for text, expected in (
+                (dorm, set()),
+                ("DEBP CALL;\nV = ABS 2.;\nFINP;\nCALL;", {"ABS"}),
+                (dorm + "DEBP MID;\nDORM;\nFINP;", set()),
+                (dorm + "DEBP MID;\nDORM;\nFINP;\nMID;", {"ABS"}),
+                ("SI FAUX;\nV = ABS 2.;\nFINS;", set()),
+                (dorm + "SI FAUX;\nDORM;\nFINS;", set()),
+                ("SI (VRAI);\nSINON;\nV = ABS 2.;\nFINS;", set()),
+                ("SI VRAI;\nV = ABS 2.;\nFINS;", {"ABS"}),
+                ("SI FAUX;\nSINON;\nV = ABS 2.;\nFINS;", {"ABS"}),
+                ("FAUX = VRAI;\nSI FAUX;\nV = ABS 2.;\nFINS;", {"ABS"}),
+                ("REPE B 2;\nV = ABS 2.;\nFIN B;", {"ABS"})):
+            with self.subTest(text=text):
+                deck = self.module.Deck("x", body + text + "\nFIN;")
+                self.assertFalse(deck.unparsed)
+                self.assertEqual(deck.hiding, expected)
+                self.assertIs(self.found("language/operator_shadowing",
+                                         body + text), bool(expected))
+
+    def test_hiding_follows_execution_order(self):
+        head = ("DEBP A;\nV = ABS 2.;\nMESS 'VALUE' V;\nFINP;\nA;\n"
+                "DEBP ABS X*'FLOTTANT';\nY = X + 1.;\nFINP Y;\n")
+        taken = "SI FAUX;\nA;\nFINS;"
+        for text, expected in (
+                (taken + "\nFAUX = VRAI;", set()),
+                ("REPE B 0;\nA;\nFIN B;", set()),
+                ("FAUX = VRAI;\n" + taken, {"ABS"}),
+                ("REPE B 1;\nA;\nFIN B;", {"ABS"}),
+                ("REPE B 2;\nA;\nFIN B;", {"ABS"}),
+                ("A;", {"ABS"}),
+                # Below zero only QUIT ends the loop.
+                ("REPE B -1;\nA;\nQUIT B;\nFIN B;", {"ABS"}),
+                # A second turn sees what the first one assigned.
+                (f"REPE B 2;\n{taken}\nFAUX = VRAI;\nFIN B;", {"ABS"}),
+                (f"REPE B 1;\n{taken}\nFAUX = VRAI;\nFIN B;", set()),
+                ("SI FAUX;\nFAUX = VRAI;\nFINS;\n" + taken, set()),
+                ("SI VRAI;\nFAUX = VRAI;\nFINS;\n" + taken, {"ABS"}),
+                ("REPE B 0;\nFAUX = VRAI;\nFIN B;\n" + taken, set()),
+                # An assignment in a procedure stays local to the call.
+                (f"DEBP P;\nFAUX = VRAI;\nFINP;\nP;\n{taken}", set()),
+                (f"DEBP P;\nFAUX = VRAI;\n{taken}\nFINP;\nP;", {"ABS"})):
+            with self.subTest(text=text):
+                deck = self.module.Deck("x", head + text + "\nFIN;")
+                self.assertFalse(deck.unparsed)
+                self.assertEqual(deck.hiding, expected)
+
+    def test_hiding_reaches_a_fixed_point(self):
+        """The bundled engine runs `ABS` in each deck expected to hide it."""
+        head = "DEBP ABS X*'FLOTTANT';\nY = X + 1.;\nFINP Y;\n"
+        call = "V = ABS 2.;\nMESS 'VALUE' V;\n"
+        # Turn 1 assigns FAUX, turn 2 VRAI, and turn 3 alone calls ABS.
+        turns = (f"SI VRAI;\nSINON;\n{call}FINS;\n"
+                 "SI FAUX;\nVRAI = F;\nFINS;\nFAUX = VRAI;\n")
+        loop = "F = FAUX;\nREPE B {};\n" + turns + "FIN B;"
+        # The inner call of P alone sees FAUX assigned.
+        again = (f"DEBP P;\nSI FAUX;\n{call}SINON;\nFAUX = VRAI;\nP;\nFINS;\n"
+                 "FINP;\nP;")
+        for text, expected in (
+                (loop.format(3), {"ABS"}),
+                (loop.format(2), set()),
+                (loop.format(-1).replace(
+                    "FIN B;", "SI (&B EGA 3);\nQUIT B;\nFINS;\nFIN B;"), {"ABS"}),
+                ("F = FAUX;\nREPE A 1;\nREPE B 3;\n" + turns
+                 + "FIN B;\nFIN A;", {"ABS"}),
+                (f"DEBP P;\nF = FAUX;\nREPE B 3;\n{turns}FIN B;\nFINP;\nP;",
+                 {"ABS"}),
+                (again, {"ABS"}),
+                ("DEBP P;\nP;\nFINP;\nP;", set()),
+                ("DEBP P;\nFAUX = VRAI;\nP;\nFINP;\nP;", set())):
+            with self.subTest(text=text):
+                deck = self.module.Deck("x", head + text + "\nFIN;")
+                self.assertFalse(deck.unparsed)
+                self.assertEqual(deck.hiding, expected)
+
+    def test_sibling_calls_share_the_states_walked(self):
+        """P0..Pn, each calling the next twice, Pn calling P0 again."""
+        deck = self.module.Deck
+        head = "DEBP ABS X*'FLOTTANT';\nY = X + 1.;\nFINP Y;\n"
+        # QUIT also sends each call through `settings`.
+        for leave in ("", "REPE B 1;\nQUIT B;\nFIN B;\n"):
+            for n in (6, 20):
+                chain = "".join(f"DEBP P{i};\nP{i + 1};\nP{i + 1};\nFINP;\n"
+                                for i in range(n))
+                last = (f"DEBP P{n};\nV = ABS 2.;\nSI FAUX;\nVRAI = FAUX;\n"
+                        "FINS;\nFAUX = VRAI;\nP0;\nFINP;\n")
+                calls = {"_follow": 0, "settings": 0}
+
+                def counted(name, real):
+                    def wrapper(*args, **kwargs):
+                        calls[name] += 1
+                        # Fails at once rather than after 2**n calls.
+                        self.assertLess(calls[name], 50 * n * n)
+                        return real(*args, **kwargs)
+                    return wrapper
+
+                names = deck._follow.__globals__
+                with self.subTest(n=n, leave=leave), \
+                        mock.patch.object(deck, "_follow", counted(
+                            "_follow", deck._follow)), \
+                        mock.patch.dict(names, settings=counted(
+                            "settings", names["settings"])):
+                    walked = deck("x", head + chain + last + leave
+                                  + "P0;\nFIN;")
+                    self.assertFalse(walked.unparsed)
+                    self.assertEqual(walked.hiding, {"ABS"})
+                    self.assertLess(calls["_follow"], 20 * n)
+
+    def test_hiding_needs_a_call_to_the_procedure(self):
+        key = "language/operator_shadowing"
+        body = "DEBP ABS X*'FLOTTANT';\nY = X + 1.;\nFINP Y;\n"
+        self.assertTrue(self.found(key, body + "V = ABS 2.;"))
+        self.assertFalse(self.found(key, "V = ABS 2.;\n" + body))
+        self.assertFalse(self.found(key, body.replace("ABS", "ABC1")
+                                    + "V = ABC1 2.;"))
+
+    def test_plastic_laws_are_told_apart(self):
+        law = "M = MODE L 'MECANIQUE' 'ELASTIQUE' 'PLASTIQUE' '{}' 'BARR';"
+        for word, item in (("CINEMATIQUE", "kinematic"),
+                           ("ISOTROPE", "isotropic")):
+            for name in ("kinematic", "isotropic"):
+                with self.subTest(word=word, item=name):
+                    self.assertIs(self.found(f"materials/VMIS_{name}",
+                                             law.format(word)), name == item)
+
+
 class OptiOrderTest(unittest.TestCase):
     """OPTI is read as keyword/value pairs, SVG output in execution order.
 
@@ -1049,6 +1273,22 @@ class OptiOrderTest(unittest.TestCase):
                 "DEBP P;\n" + on + call + "FINP;",
                 "DEBP P;\n" + call + "FINP;\nP;\n" + on,
                 on + "DEBP P;\n" + off + "FINP;\nP;\n" + call)
+
+    def test_a_second_call_is_read_from_the_setting_it_starts_with(self):
+        key, draw = "visualization/TRAC", "TRAC S;\n"
+        shows = "DEBP P;\n" + draw + "FINP;\n"
+        self.check(key, True, shows + "P;\n" + self.ON + "P;",
+                   "DEBP P;\nFINP;\n" + self.ON + "P;\nP;\n" + draw)
+
+    def test_a_cut_recursion_is_not_reused_outside_it(self):
+        """`C` walked inside `A` skips `A`; `C` called directly does not."""
+        key, draw = "visualization/TRAC", "TRAC S;\n"
+        c = "DEBP C; OPTI 'TRAC' 'X'; A; " + draw + self.ON + "FINP;\n"
+        calls = "SI FAUX; A; C; FINS;"
+        self.check(key, False, "DEBP A; C; FINP;\n" + c + calls,
+                   # The same, through a DAG whose leaf sets the option.
+                   "DEBP T; " + self.ON + "FINP;\n"
+                   "DEBP A; B; B; FINP;\nDEBP B; T; C; C; FINP;\n" + c + calls)
 
     def test_infix_opti_reads_its_left_operand(self):
         key, draw = "visualization/TRAC", "TRAC S;\n"

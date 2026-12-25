@@ -1,12 +1,12 @@
 # Couverture de Gibiane Blood
 
-Révision source `c3e14387f5818dd0d961567b6dd5d7da9ba8ef3e`. [Inventaire](inventory/gibiane_coverage.json) · [Détail par domaine](inventory/COVERAGE.md)
+Révision source `97d7c395fe3350b779227988bed5cc7a130c7ee6`. [Inventaire](inventory/gibiane_coverage.json) · [Détail par domaine](inventory/COVERAGE.md)
 
 | Statut | Nombre |
 |---|---:|
 | Comparés à Cast3M | 0 |
-| Comparaison bloquée | 206 |
-| Non testés | 167 |
+| Comparaison bloquée | 208 |
+| Non testés | 165 |
 | En échec | 0 |
 | Exclus | 0 |
 | **Total** | **373** |

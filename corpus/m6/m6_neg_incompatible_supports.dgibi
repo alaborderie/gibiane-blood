@@ -1,0 +1,12 @@
+* Negative case: two fields that do not stand at the same points of the elements
+* cannot be added.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'DEFO';
+A = 0. 0.;
+B = 1.6 0.;
+V = (DROI 2 A B) TRAN 1 (0. 0.5);
+MO = MODE V 'MECANIQUE' 'ELASTIQUE';
+G1 = CHAN 'CHAM' (COOR 1 V) MO 'GRAVITE';
+G2 = CHAN 'CHAM' (COOR 1 V) MO 'RIGIDITE';
+G3 = G1 + G2;
+FIN;

@@ -347,7 +347,8 @@ class Manifests(unittest.TestCase):
         repo = [ROOT / "corpus/manifest.json",
                 ROOT / "corpus/extended/manifest.json",
                 ROOT / "corpus/advanced/manifest.json",
-                ROOT / "corpus/wave56/manifest.json"]
+                ROOT / "corpus/wave56/manifest.json",
+                ROOT / "corpus/m6/manifest.json"]
         shared = [run_suite.SHARED_MANIFEST] * run_suite.SHARED_MANIFEST.is_file()
         self.assertEqual([m["path"] for m in rep["manifests"]],
                          [str(p) for p in repo + shared])
@@ -355,12 +356,13 @@ class Manifests(unittest.TestCase):
     def test_all_manifests_cases_are_unique_and_hashed(self):
         _, rep, _ = self.run_args("--all-manifests", "--blood", "/nonexistent",
                                   "--cast3m", "/nonexistent")
-        # 17 base, 20 extended, 14 advanced, 10 wave56, 3 shared when installed.
+        # 17 base, 20 extended, 14 advanced, 10 wave56, 13 m6, 3 shared when
+        # installed.
         shared = 3 * run_suite.SHARED_MANIFEST.is_file()
         self.assertEqual([m["cases"] for m in rep["manifests"]],
-                         [17, 20, 14, 10] + [3] * bool(shared))
+                         [17, 20, 14, 10, 13] + [3] * bool(shared))
         ids = [c["id"] for c in rep["cases"]]
-        self.assertEqual((len(ids), len(set(ids))), (61 + shared,) * 2)
+        self.assertEqual((len(ids), len(set(ids))), (74 + shared,) * 2)
         for c in rep["cases"]:
             manifest = pathlib.Path(c["manifest"]).read_bytes()
             self.assertEqual(c["manifest_sha256"],

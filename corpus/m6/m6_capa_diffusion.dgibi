@@ -1,0 +1,51 @@
+* Heat capacity of a bar and diffusion of a species in one dimension. SI units.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 1 'ELEM' 'SEG2';
+A = POIN 0.;
+B = POIN 0.8;
+L = DROI 4 A B;
+M = POIN 0.4;
+* K = 25, RHO = 3000, C = 450.
+MT = MODE L 'THERMIQUE' 'ISOTROPE';
+AT = MATE MT 'K' 25. 'RHO' 3000. 'C' 450.;
+CP = CAPA MT AT;
+* An even source warms an insulated bar evenly: q dt / (RHO C), whatever the
+* conduction. One implicit step of 60 s from 0.
+R1 = (CP / 60.) ET (COND MT AT);
+T1 = RESO R1 (SOUR MT 9.E4);
+TA = MINI (EXCO T1 'T');
+MESS 'RESULT_CAPA_TMIN' TA;
+TZ = MAXI (EXCO T1 'T');
+MESS 'RESULT_CAPA_TMAX' TZ;
+* Heated by 1000 W/m2 at B only, the bar warms unevenly but keeps all the heat:
+* the integral of RHO C T is 1000 * 60.
+T3 = RESO R1 (FLUX MT 1000. B);
+H3 = XTY T3 (SOUR MT 1.35E6) (MOTS 'T') (MOTS 'Q');
+MESS 'RESULT_CAPA_HEAT' H3;
+* Steady conduction: 1000 W/m2 at B, 20 at A, so 20 + 1000 L / K at B.
+BT = BLOQ 'T' A;
+T2 = RESO ((COND MT AT) ET BT) ((DEPI BT 20.) ET (FLUX MT 1000. B));
+TB = EXTR T2 'T' B;
+MESS 'RESULT_COND_TEND' TB;
+* Fick, species 'HY': flux -KD grad, between 6 at A and 1.2 at B.
+MD = MODE L 'DIFFUSION' 'FICK' 'INCO' 'HY';
+AD = MATE MD 'KD' 0.035 'CDIF' 1.;
+KD = COND MD AD;
+B0 = BLOQ 'HY' A;
+B1 = BLOQ 'HY' B;
+RD = KD ET B0 ET B1;
+C1 = RESO RD ((DEPI B0 6.) ET (DEPI B1 1.2));
+PM = L POIN 'PROC' M;
+CM = EXTR C1 'HY' PM;
+MESS 'RESULT_FICK_MID' CM;
+F0 = REAC B0 C1;
+Q0 = EXTR F0 'QHY' A;
+MESS 'RESULT_FICK_FLUX_A' Q0;
+F1 = REAC B1 C1;
+Q2 = EXTR F1 'QHY' B;
+MESS 'RESULT_FICK_FLUX_B' Q2;
+* An even source between walls at 0: s L**2 / (8 KD) in the middle.
+C2 = RESO RD (SOUR MD 0.7);
+CS = EXTR C2 'HY' PM;
+MESS 'RESULT_FICK_SOURCE_MID' CS;
+FIN;

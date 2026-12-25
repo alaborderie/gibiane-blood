@@ -1,0 +1,43 @@
+* A bar with linear kinematic hardening: pulled, let go, then pushed. Units: N, mm.
+* L = 1600, S = 2, E = 1.E5, SIGY = 150, H = 2.5E4.
+* Pulled at 210: ep = (210 - 150) / H. Let go: u = L ep stays.
+* Yield comes back at 210 - 2 * 150 = -90, so at -140 ep loses 50 / H. Isotropic
+* hardening would stay elastic there.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 1 'ELEM' 'SEG2';
+A = POIN 0.;
+B = POIN 1600.;
+L = DROI 2 A B;
+MO = MODE L 'MECANIQUE' 'ELASTIQUE' 'PLASTIQUE' 'CINEMATIQUE' 'BARR';
+MA = MATE MO 'YOUN' 1.E5 'SECT' 2. 'SIGY' 150. 'H' 2.5E4;
+EV = EVOL 'MANU' (PROG 0. 1. 2. 3.) (PROG 0. 420. 0. -280.);
+TB = TABL;
+TB . 'MODELE' = MO;
+TB . 'CARACTERISTIQUES' = MA;
+TB . 'BLOCAGES_MECANIQUES' = BLOQ 'UX' A;
+TB . 'CHARGEMENT' = CHAR 'MECA' (FORC 'FX' 1. B) EV;
+TB . 'TEMPS_CALCULES' = PROG 0. 1. 2. 3.;
+PASAPAS TB;
+UT = TB . 'DEPLACEMENTS';
+ST = TB . 'CONTRAINTES';
+ET1 = TB . 'DEFORMATIONS_INELASTIQUES';
+PT = TB . 'VARIABLES_INTERNES';
+U1 = EXTR (UT . 1) 'UX' B;
+MESS 'RESULT_U_PULLED' U1;
+N1 = MAXI (ST . 1);
+MESS 'RESULT_EFFX_PULLED' N1;
+E1 = MAXI (EXCO (ET1 . 1) 'EPSS');
+MESS 'RESULT_EP_PULLED' E1;
+U2 = EXTR (UT . 2) 'UX' B;
+MESS 'RESULT_U_RESIDUAL' U2;
+N2 = MAXI (ST . 2);
+MESS 'RESULT_EFFX_RELEASED' N2;
+U3 = EXTR (UT . 3) 'UX' B;
+MESS 'RESULT_U_PUSHED' U3;
+N3 = MINI (ST . 3);
+MESS 'RESULT_EFFX_PUSHED' N3;
+E3 = MAXI (EXCO (ET1 . 3) 'EPSS');
+MESS 'RESULT_EP_PUSHED' E3;
+P3 = MAXI (PT . 3);
+MESS 'RESULT_P_CUMULATED' P3;
+FIN;

@@ -39,7 +39,7 @@ from run_suite import capture, git, resolve, sha256, strict  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 THIRD_PARTY = "corpus/third_party/manifest.json"
 EXTRA_CORPORA = ("corpus/manifest.json", "corpus/extended/manifest.json",
-                 "corpus/advanced/manifest.json",
+                 "corpus/advanced/manifest.json", "corpus/m6/manifest.json",
                  "corpus/shared_corpus_manifest.json")
 DIAGNOSTIC = b"***** ERREUR"
 # The exact flag: --parse-only-extra is another one.

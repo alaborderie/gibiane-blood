@@ -373,11 +373,11 @@ class Sweep(unittest.TestCase):
 
         with mock.patch.object(sweep, "ROOT", repo):
             if shared.exists():
-                with self.subTest(expected=67):
-                    run_and_check(67)
+                with self.subTest(expected=80):
+                    run_and_check(80)
                 shared.unlink()
-            with self.subTest(expected=64):
-                run_and_check(64)
+            with self.subTest(expected=77):
+                run_and_check(77)
 
     def test_files_created_stay_in_the_temporary_cwd(self):
         before = sorted(os.listdir(ROOT))

@@ -1,0 +1,36 @@
+* Axial vibrations of a bar held at one end: 4 SEG2 of L = 2, consistent mass.
+* The discrete frequencies have a closed form: with H = L / 4 and
+* a = (2 k - 1) PI / 8, w**2 = 6 E (1 - cos a) / (RHO H**2 (2 + cos a)).
+* E = 7.E10, RHO = 2800: 629, 1984, 3605 and 5213 Hz.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 1 'ELEM' 'SEG2';
+A = POIN 0.;
+B = POIN 2.;
+L = DROI 4 A B;
+MO = MODE L 'MECANIQUE' 'ELASTIQUE' 'BARR';
+MA = MATE MO 'YOUN' 7.E10 'RHO' 2800. 'SECT' 1.5E-3;
+K = (RIGI MO MA) ET (BLOQ 'UX' A);
+M = MASS MO MA;
+* The two modes nearest to 0.
+T1 = VIBR 'SIMULTANE' 0. 2 K M;
+M1 = T1 . 'MODES';
+F1 = M1 . 1 . 'FREQUENCE';
+MESS 'RESULT_SIMU_F1' F1;
+F2 = M1 . 2 . 'FREQUENCE';
+MESS 'RESULT_SIMU_F2' F2;
+* Every mode from 1500 to 5000 Hz: the second and the third.
+T2 = VIBR 'INTERVALLE' 1500. 5000. K M;
+M2 = T2 . 'MODES';
+F3 = M2 . 1 . 'FREQUENCE';
+MESS 'RESULT_INTE_F2' F3;
+F4 = M2 . 2 . 'FREQUENCE';
+MESS 'RESULT_INTE_F3' F4;
+R4 = M2 . 2 . 'NUMERO_MODE';
+MESS 'RESULT_INTE_RANK' R4;
+EX = EXIS M2 3;
+NB = 2;
+SI EX;
+  NB = 3;
+FINSI;
+MESS 'RESULT_INTE_COUNT' NB;
+FIN;

@@ -497,8 +497,8 @@ def main(argv=None):
     ap.add_argument("--manifest", type=pathlib.Path, action="append",
                     help="repeatable; default corpus/manifest.json")
     ap.add_argument("--all-manifests", action="store_true",
-                    help="repo, extended corpus, plus advanced, wave56 "
-                         "and shared corpus-v1 if present")
+                    help="repo, extended corpus, plus advanced, wave56, "
+                         "m6 and shared corpus-v1 if present")
     ap.add_argument("--oracle-manifest", type=pathlib.Path,
                     help="oracle-manifest.json the isolated wrapper must use")
     ap.add_argument("--evidence", type=pathlib.Path, default=ROOT / "evidence")
@@ -515,7 +515,7 @@ def main(argv=None):
     if a.all_manifests:
         paths += [ROOT / "corpus/manifest.json",
                   ROOT / "corpus/extended/manifest.json"]
-        for optional in ("advanced", "wave56"):
+        for optional in ("advanced", "wave56", "m6"):
             if (ROOT / f"corpus/{optional}/manifest.json").is_file():
                 paths.append(ROOT / f"corpus/{optional}/manifest.json")
         if SHARED_MANIFEST.is_file():

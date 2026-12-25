@@ -1,0 +1,70 @@
+* XTY, PVEC, INVA and INDE against products done by hand.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'CUB8';
+A = 0. 0. 0.;
+B = 1.5 0. 0.;
+L = DROI 1 A B;
+* XTY: the sum over the nodes, 2*3 + (-1)*4 at A and 5*(-2) + 0.5*6 at B.
+U1 = (MANU 'CHPO' A 'UX' 2. 'UY' -1.) ET (MANU 'CHPO' B 'UX' 5. 'UY' 0.5);
+F1 = (MANU 'CHPO' A 'FX' 3. 'FY' 4.) ET (MANU 'CHPO' B 'FX' -2. 'FY' 6.);
+W1 = XTY U1 F1 (MOTS 'UX' 'UY') (MOTS 'FX' 'FY');
+MESS 'RESULT_XTY' W1;
+W2 = XTY U1 F1 (MOTS 'UX') (MOTS 'FX');
+MESS 'RESULT_XTY_ONE' W2;
+* PVEC: (1, 2, 3) x (-2, 0.5, 4) = (6.5, -10, 4.5).
+V1 = 1. 2. 3.;
+V2 = -2. 0.5 4.;
+V3 = PVEC V1 V2;
+X3 = COOR 1 V3;
+MESS 'RESULT_PVEC_X' X3;
+Y3 = COOR 2 V3;
+MESS 'RESULT_PVEC_Y' Y3;
+Z3 = COOR 3 V3;
+MESS 'RESULT_PVEC_Z' Z3;
+* INVA of an even stress. With NU = 0 and YOUN = 1000 each normal stress is
+* 1000 times its strain, and SMXY is 500 times the slip.
+S = L TRAN 1 (0. 1. 0.);
+V = S VOLU 1 'TRAN' (0. 0. 1.);
+MO = MODE V 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE';
+MA = MATE MO 'YOUN' 1000. 'NU' 0.;
+X = COOR 1 V;
+Y = COOR 2 V;
+Z = COOR 3 V;
+UX = NOMC 'UX' ((0.004 * X) + (0.006 * Y));
+UY = NOMC 'UY' (0.002 * Y);
+UZ = NOMC 'UZ' (-0.001 * Z);
+SI = SIGM MO MA (UX ET UY ET UZ);
+I1 I2 I3 = INVA MO SI;
+J1 = MAXI I1;
+MESS 'RESULT_INVA_1' J1;
+J2 = MAXI I2;
+MESS 'RESULT_INVA_2' J2;
+J3 = MAXI I3;
+MESS 'RESULT_INVA_3' J3;
+* INDE numbers the indexes of a table from 1.
+TB = TABL;
+TB . 3 = 'trois';
+TB . 7 = 1.5;
+TB . 'nom' = 12;
+TB . 2.5 = VRAI;
+TI = INDE TB;
+N1 = DIME TI;
+MESS 'RESULT_INDE_COUNT' N1;
+TC = TABL;
+TC . 11 = 40.;
+TD = INDE TC;
+N2 = TD . 1;
+MESS 'RESULT_INDE_KEY' N2;
+* Following the indexes reads every value back.
+TE = TABL;
+TE . 4 = 10.;
+TE . 9 = 20.5;
+TE . 6 = 3.;
+TF = INDE TE;
+SO = 0.;
+REPE BO (DIME TF);
+  IX = TF . &BO;
+  SO = SO + (TE . IX);
+FIN BO;
+MESS 'RESULT_INDE_SUM' SO;
+FIN;

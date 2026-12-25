@@ -1,0 +1,57 @@
+* MANU 'CHML' and CHAN 'CHAM': fields given or taken to the points of elements.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'DEFO';
+* Two QUA4 of 1.2 x 0.6 from the origin.
+A = 0. 0.;
+B = 2.4 0.;
+V = (DROI 2 A B) TRAN 1 (0. 0.6);
+MO = MODE V 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE';
+* A linear field is exact: at the centers x = 0.6 and 1.8, y = 0.3.
+F1 = 1. + (2. * (COOR 1 V)) - (3. * (COOR 2 V));
+G1 = CHAN 'CHAM' F1 MO 'GRAVITE';
+V1 = EXTR G1 'SCAL' 1 1 1;
+MESS 'RESULT_LIN_CENTER_1' V1;
+V2 = EXTR G1 'SCAL' 1 2 1;
+MESS 'RESULT_LIN_CENTER_2' V2;
+* At the nodes nothing changes: 1 + 2 * 2.4.
+G2 = CHAN 'CHAM' F1 V;
+V3 = MAXI G2;
+MESS 'RESULT_LIN_NODE_MAX' V3;
+* The 2 x 2 points stand at (1 +- 1 / sqrt 3) / 2 of each side.
+G3 = CHAN 'CHAM' F1 MO 'RIGIDITE';
+V4 = MAXI G3;
+MESS 'RESULT_LIN_GAUSS_MAX' V4;
+V5 = MINI G3;
+MESS 'RESULT_LIN_GAUSS_MIN' V5;
+* A QUA8 holds x**2, taken at 0.9 (1 +- sqrt 0.6) by its 3 x 3 points.
+OPTI 'ELEM' 'QUA8';
+C = 0. 2.;
+D = 1.8 2.;
+W = (DROI 1 C D) TRAN 1 (0. 0.5);
+MW = MODE W 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE';
+XW = COOR 1 W;
+G4 = CHAN 'CHAM' (XW * XW) MW 'RIGIDITE';
+V6 = MAXI G4;
+MESS 'RESULT_QUAD_GAUSS_MAX' V6;
+V7 = MINI G4;
+MESS 'RESULT_QUAD_GAUSS_MIN' V7;
+* A field by hand: one value for each of the two elements, then a sum.
+H1 = MANU 'CHML' MO 'REPA' 'DENS' (PROG 7.5 -2.) 'GRAVITE';
+V8 = EXTR H1 'DENS' 1 2 1;
+MESS 'RESULT_HAND_SECOND' V8;
+H2 = MANU 'CHML' MO 'SCAL' 0.5 'GRAVITE';
+H3 = G1 + H2;
+V9 = MAXI H3;
+MESS 'RESULT_HAND_SUM_MAX' V9;
+* The same operator makes a material: u = F L / (E S) = 1.25 mm.
+OPTI 'ELEM' 'SEG2';
+P = 0. 5.;
+Q = 2.5 5.;
+L = DROI 5 P Q;
+MB = MODE L 'MECANIQUE' 'ELASTIQUE' 'BARR';
+AB = MANU 'CHML' MB 'YOUN' 4.E10 'SECT' 3.E-4;
+CL = (BLOQ 'UX' P) ET (BLOQ 'UY' L);
+U = RESO ((RIGI MB AB) ET CL) (FORC 'FX' 6000. Q);
+UQ = EXTR U 'UX' Q;
+MESS 'RESULT_HAND_BAR_U' UQ;
+FIN;

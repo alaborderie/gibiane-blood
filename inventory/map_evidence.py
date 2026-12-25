@@ -46,7 +46,7 @@ REGISTERED_RUNS = (
      "git_commit": "9730e36001a1f9f4f75ce257828e4eb233799b0c"},
 )
 MANIFESTS = tuple(f"corpus/{d}manifest.json" for d in (
-    "", "extended/", "advanced/", "holdout_inc4/", "wave56/"))
+    "", "extended/", "advanced/", "holdout_inc4/", "wave56/", "m6/"))
 INVENTORY = "inventory/gibiane_coverage.json"
 CLASSES = ("blood_analytical_pass", "expected_refusal",
            "refusal_non_probative", "in_failed_deck", "in_negative_deck")
@@ -65,6 +65,15 @@ def said(verbs, *options):
     wanted = {four(option) for option in options}
     return lambda deck: any(verb in verbs and words & wanted
                             for verb, words, _ in deck.calls)
+
+
+def variant(verb, *kinds):
+    """A call to `verb` whose first argument is one of these literal words.
+
+    Later words are component names and the like, whatever they spell.
+    """
+    wanted = {(four(verb), four(kind)) for kind in kinds}
+    return lambda deck: bool(deck.variants & wanted)
 
 
 def opti(option, value=None):
@@ -134,6 +143,10 @@ MESHERS = frozenset(("DROI", "CERC", "DALL", "TRAN", "VOLU", "ROTA", "REGL",
                      "SURF", "ELEM", "PLUS", "MOIN", "ENVE", "FACE", "COTE"))
 FIELD_MAKERS = frozenset(("SIGM", "EPSI", "RESO", "GRAD", "EXCO"))
 
+SHAPES = ("POI1", "SEG2", "SEG3", "TRI3", "TRI6", "QUA4", "QUA8", "CUB8", "CU20",
+          "TET4", "TE10", "PRI6", "PR15", "PYR5", "PY13", "TRI7", "QUA9", "TE15",
+          "PR21", "CU27")
+
 # item -> detector. An item absent here keeps its hand-written status: no deck
 # can be tied to it without guessing. Object types are inferred from the
 # operator that produces them.
@@ -141,7 +154,8 @@ DETECTORS = {
     **{f"language/{n}": op(n) for n in (
         "OPTI", "MESS", "FIN", "CHAI", "MOT", "TEXT", "ENTI", "FLOT", "ABS",
         "EXP", "LOG", "SIN", "COS", "TAN", "ATG", "OUBL", "TYPE", "EXIS",
-        "ARGU", "NBNO", "NBEL", "LIST")},
+        "ARGU", "NBNO", "NBEL", "LIST", "SAUT", "TEMP")},
+    "language/operator_shadowing": lambda deck: bool(deck.hiding),
     "language/real_table_keys": lambda deck: bool(deck.real_keys),
     "language/**": code(r"\*\*"),
     "language/assignment": code(r"^\s*[A-Z_][A-Z0-9_]*\s*="),
@@ -188,26 +202,35 @@ DETECTORS = {
     "objects/EVOLUTIO": op("EVOL"),
     "objects/CHARGEME": op("CHAR"),
     "objects/PROCEDUR": op("DEBP"),
+    "objects/DEFORME": op("DEFO"),
     **{f"meshing/{n}": op(n) for n in (
         "DROI", "DALL", "POIN", "VOLU", "CERC", "ELIM", "ELEM", "ENVE", "PLUS",
         "REGL", "COTE", "DIFF", "VIDE", "INVE", "UNIQ", "ORIE", "ARET", "REGE",
-        "FACE")},
+        "FACE", "SURF", "ROTA", "PAVE", "CONT", "INTE", "MOIN", "HOMO", "SYME",
+        "TOUR")},
+    "meshing/DEPL_move": op("DEPL"),
+    "meshing/DENS": either(op("DENS"), opti("DENS")),
+    # Meshes only: fields and matrices by hand, and changes of support, are
+    # items of their own.
+    "meshing/MANU": variant("MANU", *SHAPES),
+    "meshing/CHAN": said("CHAN", *SHAPES, "LINE", "QUAD", "QUAF"),
     "meshing/DINI_DFIN": said("TRAN VOLU REGL ROTA", "DINI", "DFIN"),
     # The operator, or the translation option of VOLU.
     "meshing/TRAN": either(op("TRAN"), said("VOLU", "TRAN")),
-    **{f"meshing/{n}": either(opti("ELEM", n), said("MANU", n)) for n in (
+    **{f"meshing/{n}": either(opti("ELEM", n), variant("MANU", n)) for n in (
         "SEG2", "SEG3", "TRI3", "TRI6", "QUA4", "QUA8", "CUB8", "CU20",
         "TET4", "TE10", "PRI6", "PYR5")},
     **{f"operators/{n}": op(n) for n in (
         "EXTR", "EXCO", "MAXI", "MINI", "GRAD", "NOMC", "SOMM", "RESU",
         "MOTS", "PROG", "LECT", "EVOL", "IPOL", "INSE", "ENLE", "NORM",
         "PSCA", "TABL", "COLI", "DIME", "CHAR", "ET", "COOR", "REDU", "MESU",
-        "INT_COMP")},
+        "INT_COMP", "XTY", "PVEC", "INDE")},
     "operators/POIN_select": said("POIN", "PROC", "PLAN"),
     # An operator's quoted variant is a distinct feature.
+    **{f"operators/MANU_{kind}": variant("MANU", kind)
+       for kind in ("CHML", "CHPO")},
     **{f"operators/{verb}_{kind}": said(verb, kind)
-       for verb, kind in (("MANU", "CHML"), ("MANU", "CHPO"),
-                          ("CHAN", "CHPO"), ("CHAN", "CHAM"),
+       for verb, kind in (("CHAN", "CHPO"), ("CHAN", "CHAM"),
                           ("CHAN", "NOEUD"))},
     "operators/INTG_EVOL": fed("INTG", "EVOL"),
     # The sorting operator; EXTR's 'ORDO' option is something else.
@@ -229,13 +252,15 @@ DETECTORS = {
     "materials/ELAS_orthotropic": said("MODE", "ORTHOTROPE"),
     "materials/VMIS_isotropic": every(said("MODE", "PLASTIQUE"),
                                       said("MODE", "ISOTROPE")),
+    "materials/VMIS_kinematic": every(said("MODE", "PLASTIQUE"),
+                                      said("MODE", "CINEMATIQUE")),
     "materials/MATE": op("MATE"),
     "materials/TRAC_curve": said("MATE", "TRAC"),
     **{f"linear_mechanics/{n}": op(n) for n in (
         "MODE", "RIGI", "SIGM", "EPSI", "FORC", "BSIG", "THET", "MOME",
         "PRES")},
     **{f"linear_mechanics/{n}": said("MODE", n) for n in (
-        "BARR", "POUT", "TIMO", "COQ4")},
+        "BARR", "POUT", "TIMO", "COQ4", "COQ2", "COQ3", "DKT")},
     # Bars and beams in a plane deck are not a continuum hypothesis.
     **{f"linear_mechanics/plane_{name}": every(
         mechanical, opti("MODE", option),
@@ -246,6 +271,7 @@ DETECTORS = {
     "linear_mechanics/thermal_strain": op("THET"),
     "linear_mechanics/VMIS_stress": op("VMIS"),
     "linear_mechanics/PRIN": op("PRIN"),
+    "linear_mechanics/INVA": op("INVA"),
     **{f"io/{n}": op(n) for n in ("SAUV", "REST", "SORT")},
     **{f"io/OPTI_{n}": opti(n) for n in ("SAUV", "REST", "SORT")},
     "io/LIRE_CSV": said("LIRE", "CSV"),
@@ -269,6 +295,7 @@ DETECTORS = {
     "nonlinear/plasticity": said("MODE", "PLASTIQUE"),
     "nonlinear/unilateral_contact": said("BLOQ", "MAXI"),
     "thermal/COND": op("COND"),
+    "thermal/CAPA": op("CAPA"),
     "thermal/steady_conduction": every(thermal, op("RESO"),
                                        without(op("PASAPAS"))),
     "thermal/transient_conduction": every(thermal, op("PASAPAS")),
@@ -280,8 +307,11 @@ DETECTORS = {
     "thermal/FLUX": op("FLUX"),
     "dynamics/MASS": op("MASS"),
     "dynamics/VIBR_proche": said("VIBR", "PROCHE"),
+    "dynamics/VIBR_simultaneous": said("VIBR", "SIMULTANE"),
+    "dynamics/VIBR_interval": said("VIBR", "INTERVALLE"),
     "dynamics/modal_basis": either(said("VIBR", "TBAS"), key("MODES")),
     "couplings/thermo_mechanics": every(mechanical, op("THET")),
+    "couplings/diffusion_species": said("MODE", "DIFFUSION"),
     "negative/syntax_error": cases("syntax_error", "neg_unclosed_si"),
     "negative/unknown_operator": cases("unknown_operator"),
     "negative/division_by_zero": cases("division_by_zero"),
@@ -290,6 +320,9 @@ DETECTORS = {
     "negative/missing_object": cases("neg_missing_object"),
     "negative/out_of_bounds_EXTR": cases("neg_oob_extr"),
     "negative/incompatible_element_model": cases("neg_bad_elem_mode"),
+    **{f"negative/{n}": cases(f"m6_neg_{n}") for n in (
+        "missing_material", "incompatible_supports", "missing_file",
+        "invalid_mesh")},
     "third_party/held_out_set": lambda deck: deck.case_id.startswith("inc4_"),
 }
 

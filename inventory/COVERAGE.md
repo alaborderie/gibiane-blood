@@ -15,8 +15,8 @@ Item list written from working knowledge of Cast3M, not audited against the offi
 | language | 0/38 (0.0%) | 0 | 28 | 10 | 0 |
 | control_flow | 0/12 (0.0%) | 0 | 10 | 2 | 0 |
 | procedures | 0/12 (0.0%) | 0 | 9 | 3 | 0 |
-| objects | 0/24 (0.0%) | 0 | 17 | 7 | 0 |
-| meshing | 0/52 (0.0%) | 0 | 28 | 24 | 0 |
+| objects | 0/24 (0.0%) | 0 | 18 | 6 | 0 |
+| meshing | 0/52 (0.0%) | 0 | 29 | 23 | 0 |
 | operators | 0/43 (0.0%) | 0 | 31 | 12 | 0 |
 | solvers | 0/17 (0.0%) | 0 | 10 | 7 | 0 |
 | materials | 0/21 (0.0%) | 0 | 5 | 16 | 0 |
@@ -29,7 +29,7 @@ Item list written from working knowledge of Cast3M, not audited against the offi
 | visualization | 0/13 (0.0%) | 0 | 8 | 5 | 0 |
 | negative | 0/13 (0.0%) | 0 | 8 | 5 | 0 |
 | third_party | 0/7 (0.0%) | 0 | 4 | 3 | 0 |
-| **total** | 0/373 (0.0%) | 0 | 206 | 167 | 0 |
+| **total** | 0/373 (0.0%) | 0 | 208 | 165 | 0 |
 
 ## Evidence by domain
 
@@ -40,8 +40,8 @@ Items per kind of deck they occur in. One item can count in several columns. Cas
 | language | 28 | 0 | 0 | 0 | 8 | 0 |
 | control_flow | 10 | 1 | 0 | 0 | 0 | 0 |
 | procedures | 9 | 0 | 0 | 0 | 0 | 0 |
-| objects | 17 | 0 | 0 | 0 | 9 | 0 |
-| meshing | 28 | 0 | 0 | 0 | 6 | 0 |
+| objects | 18 | 0 | 0 | 0 | 9 | 0 |
+| meshing | 29 | 0 | 0 | 0 | 6 | 0 |
 | operators | 31 | 0 | 0 | 0 | 2 | 0 |
 | solvers | 9 | 1 | 0 | 0 | 1 | 0 |
 | materials | 5 | 0 | 0 | 0 | 2 | 0 |
@@ -97,13 +97,13 @@ Pinned runs:
 
 ## Object types
 
-- blocked: `ENTIER`, `FLOTTANT`, `LOGIQUE`, `MOT`, `POINT`, `MAILLAGE`, `MMODEL`, `MCHAML`, `CHPOINT`, `RIGIDITE`, `TABLE`, `LISTENTI`, `LISTREEL`, `LISTMOTS`, `EVOLUTIO`, `CHARGEME`, `PROCEDUR`
-- untested: `LISTOBJE`, `LISTCHPO`, `MATRIK`, `DEFORME`, `NUAGE`, `OBJET`, `TEXTE`
+- blocked: `ENTIER`, `FLOTTANT`, `LOGIQUE`, `MOT`, `POINT`, `MAILLAGE`, `MMODEL`, `MCHAML`, `CHPOINT`, `RIGIDITE`, `TABLE`, `LISTENTI`, `LISTREEL`, `LISTMOTS`, `EVOLUTIO`, `DEFORME`, `CHARGEME`, `PROCEDUR`
+- untested: `LISTOBJE`, `LISTCHPO`, `MATRIK`, `NUAGE`, `OBJET`, `TEXTE`
 
 ## Meshing
 
-- blocked: `DROI`, `CERC`, `DALL`, `REGL`, `TRAN`, `VOLU`, `COTE`, `ENVE`, `ELIM`, `ELEM`, `POIN`, `DIFF`, `PLUS`, `SEG2`, `SEG3`, `TRI3`, `TRI6`, `QUA4`, `QUA8`, `CUB8`, `VIDE`, `INVE`, `UNIQ`, `ORIE`, `ARET`, `REGE`, `FACE`, `DINI_DFIN`
-- untested: `COURBE`, `SPLINE`, `PARABOLE`, `SURF`, `ROTA`, `PAVE`, `CONT`, `MANU`, `INCL`, `INTE`, `FER_boundary`, `CHAN`, `MOIN`, `HOMO`, `AFFI`, `SYME`, `TOUR`, `DEPL_move`, `DENS`, `CU20`, `TET4`, `TE10`, `PRI6`, `PYR5`
+- blocked: `DROI`, `CERC`, `DALL`, `REGL`, `TRAN`, `VOLU`, `COTE`, `ENVE`, `ELIM`, `MANU`, `ELEM`, `POIN`, `DIFF`, `PLUS`, `SEG2`, `SEG3`, `TRI3`, `TRI6`, `QUA4`, `QUA8`, `CUB8`, `VIDE`, `INVE`, `UNIQ`, `ORIE`, `ARET`, `REGE`, `FACE`, `DINI_DFIN`
+- untested: `COURBE`, `SPLINE`, `PARABOLE`, `SURF`, `ROTA`, `PAVE`, `CONT`, `INCL`, `INTE`, `FER_boundary`, `CHAN`, `MOIN`, `HOMO`, `AFFI`, `SYME`, `TOUR`, `DEPL_move`, `DENS`, `CU20`, `TET4`, `TE10`, `PRI6`, `PYR5`
 
 ## Field and algebra operators
 

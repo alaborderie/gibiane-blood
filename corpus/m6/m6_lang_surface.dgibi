@@ -1,0 +1,31 @@
+* Small language surface: SAUT and TEMP change no value, MOT holds the name of
+* an operator, TAN and ATG are in degrees, and a procedure hides an operator.
+OPTI 'ECHO' 0;
+TEMP 'ZERO';
+TA = TAN 60.;
+MESS 'RESULT_TAN_60' TA;
+AT = ATG 0.75;
+MESS 'RESULT_ATG_3_4' AT;
+* Two arguments give the quadrant: y then x.
+AQ = ATG 1. -1.;
+MESS 'RESULT_ATG_QUADRANT' AQ;
+SAUT 'LIGN';
+* A MOT may be called in place of the operator it names.
+OPCH = MOT 'MAXI';
+LV = PROG 4.5 -12. 7.25 3.;
+VM = OPCH LV;
+MESS 'RESULT_MOT_CALL' VM;
+* ABS is the operator here.
+VA = ABS -3.5;
+MESS 'RESULT_ABS_BEFORE' VA;
+DEBP ABS XX*'FLOTTANT';
+  YY = (2. * XX) + 1.25;
+FINP YY;
+* From here on ABS is the procedure: 2 * (-3.5) + 1.25.
+VB = ABS -3.5;
+MESS 'RESULT_ABS_HIDDEN' VB;
+* The other operators keep their meaning.
+VC = MINI LV;
+MESS 'RESULT_MINI_AFTER' VC;
+TEMP;
+FIN;

@@ -7,7 +7,7 @@ python3 harness/test_harness.py
 ```
 
 `--manifest` repeats. `--all-manifests` adds `corpus/`, `corpus/extended/`,
-`corpus/advanced/`, `corpus/wave56/` and the read-only shared `corpus-v1` when
+`corpus/advanced/`, `corpus/wave56/`, `corpus/m6/` and the read-only shared `corpus-v1` when
 present. A shared case whose id a repo corpus
 already uses is listed as `corpus-v1.<id>`. Other duplicate ids are refused.
 

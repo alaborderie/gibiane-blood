@@ -76,13 +76,15 @@ FILE_FORMS = {"FORM", "FORMAT", "FORMATE"}
 PLANE_FLAGS = {"CONT", "GENE", "DEFO"}
 
 
-def settings(flow, procs):
-    """Every value `TRAC 'SVG'` may be set to in `flow`."""
+def settings(flow, procs, seen=None):
+    """Every value `TRAC 'SVG'` may be set to in `flow`, each body read once
+    for the same procedures in force."""
+    seen = set() if seen is None else seen
     for event in flow:
         kind = event[0]
         if kind == "unless":
             if event[1] not in procs:
-                yield from settings(event[2], procs)
+                yield from settings(event[2], procs, seen)
                 continue
             kind, event = "call", ("call", event[1], False)
         if kind == "set":
@@ -90,15 +92,19 @@ def settings(flow, procs):
         elif kind == "call":
             if event[1] in procs:
                 body = procs[event[1]]
-                yield from settings(body, {k: v for k, v in procs.items()
-                                           if k != event[1]})
+                inner = {k: v for k, v in procs.items() if k != event[1]}
+                read = (id(body), frozenset(inner))
+                if read not in seen:
+                    seen.add(read)
+                    yield from settings(body, inner, seen)
             elif event[2]:
                 yield None
         elif kind == "loop":
-            yield from settings(event[1], procs)
+            if event[2] != 0:
+                yield from settings(event[1], procs, seen)
         elif kind == "if":
             for branch in event[1]:
-                yield from settings(branch, procs)
+                yield from settings(branch, procs, seen)
 
 
 class Refused(ValueError):
@@ -372,7 +378,12 @@ class Deck:
     `ops` adds the instruction words, `constants` the predefined names read,
     `keys` are quoted table indexes, `real_keys`
     the real numbers written as indexes, `words` every quoted string, `params` the marks of procedure parameters, `code` the
-    source without comments, upper-cased, with empty strings. `witnesses` maps
+    source without comments, upper-cased, with empty strings. `variants` holds
+    (operator, its first argument) where that argument is a literal word.
+    `hiding` names the procedures that a call, reachable from the top level,
+    runs in place of the operator they hide; the body of `REPE name 0` is not
+    reachable, nor is a branch of `SI VRAI` or `SI FAUX` never taken, unless
+    that name may have been assigned by then. `witnesses` maps
     a printed label to the (operator, operators behind) that produced it.
     """
 
@@ -400,22 +411,25 @@ class Deck:
                 if found == times:
                     break
                 times = found
-            self._follow(self.flow, False, {}, ())
+            self._follow(self.flow, False, {}, frozenset(), set())
         except Refused:
             self._reset()
             self.unparsed = True
 
-    def _follow(self, flow, on, procs, active):
+    def _follow(self, flow, on, procs, active, written, live=True):
         """Run `flow` from the state `on` (True, False or None for unknown).
 
-        `procs` holds the body each procedure name has at this point.
+        `procs` holds the body each procedure name has at this point. `live` is
+        False inside a branch that is never taken. `written` holds the constants
+        that may have been assigned by this point, and grows as the flow runs.
         """
         for event in flow:
             kind = event[0]
             if kind == "unless":
                 # The operator, unless a procedure has taken its name by now.
                 if event[1] not in procs:
-                    on = self._follow(event[2], on, procs, active)
+                    on = self._follow(event[2], on, procs, active, written,
+                                      live)
                     continue
                 kind, event = "call", ("call", event[1], False)
             if kind == "set":
@@ -423,20 +437,42 @@ class Deck:
             elif kind == "draw":
                 if on is True:
                     self.drawn.add(event[1])
+            elif kind == "write":
+                written.add(event[1])
             elif kind == "define":
                 procs[event[1]] = event[2]
             elif kind == "if":
-                ends = [self._follow(branch, on, procs, active)
-                        for branch in event[1]]
+                taken = None if event[3] in written else event[3]
+                ends, after = [], set(written)
+                for i, branch in enumerate(event[1]):
+                    entered = live and not (taken == "FAUX" and i == 0
+                                            or taken == "VRAI" and i > 0)
+                    inside = set(written)
+                    ends.append(self._follow(
+                        branch, on, procs, active, inside, entered))
+                    if entered:
+                        after |= inside
+                written |= after
                 if not event[2]:
                     ends.append(on)
                 on = ends[0] if all(end is ends[0] for end in ends) else None
             elif kind == "loop":
+                body, turns = event[1], event[2]
+                if turns == 0:
+                    continue
                 # Any turn may start or stop after any of the body's settings.
                 if any(value is not on
-                       for value in settings(event[1], procs)):
+                       for value in settings(body, procs)):
                     on = None
-                self._follow(event[1], on, procs, active)
+                # A later turn starts with what earlier ones assigned: walk
+                # again until a turn adds nothing or the literal count is met.
+                turn = 0
+                while True:
+                    before = set(written)
+                    self._follow(body, on, procs, active, written, live)
+                    turn += 1
+                    if turn == turns or written == before:
+                        break
             elif kind == "call":
                 name = event[1]
                 if name not in procs:
@@ -444,11 +480,38 @@ class Deck:
                     if event[2]:
                         on = None
                     continue
-                if name in active:
+                if live and self._operator(name):
+                    self.hiding.add(name)
+                # A recursive call is new only if it starts from a new state.
+                state = (name, frozenset(written), frozenset(procs))
+                if state in active:
+                    self.cut.add(state)
                     on = None
                     continue
                 before = on
-                on = self._follow(procs[name], on, procs, active + (name,))
+                # Sibling calls claim nothing new, so a walk is reused where
+                # the recursion it cut or followed would be cut or followed
+                # again.
+                entry = (state[1], name, on, live, frozenset(
+                    (other, id(body)) for other, body in procs.items()))
+                walks = self.walked.setdefault(entry, [])
+                for on, left, cut, missed in walks:
+                    if cut <= active and missed.isdisjoint(active):
+                        # A `DEBPROC` in the body stays in force here.
+                        procs.update(left)
+                        break
+                else:
+                    outer = self.cut, self.missed
+                    self.cut, self.missed = set(), set()
+                    # Assignments inside a procedure stay local to the call.
+                    on = self._follow(procs[name], before, procs,
+                                      active | {state}, set(written), live)
+                    cut, missed = self.cut - {state}, self.missed
+                    walks.append((on, dict(procs), cut, missed))
+                    self.cut, self.missed = outer
+                self.cut |= cut
+                self.missed |= missed
+                self.missed.add(state)
                 # `QUIT` may leave the procedure between two settings.
                 if "QUIT" in self.ops and any(
                         value is not before for value
@@ -522,8 +585,12 @@ class Deck:
     def _reset(self):
         self.calls, self.ops, self.ambiguous = [], set(), set()
         self.keys, self.params, self.constants = set(), set(), set()
-        self.real_keys, self.witnesses = set(), {}
+        self.real_keys, self.witnesses, self.hiding = set(), {}, set()
         self.options, self.formats, self.drawn = set(), set(), set()
+        self.variants = set()
+        # Entry state of each call walked -> what its walks left. `cut` and
+        # `missed` hold the states the current walk found running or not.
+        self.walked, self.cut, self.missed = {}, set(), set()
 
     # Scope: names surely defined per open block, and names maybe defined.
     def _defined(self, name):
@@ -570,11 +637,16 @@ class Deck:
                         "DEBP", "FINP", "ARGU", "RESP"):
                 self.ops.add(word)
             if word == "SI":
-                self._value(rest.sequence())
+                condition = rest.sequence()
+                self._value(condition)
                 blocks.append(("SI", None))
                 self.frames.append(set())
                 branch = []
-                node = ["if", [branch], False]
+                while condition[0] == "sequence" and len(condition[1]) == 1:
+                    condition = condition[1][0]
+                constant = (condition[1] if condition[0] == "name"
+                            and condition[1] in CONSTANTS else None)
+                node = ["if", [branch], False, constant]
                 self.sink.append(node)
                 outer.append((self.sink, node))
                 self.sink = branch
@@ -607,8 +679,15 @@ class Deck:
                     if inner == "FIN" and later[1:] == [("name", label)]:
                         break
                     self.maybe.update(assigned(later))
+                turns = None
                 if rest.peek()[0] != ";":
-                    self._value(rest.sequence())
+                    count = rest.sequence()
+                    self._value(count)
+                    while count[0] == "sequence" and len(count[1]) == 1:
+                        count = count[1][0]
+                    # A real is a type error; below zero the loop never ends.
+                    if count[0] == "int" and count[1].lstrip("+-").isdigit():
+                        turns = int(count[1])
                 blocks.append(("REPE", label))
                 # Machine.repeat: the first seven letters name the counter too.
                 counters = {f"&{label}", f"&{label[:7]}"}
@@ -616,7 +695,7 @@ class Deck:
                 for counter in counters:
                     self._write(counter)
                 body = []
-                self.sink.append(("loop", body))
+                self.sink.append(("loop", body, turns))
                 outer.append((self.sink, None))
                 self.sink = body
             elif word == "FIN" and len(tokens) > 1:
@@ -637,11 +716,12 @@ class Deck:
                 # A call may come after any top-level assignment.
                 self.maybe.update(top_level - self.frames[0])
                 self.frames.append(set())
-                self._parameters(rest)
                 body = []
                 self.sink.append(("define", name, body))
                 outer.append((self.sink, None))
                 self.sink, self.in_body = body, True
+                # Parameters are local: their writes belong to the body.
+                self._parameters(rest)
                 number, defined = defined, defined + 1
                 self.now = times.get(number, set())
                 self.procs = self._visible(min(self.now, default=defined))
@@ -666,6 +746,8 @@ class Deck:
 
     def _write(self, name):
         self.writes[name] = self.writes.get(name, 0) + 1
+        if name in CONSTANTS:
+            self.sink.append(("write", name))
 
     def _witness(self, printed):
         """Keep a label only if nothing else could have produced its line."""
@@ -808,6 +890,9 @@ class Deck:
         if operator in ("TRAC", "DESS"):
             self.sink.append(("draw", len(self.calls)))
         self.calls.append((operator, frozenset(words), behind))
+        first_word = self._literal(arguments[0]) if arguments else None
+        if first_word is not None:
+            self.variants.add((operator, four(first_word)))
         if operator == "MESS":
             self.prints += 1
             first = arguments[0] if arguments else ("", "")

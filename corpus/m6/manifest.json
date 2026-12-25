@@ -1,0 +1,770 @@
+{
+ "schema": "gibiane-corpus/v1",
+ "units": "SI unless a quantity names another unit",
+ "tolerance_rationale": "Pass if |x - ref| <= max(atol, rtol*|ref|). Counts are exact. Every discrete solution here is the closed form itself, so rtol 1e-5 only leaves room for six printed digits. A formula is an expression, then a word on it after ' ; '; tests/test_m6_corpus.py computes it again. The decks were written against gibiane-blood, so they are regression decks, not a held-out set.",
+ "oracle_validation": "BLOCKED: no case has run on real Cast3M.",
+ "cases": [
+  {
+   "id": "m6_lang_surface",
+   "kind": "analytical",
+   "domain": "language",
+   "file": "corpus/m6/m6_lang_surface.dgibi",
+   "sha256": "d430e64968e0c2060434eb5d7435327aa5fc85dc2642553be371bcfcb8319001",
+   "quantities": {
+    "RESULT_TAN_60": {
+     "value": 1.7320508075688772,
+     "unit": "1",
+     "atol": 1.7320508075688772e-09,
+     "rtol": 1e-05,
+     "formula": "sqrt(3) ; tangent of 60 degrees"
+    },
+    "RESULT_ATG_3_4": {
+     "value": 36.86989764584402,
+     "unit": "deg",
+     "atol": 3.686989764584402e-08,
+     "rtol": 1e-05,
+     "formula": "degrees(atan(0.75)) ; angle of a 3-4-5 triangle"
+    },
+    "RESULT_ATG_QUADRANT": {
+     "value": 135.0,
+     "unit": "deg",
+     "atol": 1.35e-07,
+     "rtol": 1e-05,
+     "formula": "135.0 ; direction of (-1, 1)"
+    },
+    "RESULT_MOT_CALL": {
+     "value": 7.25,
+     "unit": "1",
+     "atol": 7.25e-09,
+     "rtol": 1e-05,
+     "formula": "max(4.5, -12, 7.25, 3) ; MAXI called through a MOT"
+    },
+    "RESULT_ABS_BEFORE": {
+     "value": 3.5,
+     "unit": "1",
+     "atol": 3.5000000000000003e-09,
+     "rtol": 1e-05,
+     "formula": "3.5 ; the operator ABS"
+    },
+    "RESULT_ABS_HIDDEN": {
+     "value": -5.75,
+     "unit": "1",
+     "atol": 5.75e-09,
+     "rtol": 1e-05,
+     "formula": "2*(-3.5)+1.25 ; the procedure named ABS"
+    },
+    "RESULT_MINI_AFTER": {
+     "value": -12.0,
+     "unit": "1",
+     "atol": 1.2000000000000002e-08,
+     "rtol": 1e-05,
+     "formula": "min(4.5, -12, 7.25, 3) ; an operator nothing hides"
+    }
+   }
+  },
+  {
+   "id": "m6_mesh_ops",
+   "kind": "analytical",
+   "domain": "meshing",
+   "file": "corpus/m6/m6_mesh_ops.dgibi",
+   "sha256": "d98fa7e02df20f2820cf3c6bf21206f954bd5d5a909c96f116582b40a1c6c531",
+   "quantities": {
+    "RESULT_DENS_NBEL": {
+     "value": 6,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3*2 ; length 3 at density 0.5"
+    },
+    "RESULT_SURF_AREA": {
+     "value": 3.84,
+     "unit": "m2",
+     "atol": 3.84e-09,
+     "rtol": 1e-05,
+     "formula": "3*2-1.8*1.2 ; rectangle less a corner"
+    },
+    "RESULT_CONT_NBEL": {
+     "value": 22,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "6+2+4+3+3+4 ; sides of the outline"
+    },
+    "RESULT_CONT_LENGTH": {
+     "value": 10.0,
+     "unit": "m",
+     "atol": 1e-08,
+     "rtol": 1e-05,
+     "formula": "2*(3+2) ; perimeter of the L"
+    },
+    "RESULT_ROTA_AREA": {
+     "value": 4.076399960364702,
+     "unit": "m2",
+     "atol": 4.076399960364702e-09,
+     "rtol": 1e-05,
+     "formula": "0.5*(2.5**2-1)*6*sin(pi/12) ; six flat sectors of 15 degrees"
+    },
+    "RESULT_ROTA_NBNO": {
+     "value": 28,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "(3+1)*(6+1) ; grid of nodes"
+    },
+    "RESULT_PAVE_VOLUME": {
+     "value": 3.5999999999999996,
+     "unit": "m3",
+     "atol": 3.6e-09,
+     "rtol": 1e-05,
+     "formula": "2*1.5*1.2 ; base times height"
+    },
+    "RESULT_PAVE_NBNO": {
+     "value": 60,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "(4+1)*(3+1)*(2+1) ; grid of nodes"
+    },
+    "RESULT_INTE_NBEL": {
+     "value": 4,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "4 ; one side of the floor"
+    },
+    "RESULT_INTE_LENGTH": {
+     "value": 2.0,
+     "unit": "m",
+     "atol": 2e-09,
+     "rtol": 1e-05,
+     "formula": "2.0 ; length of that side"
+    },
+    "RESULT_MOIN_XMIN": {
+     "value": -0.7,
+     "unit": "m",
+     "atol": 7e-10,
+     "rtol": 1e-05,
+     "formula": "-0.7 ; moved back by 0.7"
+    },
+    "RESULT_MOIN_YMAX": {
+     "value": 1.7,
+     "unit": "m",
+     "atol": 1.7000000000000001e-09,
+     "rtol": 1e-05,
+     "formula": "1.5+0.2 ; moved back by -0.2"
+    },
+    "RESULT_HOMO_AREA": {
+     "value": 6.75,
+     "unit": "m2",
+     "atol": 6.75e-09,
+     "rtol": 1e-05,
+     "formula": "1.5**2*2*1.5 ; square of the ratio"
+    },
+    "RESULT_SYME_XMAX": {
+     "value": 4.0,
+     "unit": "m",
+     "atol": 4e-09,
+     "rtol": 1e-05,
+     "formula": "2*2.0 ; image of x = 0 by the plane x = 2"
+    },
+    "RESULT_TOUR_X": {
+     "value": 1.7320508075688774,
+     "unit": "m",
+     "atol": 1.7320508075688774e-09,
+     "rtol": 1e-05,
+     "formula": "2*cos(pi/6) ; rotation by 30 degrees"
+    },
+    "RESULT_TOUR_Y": {
+     "value": 0.9999999999999999,
+     "unit": "m",
+     "atol": 9.999999999999999e-10,
+     "rtol": 1e-05,
+     "formula": "2*sin(pi/6) ; rotation by 30 degrees"
+    },
+    "RESULT_DEPL_XMAX": {
+     "value": 3.25,
+     "unit": "m",
+     "atol": 3.25e-09,
+     "rtol": 1e-05,
+     "formula": "1.5*2+0.25 ; scaled, then moved in place"
+    },
+    "RESULT_DEPL_ZMIN": {
+     "value": 2.0,
+     "unit": "m",
+     "atol": 2e-09,
+     "rtol": 1e-05,
+     "formula": "2.0 ; moved in place"
+    }
+   }
+  },
+  {
+   "id": "m6_mesh_shapes",
+   "kind": "analytical",
+   "domain": "meshing",
+   "file": "corpus/m6/m6_mesh_shapes.dgibi",
+   "sha256": "ce947f14f72bdf09e40b9a2503e337c08ca16af49ffa6da67887585cb0a16403",
+   "quantities": {
+    "RESULT_CU20_VOLUME": {
+     "value": 3.5999999999999996,
+     "unit": "m3",
+     "atol": 3.6e-09,
+     "rtol": 1e-05,
+     "formula": "2*1.5*1.2 ; brick"
+    },
+    "RESULT_CU20_NBNO": {
+     "value": 70,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3*2*4+(2*2*4+3*1*4+3*2*3) ; corners and edges"
+    },
+    "RESULT_CU20_NBEL": {
+     "value": 6,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2*1*3 ; grid"
+    },
+    "RESULT_TET4_VOLUME": {
+     "value": 0.44999999999999996,
+     "unit": "m3",
+     "atol": 4.5e-10,
+     "rtol": 1e-05,
+     "formula": "1.2*1.5/6*(0.9+0.6) ; common base, two heights"
+    },
+    "RESULT_TET4_NBNO": {
+     "value": 5,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3+2 ; base and apexes"
+    },
+    "RESULT_TET4_NBEL": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2 ; by hand"
+    },
+    "RESULT_TE10_VOLUME": {
+     "value": 0.27,
+     "unit": "m3",
+     "atol": 2.7000000000000005e-10,
+     "rtol": 1e-05,
+     "formula": "1.2*1.5/6*0.9 ; straight edges"
+    },
+    "RESULT_TE10_NBNO": {
+     "value": 10,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "4+6 ; corners and edges"
+    },
+    "RESULT_TE10_NBEL": {
+     "value": 1,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "1 ; by hand"
+    },
+    "RESULT_PRI6_VOLUME": {
+     "value": 0.6719999999999999,
+     "unit": "m3",
+     "atol": 6.72e-10,
+     "rtol": 1e-05,
+     "formula": "0.5*1.4*0.8*(0.5+0.7) ; base times heights"
+    },
+    "RESULT_PRI6_NBNO": {
+     "value": 9,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3*3 ; three levels"
+    },
+    "RESULT_PRI6_NBEL": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2 ; by hand"
+    },
+    "RESULT_CHAN_NBEL": {
+     "value": 12,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2*3*2 ; two TRI3 for each QUA4"
+    },
+    "RESULT_CHAN_AREA": {
+     "value": 1.26,
+     "unit": "m2",
+     "atol": 1.26e-09,
+     "rtol": 1e-05,
+     "formula": "1.8*0.7 ; kept"
+    }
+   }
+  },
+  {
+   "id": "m6_field_table",
+   "kind": "analytical",
+   "domain": "fields",
+   "file": "corpus/m6/m6_field_table.dgibi",
+   "sha256": "7886b75547ca14144d8ad2111c660348d1564a266531f97dee5a5e75c667503b",
+   "quantities": {
+    "RESULT_XTY": {
+     "value": -5.0,
+     "unit": "J",
+     "atol": 5e-09,
+     "rtol": 1e-05,
+     "formula": "2*3+(-1)*4+5*(-2)+0.5*6 ; sum over nodes and components"
+    },
+    "RESULT_XTY_ONE": {
+     "value": -4.0,
+     "unit": "J",
+     "atol": 4e-09,
+     "rtol": 1e-05,
+     "formula": "2*3+5*(-2) ; first components alone"
+    },
+    "RESULT_PVEC_X": {
+     "value": 6.5,
+     "unit": "1",
+     "atol": 6.5e-09,
+     "rtol": 1e-05,
+     "formula": "2*4-3*0.5 ; cross product"
+    },
+    "RESULT_PVEC_Y": {
+     "value": -10.0,
+     "unit": "1",
+     "atol": 1e-08,
+     "rtol": 1e-05,
+     "formula": "3*(-2)-1*4 ; cross product"
+    },
+    "RESULT_PVEC_Z": {
+     "value": 4.5,
+     "unit": "1",
+     "atol": 4.500000000000001e-09,
+     "rtol": 1e-05,
+     "formula": "1*0.5-2*(-2) ; cross product"
+    },
+    "RESULT_INVA_1": {
+     "value": 5.0,
+     "unit": "Pa",
+     "atol": 5e-09,
+     "rtol": 1e-05,
+     "formula": "4+2-1 ; trace of (4, 2, -1) with shear 3"
+    },
+    "RESULT_INVA_2": {
+     "value": -7.0,
+     "unit": "Pa2",
+     "atol": 7.000000000000001e-09,
+     "rtol": 1e-05,
+     "formula": "4*2+2*(-1)+4*(-1)-3**2 ; sum of the principal minors"
+    },
+    "RESULT_INVA_3": {
+     "value": 1.0,
+     "unit": "Pa3",
+     "atol": 1e-09,
+     "rtol": 1e-05,
+     "formula": "(-1)*(4*2-3**2) ; determinant"
+    },
+    "RESULT_INDE_COUNT": {
+     "value": 4,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "4 ; indexes of the table"
+    },
+    "RESULT_INDE_KEY": {
+     "value": 11,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "11 ; the only index"
+    },
+    "RESULT_INDE_SUM": {
+     "value": 33.5,
+     "unit": "1",
+     "atol": 3.35e-08,
+     "rtol": 1e-05,
+     "formula": "10+20.5+3 ; values read through INDE"
+    }
+   }
+  },
+  {
+   "id": "m6_capa_diffusion",
+   "kind": "analytical",
+   "domain": "thermal",
+   "file": "corpus/m6/m6_capa_diffusion.dgibi",
+   "sha256": "716b1c7f4f92410a38c33e31f516ce742fff3a2af866a7725f5d56b1bfd7e0b4",
+   "quantities": {
+    "RESULT_CAPA_TMIN": {
+     "value": 4.0,
+     "unit": "K",
+     "atol": 4e-09,
+     "rtol": 1e-05,
+     "formula": "9e4*60/(3000*450) ; q dt / (rho c)"
+    },
+    "RESULT_CAPA_TMAX": {
+     "value": 4.0,
+     "unit": "K",
+     "atol": 4e-09,
+     "rtol": 1e-05,
+     "formula": "9e4*60/(3000*450) ; q dt / (rho c)"
+    },
+    "RESULT_CAPA_HEAT": {
+     "value": 60000.0,
+     "unit": "J/m2",
+     "atol": 6e-05,
+     "rtol": 1e-05,
+     "formula": "1000*60 ; heat given in 60 s"
+    },
+    "RESULT_COND_TEND": {
+     "value": 52.0,
+     "unit": "K",
+     "atol": 5.2e-08,
+     "rtol": 1e-05,
+     "formula": "20+1000*0.8/25 ; T0 + phi L / k"
+    },
+    "RESULT_FICK_MID": {
+     "value": 3.6,
+     "unit": "mol/m3",
+     "atol": 3.6000000000000004e-09,
+     "rtol": 1e-05,
+     "formula": "(6+1.2)/2 ; linear profile"
+    },
+    "RESULT_FICK_FLUX_A": {
+     "value": 0.21,
+     "unit": "mol/(m2 s)",
+     "atol": 2.1e-10,
+     "rtol": 1e-05,
+     "formula": "0.035*(6-1.2)/0.8 ; Fick, entering at A"
+    },
+    "RESULT_FICK_FLUX_B": {
+     "value": -0.21,
+     "unit": "mol/(m2 s)",
+     "atol": 2.1e-10,
+     "rtol": 1e-05,
+     "formula": "-0.035*(6-1.2)/0.8 ; Fick, leaving at B"
+    },
+    "RESULT_FICK_SOURCE_MID": {
+     "value": 1.6,
+     "unit": "mol/m3",
+     "atol": 1.6000000000000003e-09,
+     "rtol": 1e-05,
+     "formula": "0.7*0.8**2/(8*0.035) ; s L^2 / (8 D), exact at the nodes"
+    }
+   }
+  },
+  {
+   "id": "m6_hand_fields",
+   "kind": "analytical",
+   "domain": "fields",
+   "file": "corpus/m6/m6_hand_fields.dgibi",
+   "sha256": "56d3c1e69eb67c56100233e99223a7b31f10a00875d6a0680d5e169d7e35d2dd",
+   "quantities": {
+    "RESULT_LIN_CENTER_1": {
+     "value": 1.3000000000000003,
+     "unit": "1",
+     "atol": 1.3000000000000003e-09,
+     "rtol": 1e-05,
+     "formula": "1+2*0.6-3*0.3 ; center of element 1"
+    },
+    "RESULT_LIN_CENTER_2": {
+     "value": 3.6999999999999997,
+     "unit": "1",
+     "atol": 3.7e-09,
+     "rtol": 1e-05,
+     "formula": "1+2*1.8-3*0.3 ; center of element 2"
+    },
+    "RESULT_LIN_NODE_MAX": {
+     "value": 5.8,
+     "unit": "1",
+     "atol": 5.8e-09,
+     "rtol": 1e-05,
+     "formula": "1+2*2.4 ; corner (2.4, 0)"
+    },
+    "RESULT_LIN_GAUSS_MAX": {
+     "value": 4.912435565298214,
+     "unit": "1",
+     "atol": 4.912435565298214e-09,
+     "rtol": 1e-05,
+     "formula": "1+2*1.2*(1+(1+1/sqrt(3))/2)-3*0.6*(1-1/sqrt(3))/2 ; 2 x 2 Gauss points"
+    },
+    "RESULT_LIN_GAUSS_MIN": {
+     "value": 0.0875644347017861,
+     "unit": "1",
+     "atol": 8.75644347017861e-11,
+     "rtol": 1e-05,
+     "formula": "1+2*1.2*(1-1/sqrt(3))/2-3*0.6*(1+1/sqrt(3))/2 ; 2 x 2 Gauss points"
+    },
+    "RESULT_QUAD_GAUSS_MAX": {
+     "value": 2.550846604171203,
+     "unit": "m2",
+     "atol": 2.550846604171203e-09,
+     "rtol": 1e-05,
+     "formula": "(0.9*(1+sqrt(0.6)))**2 ; 3 x 3 Gauss points"
+    },
+    "RESULT_QUAD_GAUSS_MIN": {
+     "value": 0.04115339582879692,
+     "unit": "m2",
+     "atol": 4.1153395828796927e-11,
+     "rtol": 1e-05,
+     "formula": "(0.9*(1-sqrt(0.6)))**2 ; 3 x 3 Gauss points"
+    },
+    "RESULT_HAND_SECOND": {
+     "value": -2.0,
+     "unit": "1",
+     "atol": 2e-09,
+     "rtol": 1e-05,
+     "formula": "-2.0 ; value given to element 2"
+    },
+    "RESULT_HAND_SUM_MAX": {
+     "value": 4.199999999999999,
+     "unit": "1",
+     "atol": 4.1999999999999996e-09,
+     "rtol": 1e-05,
+     "formula": "1+2*1.8-3*0.3+0.5 ; center of element 2, plus 0.5"
+    },
+    "RESULT_HAND_BAR_U": {
+     "value": 0.0012500000000000002,
+     "unit": "m",
+     "atol": 1.2500000000000003e-12,
+     "rtol": 1e-05,
+     "formula": "6000*2.5/(4e10*3e-4) ; F L / (E S)"
+    }
+   }
+  },
+  {
+   "id": "m6_kinematic_plasticity",
+   "kind": "analytical",
+   "domain": "plasticity",
+   "file": "corpus/m6/m6_kinematic_plasticity.dgibi",
+   "sha256": "d25cf6778c6b2c7b79319e865cf554521ae50a2d4f50c6d34baf8006e6db6d3f",
+   "quantities": {
+    "RESULT_U_PULLED": {
+     "value": 7.199999999999999,
+     "unit": "mm",
+     "atol": 7.2e-09,
+     "rtol": 1e-05,
+     "formula": "1600*(210/1e5+(210-150)/2.5e4) ; L (s/E + (s - SIGY)/H)"
+    },
+    "RESULT_EFFX_PULLED": {
+     "value": 420.0,
+     "unit": "N",
+     "atol": 4.2e-07,
+     "rtol": 1e-05,
+     "formula": "420.0 ; force balance"
+    },
+    "RESULT_EP_PULLED": {
+     "value": 0.0024,
+     "unit": "1",
+     "atol": 2.4e-12,
+     "rtol": 1e-05,
+     "formula": "(210-150)/2.5e4 ; (s - SIGY)/H"
+    },
+    "RESULT_U_RESIDUAL": {
+     "value": 3.84,
+     "unit": "mm",
+     "atol": 3.84e-09,
+     "rtol": 1e-05,
+     "formula": "1600*(210-150)/2.5e4 ; L ep once released"
+    },
+    "RESULT_EFFX_RELEASED": {
+     "value": 0.0,
+     "unit": "N",
+     "atol": 1e-09,
+     "rtol": 1e-05,
+     "formula": "0.0 ; force balance"
+    },
+    "RESULT_U_PUSHED": {
+     "value": -1.6000000000000003,
+     "unit": "mm",
+     "atol": 1.6000000000000005e-09,
+     "rtol": 1e-05,
+     "formula": "1600*(-140/1e5+(210-150)/2.5e4-(140-90)/2.5e4) ; yield again at 210 - 2 SIGY = -90"
+    },
+    "RESULT_EFFX_PUSHED": {
+     "value": -280.0,
+     "unit": "N",
+     "atol": 2.8e-07,
+     "rtol": 1e-05,
+     "formula": "-280.0 ; force balance"
+    },
+    "RESULT_EP_PUSHED": {
+     "value": 0.00039999999999999975,
+     "unit": "1",
+     "atol": 3.9999999999999976e-13,
+     "rtol": 1e-05,
+     "formula": "(210-150)/2.5e4-(140-90)/2.5e4 ; (s + SIGY)/H at s = -140"
+    },
+    "RESULT_P_CUMULATED": {
+     "value": 0.004399999999999999,
+     "unit": "1",
+     "atol": 4.4e-12,
+     "rtol": 1e-05,
+     "formula": "(210-150)/2.5e4+(140-90)/2.5e4 ; both flows"
+    }
+   }
+  },
+  {
+   "id": "m6_thin_shells",
+   "kind": "analytical",
+   "domain": "shells",
+   "file": "corpus/m6/m6_thin_shells.dgibi",
+   "sha256": "2b2278e563cd06d24ad5ef4950dea5755bd093732cef0bc82a4707ab86b7170e",
+   "quantities": {
+    "RESULT_COQ2_UR": {
+     "value": 0.0001,
+     "unit": "m",
+     "atol": 1.0000000000000002e-13,
+     "rtol": 1e-05,
+     "formula": "2e5*0.6**2/(7.2e10*0.01) ; p R^2 / (E h)"
+    },
+    "RESULT_COQ2_UZ": {
+     "value": -1.6666666666666667e-05,
+     "unit": "m",
+     "atol": 1.6666666666666667e-14,
+     "rtol": 1e-05,
+     "formula": "-0.25*2e5*0.6*0.4/(7.2e10*0.01) ; -nu p R z / (E h)"
+    },
+    "RESULT_COQ2_N22": {
+     "value": 120000.0,
+     "unit": "N/m",
+     "atol": 0.00012,
+     "rtol": 1e-05,
+     "formula": "2e5*0.6 ; p R"
+    },
+    "RESULT_DKT_W": {
+     "value": 0.0017999999999999997,
+     "unit": "m",
+     "atol": 1.7999999999999998e-12,
+     "rtol": 1e-05,
+     "formula": "100*1.2**2/(2*(6e10*0.02**3/12)) ; m x^2 / (2 D)"
+    },
+    "RESULT_DKT_RY": {
+     "value": -0.0029999999999999996,
+     "unit": "rad",
+     "atol": 2.9999999999999997e-12,
+     "rtol": 1e-05,
+     "formula": "-100*1.2/(6e10*0.02**3/12) ; -m x / D"
+    },
+    "RESULT_DKT_MOMENT": {
+     "value": -100.0,
+     "unit": "N",
+     "atol": 1.0000000000000001e-07,
+     "rtol": 1e-05,
+     "formula": "-100.0 ; M11 + M22 = -m"
+    },
+    "RESULT_COQ3_UX": {
+     "value": 6e-06,
+     "unit": "m",
+     "atol": 6.0000000000000005e-15,
+     "rtol": 1e-05,
+     "formula": "6000*1.2/(6e10*0.02) ; n x / (E h)"
+    },
+    "RESULT_COQ3_FORCE": {
+     "value": 6000.0,
+     "unit": "N/m",
+     "atol": 6e-06,
+     "rtol": 1e-05,
+     "formula": "1800/0.3 ; N11 + N22 = n"
+    },
+    "RESULT_COQ3_W": {
+     "value": 0.0017999999999999997,
+     "unit": "m",
+     "atol": 1.7999999999999998e-12,
+     "rtol": 1e-05,
+     "formula": "100*1.2**2/(2*(6e10*0.02**3/12)) ; m x^2 / (2 D)"
+    }
+   }
+  },
+  {
+   "id": "m6_vibr_modes",
+   "kind": "analytical",
+   "domain": "dynamics",
+   "file": "corpus/m6/m6_vibr_modes.dgibi",
+   "sha256": "02888775649ec489e941454d4f6a6cffcf81481b38e5d0f8188467fa52e94613",
+   "quantities": {
+    "RESULT_SIMU_F1": {
+     "value": 629.023314433678,
+     "unit": "Hz",
+     "atol": 6.29023314433678e-07,
+     "rtol": 1e-05,
+     "formula": "sqrt(6*7e10*(1-cos(1*pi/8))/(2800*0.5**2*(2+cos(1*pi/8))))/(2*pi) ; discrete mode 1"
+    },
+    "RESULT_SIMU_F2": {
+     "value": 1984.342119175259,
+     "unit": "Hz",
+     "atol": 1.9843421191752594e-06,
+     "rtol": 1e-05,
+     "formula": "sqrt(6*7e10*(1-cos(3*pi/8))/(2800*0.5**2*(2+cos(3*pi/8))))/(2*pi) ; discrete mode 2"
+    },
+    "RESULT_INTE_F2": {
+     "value": 1984.342119175259,
+     "unit": "Hz",
+     "atol": 1.9843421191752594e-06,
+     "rtol": 1e-05,
+     "formula": "sqrt(6*7e10*(1-cos(3*pi/8))/(2800*0.5**2*(2+cos(3*pi/8))))/(2*pi) ; discrete mode 2"
+    },
+    "RESULT_INTE_F3": {
+     "value": 3604.6210840808462,
+     "unit": "Hz",
+     "atol": 3.6046210840808463e-06,
+     "rtol": 1e-05,
+     "formula": "sqrt(6*7e10*(1-cos(5*pi/8))/(2800*0.5**2*(2+cos(5*pi/8))))/(2*pi) ; discrete mode 3"
+    },
+    "RESULT_INTE_RANK": {
+     "value": 3,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3 ; rank of the second mode found"
+    },
+    "RESULT_INTE_COUNT": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2 ; modes between 1500 and 5000 Hz"
+    }
+   }
+  },
+  {
+   "id": "m6_neg_missing_material",
+   "kind": "negative",
+   "domain": "negative",
+   "file": "corpus/m6/m6_neg_missing_material.dgibi",
+   "sha256": "448b6723ebacb82d061fc91fdbbebc587302bae8f1a3ad148c5e7530553035b7",
+   "expect_error": true,
+   "quantities": {}
+  },
+  {
+   "id": "m6_neg_incompatible_supports",
+   "kind": "negative",
+   "domain": "negative",
+   "file": "corpus/m6/m6_neg_incompatible_supports.dgibi",
+   "sha256": "ee84010fd0dac8bb5b00be667875e476d8d01251a17b32c9099a8389d01df9e8",
+   "expect_error": true,
+   "quantities": {}
+  },
+  {
+   "id": "m6_neg_missing_file",
+   "kind": "negative",
+   "domain": "negative",
+   "file": "corpus/m6/m6_neg_missing_file.dgibi",
+   "sha256": "c45da4338cc9ce9514aff8000a6b4097d15128e9a9e652423a811694950fcf34",
+   "shared_data_out_dir": true,
+   "expect_error": true,
+   "quantities": {}
+  },
+  {
+   "id": "m6_neg_invalid_mesh",
+   "kind": "negative",
+   "domain": "negative",
+   "file": "corpus/m6/m6_neg_invalid_mesh.dgibi",
+   "sha256": "ab7c9a4287d5a87fef1b41986939060d0656b0ace83ebd19c23131d7416a2060",
+   "expect_error": true,
+   "quantities": {}
+  }
+ ]
+}
