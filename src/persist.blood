@@ -37,6 +37,7 @@ const SYMMETRY: f64 = 1.0e-10
 
 const SHAPE_NAMES: [mesh.Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
 const LAWS: [fem.Law; 7] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection]
+const PLASTICITIES: [fem.Plasticity; 4] = [.Elastic, .Isotropic, .Perfect, .Kinematic]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
 const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]
 const SENSES: [fem.Sense; 3] = [.Equal, .AtMost, .AtLeast]
@@ -46,6 +47,8 @@ const LOADINGS: [str; 7] = ["MECA", "DIMP", "THER", "TECO", "Q", "FLUX", "TIMP"]
 priv fn law_rank(l: fem.Law) -> u64 {
     match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6 }
 }
+
+priv fn plasticity_rank(p: fem.Plasticity) -> u64 { match p { .Elastic => 0, .Isotropic => 1, .Perfect => 2, .Kinematic => 3 } }
 
 priv fn plane_rank(p: fem.Plane) -> u64 { match p { .Stress => 0, .Strain => 1, .Axis => 2 } }
 
@@ -339,8 +342,9 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, place_rank(z.place))
                 put_reals(mut out, z.data)
                 put_reals(mut out, z.offs)
+                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields.
                 match z.traction {
-                    .None => put_count(mut out, 0),
+                    .None => put_count(mut out, if z.yields { 2 } else { 0 }),
                     .Some(c) => {
                         put_count(mut out, 1)
                         put_curve_words(mut out, c)
@@ -356,7 +360,7 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, law_rank(z.law))
                 put_count(mut out, z.space.dim)
                 put_count(mut out, plane_rank(z.space.plane))
-                put_count(mut out, if z.plastic { 1 } else { 0 })
+                put_count(mut out, plasticity_rank(z.plastic))
                 put_count(mut out, if z.orthotropic { 1 } else { 0 })
             }
         },
@@ -738,11 +742,22 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
     let place = PLACES[r.below(3, "support")?]
     let data = r.finites()?
     let offs = r.bounds()?
-    let traction: Option<curve.Curve> = if r.flag()? { .Some(r.curve()?) } else { .None }
+    let kind = r.below(3, "nature du materiau")?
+    let traction: Option<curve.Curve> = if kind == 1 { .Some(r.curve()?) } else { .None }
+    let yields = kind == 2
     if !place.holds(part.shape, points) || points == 0 || comps.len() > MAX_WIDTH || data.len() != part.count() * points * comps.len() || !(offs.is_empty() || offs.len() == comps.len()) {
         fail r.bad("MCHAML : zone incoherente")
     }
-    fem.FieldZone { part, comps, points, place, data, traction, offs }
+    // Only what `MATE` made for a yield law takes its bounds: the names alone
+    // say nothing, and earlier files do not mark it.
+    if yields {
+        for k in 0..data.len() {
+            let name = comps[k % comps.len()].clone()
+            if name == "SIGY" && !(data[k] > 0.0) { fail r.bad("MCHAML : SIGY doit etre strictement positif") }
+            if name == "H" && !(data[k] >= 0.0) { fail r.bad("MCHAML : H doit etre positif ou nul") }
+        }
+    }
+    fem.FieldZone { part, comps, points, place, data, traction, yields, offs }
 }
 
 priv fn Reader.model_zone(mut r: Reader) -> fem.Zone fails { fault.Fault } {
@@ -750,7 +765,7 @@ priv fn Reader.model_zone(mut r: Reader) -> fem.Zone fails { fault.Fault } {
     let law = LAWS[r.below(7, "loi")?]
     let dim = r.below(4, "dimension")?
     let plane = PLANES[r.below(3, "mode")?]
-    let plastic = r.flag()?
+    let plastic = PLASTICITIES[r.below(4, "plasticite")?]
     let orthotropic = r.flag()?
     let zone = fem.Zone { part, law, space: fem.Space { dim, plane }, plastic, orthotropic }
     if !zone.possible() { fail r.bad("MMODEL : elements ${zone.part.shape.name()} incompatibles avec ce modele") }

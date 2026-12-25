@@ -58,7 +58,7 @@ pub struct Step {
 struct Body {
     model: Model
     material: ElementField
-    /// Hardening of each zone, for plastic ones.
+    /// `TRAC` curve of each zone of isotropic hardening.
     laws: Vec<Option<Hardening>>
     numbers: Numbering
 }
@@ -171,6 +171,15 @@ priv fn placed(g: mesh.Geometry, b: Body, z: Zone, e: u64, u: Motion) -> Placed 
     Placed { at, place, local }
 }
 
+/// The yield law of zone `i` on an element of constants `m`, if it is plastic.
+priv fn Body.law(b: Body, i: u64, m: Props) -> Option<Hardening> fails { fault.Fault } {
+    match b.model.zones[i].plastic {
+        .Perfect => .Some(flat_law(m, false)?),
+        .Kinematic => .Some(flat_law(m, true)?),
+        .Elastic | .Isotropic => b.laws[i].clone(),
+    }
+}
+
 priv fn balance(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>>, before: Vec<Vec<f64>>, elastic: bool) -> Balance fails { fault.Fault } {
     let count = b.numbers.len()
     let out = Balance { force: Vec.filled(count, 0.0), grip: Vec.filled(count, 0.0), travel: Vec.filled(count, 0.0), drive: Vec.filled(count, 0.0), weakest: Vec.filled(count, std.f64.INFINITY), blocks: [], memory: [] }
@@ -190,12 +199,13 @@ priv fn balance(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
             let n = at.len()
             let k = zeros(n, n)
             let force: Vec<f64> = Vec.filled(n, 0.0)
+            let law = b.law(i, m)?
             // A bar carries a force: its yield stress counts with its section.
-            let strength = if b.laws[i] is .Some(h) { h.yield_at(0.0) * if z.law == .Bar { m.need("SECT")? } else { 1.0 } } else { std.f64.INFINITY }
+            let strength = if law is .Some(h) { h.yield_at(0.0) * if z.law == .Bar { m.need("SECT")? } else { 1.0 } } else { std.f64.INFINITY }
             let limit: Vec<f64> = Vec.filled(n, 0.0)
             for q in 0..points.len() {
                 let t: Option<f64> = match warm { .Some(w) => .Some(at_point(z, rule, .Integrate, q, w)), .None => .None }
-                let got = local_response(z, m, b.laws[i], points[q], local, t, recall(before[i], points.len(), e, q), elastic)?
+                let got = local_response(z, m, law, points[q], local, t, recall(before[i], points.len(), e, q), elastic)?
                 let largest = 0.0
                 for s in got.stress { largest = std.f64.max(largest, s.abs()) }
                 for r in 0..got.stress.len() {
@@ -293,10 +303,11 @@ priv fn results(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
             let warm: Option<Vec<f64>> = match heat { .Some(known) => .Some(local_temperatures(g, z.part, e, known, "PASAPAS")?), .None => .None }
             let m = props_at(constants, e)
             let at = stations(z, rule, node_points(g, z.part, e), m, .Output)?
+            let law = b.law(i, m)?
             for q in 0..points {
                 let t: Option<f64> = match warm { .Some(w) => .Some(at_point(z, rule, .Output, q, w)), .None => .None }
                 let stored = if z.law.is_beam() { 2 } else { rule.points.len() }
-                let got = local_response(z, m, b.laws[i], at[q], local, t, recall(before[i], stored, e, q), false)?
+                let got = local_response(z, m, law, at[q], local, t, recall(before[i], stored, e, q), false)?
                 held.append_copy(got.stress.slice(0, rows))
                 let hot: Vec<f64> = if largest_of(errors) == 0.0 { Vec.filled(rows, 0.0) } else { swelling(z, m, rule, .Output, q, errors)? }
                 for r in 0..rows {
@@ -460,7 +471,7 @@ pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: 
     let memory: Vec<Vec<f64>> = []
     for z in model.zones {
         let law: Option<Hardening> = .None
-        if z.plastic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z.part), 0).find("YOUN"))?) }
+        if z.plastic == .Isotropic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z.part), 0).find("YOUN"))?) }
         b.laws.push(law)
         let points: u64 = if z.law.is_beam() { 2 } else { rule_of(z.part.shape).points.len() }
         memory.push(Vec.filled(z.part.count() * points * MEMORY, 0.0))

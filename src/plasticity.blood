@@ -1,10 +1,26 @@
-/// Von Mises plasticity with isotropic hardening: the hardening curve and the
-/// return to the yield surface.
+/// Von Mises plasticity: the hardening curve (isotropic), the linear kinematic
+/// hardening, and the return to the yield surface.
 namespace fem
 
 /// Yield stress against the cumulated plastic strain, from the first yield on.
 /// Beyond the last point the yield stress stays constant.
-pub struct Hardening { strain: Vec<f64>, stress: Vec<f64> }
+pub struct Hardening {
+    strain: Vec<f64>
+    stress: Vec<f64>
+    /// Modulus `H` of linear kinematic hardening: the yield surface is centred
+    /// on the backstress `2/3 H` times the plastic strain tensor.
+    kinematic: f64 = 0.0
+}
+
+/// The law of `PLASTIQUE PARFAIT` (`kinematic` false) and `CINEMATIQUE`: a flat
+/// curve at `SIGY`, whose centre moves at the modulus `H` for the latter.
+fn flat_law(m: Props, kinematic: bool) -> Hardening fails { fault.Fault } {
+    let sigy = m.positive("SIGY")?
+    if !sigy.is_finite() { fail fault.of(.Value, "SIGY doit etre fini") }
+    let h = if kinematic { m.need("H")? } else { 0.0 }
+    if !(h >= 0.0 && h.is_finite()) { fail fault.of(.Value, "H doit etre positif ou nul et fini (valeur : $h)") }
+    Hardening { strain: [0.0], stress: [sigy], kinematic: h }
+}
 
 /// Relative gap allowed between `YOUN` and the first slope of `TRAC`.
 const SLOPE_GAP: f64 = 1.0e-3
@@ -115,13 +131,15 @@ priv fn pulled(e: f64, section: f64, h: Hardening, strain: f64, memory: Vec<f64>
     let updated = memory.clone()
     let stress = e * strain
     let slope = e
-    if stress.abs() > h.yield_at(memory[6]) * (1.0 + OVERSHOOT) {
-        let sign = if stress < 0.0 { -1.0 } else { 1.0 }
-        let (dp, hard) = h.increment(memory[6], stress.abs(), e)
+    // The stress measured from the centre of the yield surface.
+    let off = stress - h.kinematic * memory[0]
+    if off.abs() > h.yield_at(memory[6]) * (1.0 + OVERSHOOT) {
+        let sign = if off < 0.0 { -1.0 } else { 1.0 }
+        let (dp, hard) = h.increment(memory[6], off.abs(), e + h.kinematic)
         stress -= sign * e * dp
         updated[0] += sign * dp
         updated[6] += dp
-        if !elastic { slope = e * (hard / (e + hard)) }
+        if !elastic { slope = e * ((hard + h.kinematic) / (e + hard + h.kinematic)) }
     }
     Response { stress: [stress * section], tangent: [slope * section], memory: updated }
 }
@@ -135,26 +153,33 @@ priv fn solid_return(e: f64, nu: f64, h: Hardening, elastic_strain: Vec<f64>, me
     let bulk = e / (3.0 * (1.0 - 2.0 * nu))
     let trace = elastic_strain[0] + elastic_strain[1] + elastic_strain[2]
     let s = Vec.from_fn(6) { i => if i < 3 { 2.0 * g * (elastic_strain[i] - trace / 3.0) } else { g * elastic_strain[i] } }
-    let size = tensor_norm(s)
+    // The backstress, from the plastic strains (engineering shears), and the
+    // stress measured from it, on which the yield criterion bears.
+    let back = Vec.from_fn(6) { i => (if i < 3 { 2.0 / 3.0 } else { 1.0 / 3.0 }) * h.kinematic * memory[i] }
+    let from = Vec.from_fn(6) { i => s[i] - back[i] }
+    let size = tensor_norm(from)
     let root: f64 = 1.5
     let mises = root.sqrt() * size
     let updated = memory.clone()
     let kept = 1.0
     let along = 0.0
     if mises > h.yield_at(memory[6]) * (1.0 + OVERSHOOT) {
-        let (dp, hard) = h.increment(memory[6], mises, 3.0 * g)
+        let (dp, hard) = h.increment(memory[6], mises, 3.0 * g + h.kinematic)
         let shrink = 1.0 - 3.0 * g * dp / mises
-        for i in 0..6 { updated[i] += (if i < 3 { 1.5 } else { 3.0 }) * dp * s[i] / mises }
+        for i in 0..6 { updated[i] += (if i < 3 { 1.5 } else { 3.0 }) * dp * from[i] / mises }
         updated[6] += dp
-        for i in 0..6 { s[i] *= shrink }
+        for i in 0..6 {
+            from[i] *= shrink
+            s[i] = back[i] + from[i]
+        }
         if !elastic {
             kept = shrink
-            along = 1.0 / (1.0 + hard / (3.0 * g)) - (1.0 - shrink)
+            along = 1.0 / (1.0 + (hard + h.kinematic) / (3.0 * g)) - (1.0 - shrink)
         }
     }
     // Direction of flow, unchanged by the return.
-    let now = tensor_norm(s)
-    let n = s.map { x => if now > 0.0 { x / now } else { 0.0 } }
+    let now = tensor_norm(from)
+    let n = from.map { x => if now > 0.0 { x / now } else { 0.0 } }
     let tangent = Vec.from_fn(36) { k =>
         let i = k / 6
         let j = k % 6

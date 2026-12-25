@@ -61,10 +61,10 @@ Exit status is 0 when the script ends normally, 1 on an error in the script, 2 o
 | Mechanics | bars in 1D to 3D, Euler-Bernoulli beams in 2D and 3D, Timoshenko beams (`TIMO`), plane stress, plane strain, revolution (`MODE AXIS`), 3D solids, linear or quadratic; flat four-node shells (`COQ4`); elastic `ORTHOTROPE` solids; `PRES 'MASS'` |
 | Supports | `BLOQ`, `DEPI`; `RELA` between any unknowns; one-sided `BLOQ` or `RELA` with `'MAXI'` or `'MINI'`, in `RESO` and `REAC` only |
 | Fields | `MESU`, `VMIS`, `PRIN`, `INVA`, `CHAN 'NOEUD'` and `'CHPO'`, `NOMC`, `COLI`, `PSCA`, `PVEC`, `NORM`, `XTY`, `RESU`, `EXTR` `'VALE'`, `INT_COMP` |
-| Heat | steady isotropic conduction in 1D to 3D, imposed temperatures, `GRAD`; `SOUR`, `FLUX`, exchange with `MODE 'CONVECTION'`, `COND` and `CONV`; `CAPA` |
+| Heat | steady isotropic conduction in 1D to 3D (`MODE 'THERMIQUE'`, with or without `'CONDUCTION'`), imposed temperatures, `GRAD`; `SOUR`, `FLUX`, exchange with `MODE 'CONVECTION'`, `COND` and `CONV`; `CAPA` |
 | Vibration | `MASS`, `VIBR` with `PROCHE`, `SIMULTANE` or `INTERVALLE` |
 | Thermal expansion | `ALPH` and `TREF` in `MATE`, `THET`, `BSIG` |
-| Histories | `CHAR` joined with `ET`; `PASAPAS` for isotropic plasticity (`TRAC` curve, bars and 2D or 3D solids) and for transient heat |
+| Histories | `CHAR` joined with `ET`; `PASAPAS` for von Mises plasticity on bars and 2D or 3D solids (`PLASTIQUE ISOTROPE` with a `TRAC` curve, `PARFAIT` with `SIGY`, linear kinematic `CINEMATIQUE` with `SIGY` and `H`) and for transient heat |
 | Results | `RESO`, `REAC`, `SIGM`, `EPSI`, `EXTR`, `EXCO` (one name or two `LISTMOTS`, `'NOID'`, `'NATU'`), `REDU`, `MAXI`, `MINI`, `LIST`, `CHAI 'FORMAT'` |
 
 Anything else stops with `NON SUPPORTE` or `OPERATEUR INCONNU`. Without `OPTI 'TRAC' 'SVG'`, `TRAC` and `DESS` are skipped with a note on standard error.
@@ -82,6 +82,7 @@ The format, `GIBIANE-BLOOD-SAUV-V1`, was designed for this interpreter alone. **
 - `SAUV` with no names saves every object visible where it stands, except `PI`, `VRAI`, `FAUX` and loop counters. With names, it saves those objects under those names. It takes names, not expressions.
 - Saved types: `ENTIER`, `FLOTTANT`, `MOT`, `LOGIQUE`, `POINT`, `MAILLAGE`, `LISTREEL`, `LISTENTI`, `LISTMOTS`, `TABLE`, `EVOLUTIO`, `CHPOINT`, `MCHAML`, `MMODEL`, `RIGIDITE`, `CHARGEME`, `DEFORME`, `VECTEUR`, alone or inside tables. Procedures are not saved.
 - `SAUV 'LABEL' word ...` adds a named section to the file that this run has been writing with labels, and otherwise starts the file over. `REST 'LABEL' word` reads the sections up to that one; a blank label, or none, reads them all. Labels ignore case, and one cannot be used twice in a file. `'MUET'` is accepted and changes nothing, since `SAUV` prints nothing anyway.
+- `REST` refuses `SIGY <= 0` or `H < 0` in what `MATE` made for `PARFAIT` or `CINEMATIQUE`. A field computed, renamed or extracted from a material is a plain one, without bounds, and `PASAPAS` still checks what it uses. Files that do not mark their materials read as before.
 - What the interpreter knows of a number is kept bit for bit: the bounds of errors of reals, the extra digits of `CHPOINT` values, the blur of coordinates. A result refused for want of digits before `SAUV` is refused after `REST`. Points merged by `ELIM` stay merged, and tables stay shared, cycles included.
 - `REST` checks the whole file before changing anything. It adds new points and tables, so none collides with those already there, and objects of the same name are replaced. Restored points are not the points that were there before, even at the same place: `ELIM` merges them. Two `REST` give two independent copies.
 - A session with no `OPTI 'DIME'` takes the dimension and mode of the file; saved points of another dimension are refused. Other options (`ELEM`, `DENS`, `TRAC`…) are not saved.
@@ -209,6 +210,7 @@ No case has been compared with Cast3M itself yet. These conventions come from pu
 - `PASAPAS` in heat uses `RELAXATION_THETA` 0.5 unless given (0.5 to 1); Cast3M may default to the implicit scheme, 1;
 - `PASAPAS` treats step 0 as a zero state, refuses a table entry it does not know, and does not couple heat and mechanics;
 - in a mechanical `PASAPAS`, a temperature loading only causes thermal expansion;
+- `PARFAIT` yields at `SIGY` > 0. `CINEMATIQUE` adds Prager hardening: the backstress is 2/3 `H` times the plastic strain, so uniaxial stress is `SIGY + H ep`, `H` >= 0, and reverse yield comes at the largest stress less `2 SIGY`. Both refuse a `TRAC` curve;
 - a `TRAC` curve starts at the origin, keeps its last stress beyond its last point, and its first slope must match `YOUN` within 0.1 %; two curves on one element are refused;
 - `MASS` is the consistent matrix; beams include the rotary inertia of their sections, and `INRY + INRZ` for spin;
 - `VIBR` always returns a `BASE_MODALE` table, with or without `TBAS`; its `MODES` table also holds `SOUSTYPE` and `MAILLAGE`; mode shapes have a largest displacement of 1;

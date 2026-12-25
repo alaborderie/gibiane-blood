@@ -211,6 +211,7 @@ fn each_element(f: fem.ElementField, op: syntax.Infix, k: algebra.Number, whole:
         }
         z.data = made
         z.offs = offs
+        z.yields = false
     }
     out
 }

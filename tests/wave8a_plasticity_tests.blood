@@ -1,0 +1,616 @@
+/// `PLASTIQUE PARFAIT`, `PLASTIQUE CINEMATIQUE` and `THERMIQUE CONDUCTION`.
+/// Every geometry, constant and loading here is made for these tests, and every
+/// expected value is a closed form written beside it.
+namespace wave8a_plasticity_tests
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+priv fn text(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+/// Each value within `tol` of the wanted one, relative to the largest wanted.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { dbg("got $got, want $want"); return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        if !((got[i] - want[i]).abs() <= tol * largest) { dbg("got $got, want $want"); return false }
+    }
+    true
+}
+
+// Young 80000, Poisson 0.25 (so G = 32000, K = 160000 / 3), yield 160, H 20000.
+const ELASTIC: str = "YOUN 8.E4 NU 0.25 "
+const PARFAIT: str = "PLASTIQUE PARFAIT"
+const CINE: str = "PLASTIQUE CINEMATIQUE"
+const PARFAIT_DATA: str = "SIGY 160. "
+const CINE_DATA: str = "SIGY 160. 'H' 2.E4 "
+
+/// Times 1 to `n`, the factor of each being the value of `path`.
+priv fn loading(path: Vec<str>) -> str {
+    let times = "0."
+    let values = "0."
+    for i in 0..path.len() {
+        times.push(" ${i + 1}.")
+        values.push(" ${path[i]}")
+    }
+    "UP = EVOL MANU (PROG $times) (PROG $values); "
+}
+
+priv fn solve(path: Vec<str>) -> str {
+    let times = "0."
+    for i in 0..path.len() { times.push(" ${i + 1}.") }
+    "TAB . TEMPS_CALCULES = PROG $times; PASAPAS TAB; "
+}
+
+/// Stress along x, cumulated plastic strain and plastic strain along x at each
+/// time of `path`, by the largest of each over the model.
+priv fn history(prelude: str, stress: str, plastic: str, path: Vec<str>) -> str {
+    let out = "$prelude ${loading(path)} TAB . CHARGEMENT = CHAR DIMP DEP UP; ${solve(path)} MESS"
+    for i in 0..path.len() { out.push(" (MAXI (EXCO (TAB . CONTRAINTES . ${i + 1}) $stress))") }
+    for i in 0..path.len() { out.push(" (MAXI (TAB . VARIABLES_INTERNES . ${i + 1}))") }
+    for i in 0..path.len() { out.push(" (MAXI (EXCO (TAB . DEFORMATIONS_INELASTIQUES . ${i + 1}) $plastic))") }
+    out.push(";")
+    out
+}
+
+/// A bar of length 2.5 and section 3, its end moved by the strain times 2.5.
+priv fn bar(law: str, data: str) -> str {
+    "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.5; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE $law BARR; C = MATE M YOUN 8.E4 SECT 3. $data; BH = BLOQ UX B; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX A) ET BH; DEP = DEPI BH 2.5; "
+}
+
+/// A unit square pulled along x, free across: plane stress, or revolution along z.
+priv fn square(mode: str, element: str, law: str, data: str) -> str {
+    "OPTI DIME 2 ELEM $element MODE $mode; O = 0. 0.; B = 1. 0.; Y = 0. 1.; V = (DROI 2 O B) TRAN 2 Y; G = V POIN DROI O Y; H1 = V POIN DROI B (1. 1.); F = V POIN DROI O B; BH = BLOQ UX H1; M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M $ELASTIC $data; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX G) ET (BLOQ UY F) ET BH; DEP = DEPI BH 1.; "
+}
+
+/// A unit cube pulled along x, free across.
+priv fn cube(law: str, data: str) -> str {
+    "OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; B = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 2 O B) TRAN 1 Y) TRAN 1 Z; G = V POIN PLAN O Y Z; H1 = V POIN PLAN B (B PLUS Y) (B PLUS Z); BY = V POIN PLAN O B Z; BZ = V POIN PLAN O B Y; BH = BLOQ UX H1; M = MODE V MECANIQUE ELASTIQUE ISOTROPE $law; C = MATE M $ELASTIC $data; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX G) ET (BLOQ UY BY) ET (BLOQ UZ BZ) ET BH; DEP = DEPI BH 1.; "
+}
+
+/// Uniaxial models: the script before the loading, its stress and plastic strain
+/// along x, and the force for a unit stress.
+priv fn uniaxial(law: str, data: str) -> Vec<(str, str, str, f64)> {
+    [
+        (bar(law, data), "EFFX", "EPSS", 3.0),
+        (square("PLAN CONT", "QUA4", law, data), "SMXX", "EPXX", 1.0),
+        (square("PLAN CONT", "TRI3", law, data), "SMXX", "EPXX", 1.0),
+        (square("PLAN CONT", "QUA8", law, data), "SMXX", "EPXX", 1.0),
+        (cube(law, data), "SMXX", "EPXX", 1.0),
+    ]
+}
+
+// ---------------------------------------------------------------- PARFAIT
+
+// Strain 0.005: plateau at 160, plastic 0.003. 0.004: elastic unloading to 80.
+// 0.001: -160, reverse yield. -0.002: still -160, plastic strain back to 0.
+test "perfect plasticity: plateau, elastic unloading and reverse yield" {
+    for (prelude, stress, plastic, unit) in uniaxial(PARFAIT, PARFAIT_DATA) {
+        let got = numbers(history(prelude, stress, plastic, ["5.E-3", "4.E-3", "1.E-3", "-2.E-3"]))
+        assert got.len() == 12
+        assert agree(got.slice(0, 4), [160.0 * unit, 80.0 * unit, -160.0 * unit, -160.0 * unit], 1.0e-9)
+        assert agree(got.slice(4, 8), [3.0e-3, 3.0e-3, 3.0e-3, 6.0e-3], 1.0e-9)
+        assert agree(got.slice(8, 12), [3.0e-3, 3.0e-3, 3.0e-3, 0.0], 1.0e-9)
+    }
+    // Revolution, along z.
+    let axis = "${square("AXIS", "QUA4", PARFAIT, PARFAIT_DATA)} "
+    let pulled = axis.replace("BH = BLOQ UX H1; ", "").replace("TAB . BLOCAGES_MECANIQUES = (BLOQ UX G) ET (BLOQ UY F) ET BH; DEP = DEPI BH 1.;", "TOP = V POIN DROI Y (1. 1.); BT = BLOQ UZ TOP; TAB . BLOCAGES_MECANIQUES = (BLOQ UR G) ET (BLOQ UZ F) ET BT; DEP = DEPI BT 1.;")
+    let got = numbers(history(pulled, "SMZZ", "EPZZ", ["5.E-3", "1.E-3"]))
+    assert agree(got.slice(0, 2), [160.0, -160.0], 1.0e-9)
+    assert agree(got.slice(4, 6), [3.0e-3, 3.0e-3], 1.0e-9)
+    // The stress stays on the yield surface.
+    for (prelude, _, _, unit) in uniaxial(PARFAIT, PARFAIT_DATA) {
+        if unit != 1.0 { continue }
+        let residual = numbers("$prelude ${loading(["7.E-3"])} TAB . CHARGEMENT = CHAR DIMP DEP UP; ${solve(["7.E-3"])} S = VMIS M (TAB . CONTRAINTES . 1); MESS (MAXI S) (MINI S);")
+        assert residual.len() == 2
+        for r in residual { assert (r - 160.0).abs() < 1.0e-9 }
+    }
+}
+
+/// A unit square or cube whose every node is moved: simple shear, `ux = g y`.
+priv fn sheared(options: str, law: str, data: str) -> str {
+    if options == "DIME 3" {
+        return "OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; B = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 1 O B) TRAN 1 Y) TRAN 1 Z; TOP = V POIN PLAN Y (Y PLUS B) (Y PLUS Z); BOT = V POIN PLAN O B Z; BT = BLOQ UX TOP; M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M $ELASTIC $data; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX BOT) ET (BLOQ UY V) ET (BLOQ UZ V) ET BT; DEP = DEPI BT 1.; "
+    }
+    "OPTI DIME 2 ELEM QUA4 $options; P1 = 0. 0.; P2 = 1. 0.; P3 = 1. 1.; P4 = 0. 1.; V = MANU QUA4 P1 P2 P3 P4; M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M $ELASTIC $data; BT = BLOQ UX (MANU SEG2 P3 P4); TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX (P1 ET P2)) ET (BLOQ UY (P1 ET P2 ET P3 ET P4)) ET BT; DEP = DEPI BT 1.; "
+}
+
+// Shear yields at sigy / sqrt(3). With H, tau = (sigy / sqrt(3) + H g / 3) / (1 + H / 3 G).
+test "pure shear yields at sigy / sqrt(3), and hardens at H / 3 in the plastic strain" {
+    let root: f64 = 3.0
+    let yielded = 160.0 / root.sqrt()
+    let moved = (yielded + 2.0e4 * 1.0e-2 / 3.0) / (1.0 + 2.0e4 / (3.0 * 3.2e4))
+    for options in ["MODE PLAN DEFO", "MODE PLAN CONT", "DIME 3"] {
+        // Below the yield, then above it.
+        let got = numbers(history(sheared(options, PARFAIT, PARFAIT_DATA), "SMXY", "GAXY", ["2.E-3", "1.E-2"]))
+        assert agree(got.slice(0, 2), [64.0, yielded], 1.0e-9)
+        // The cumulated plastic strain is the plastic shear over sqrt(3).
+        let slid = 1.0e-2 - yielded / 3.2e4
+        assert agree(got.slice(2, 4), [0.0, slid / root.sqrt()], 1.0e-9)
+        assert agree(got.slice(4, 6), [0.0, slid], 1.0e-9)
+        let hard = numbers(history(sheared(options, CINE, CINE_DATA), "SMXY", "GAXY", ["2.E-3", "1.E-2"]))
+        assert agree(hard.slice(0, 2), [64.0, moved], 1.0e-9)
+        assert agree(hard.slice(4, 6), [0.0, 1.0e-2 - moved / 3.2e4], 1.0e-9)
+    }
+}
+
+// u = -a x on every face of a cube: pressure 3 K a = 5 sigy, and no flow.
+test "a hydrostatic pressure of five times the yield stress stays elastic" {
+    for (law, data) in [(PARFAIT, PARFAIT_DATA), (CINE, CINE_DATA)] {
+        let got = numbers("OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; B = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 1 O B) TRAN 1 Y) TRAN 1 Z; X0 = V POIN PLAN O Y Z; X1 = V POIN PLAN B (B PLUS Y) (B PLUS Z); Y0 = V POIN PLAN O B Z; Y1 = V POIN PLAN Y (Y PLUS B) (Y PLUS Z); Z0 = V POIN PLAN O B Y; Z1 = V POIN PLAN Z (Z PLUS B) (Z PLUS Y); R1 = BLOQ UX X1; R2 = BLOQ UY Y1; R3 = BLOQ UZ Z1; M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M $ELASTIC $data; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX X0) ET (BLOQ UY Y0) ET (BLOQ UZ Z0) ET R1 ET R2 ET R3; ${loading(["1."])} TAB . CHARGEMENT = CHAR DIMP ((DEPI R1 -5.E-3) ET (DEPI R2 -5.E-3) ET (DEPI R3 -5.E-3)) UP; ${solve(["1."])} S = TAB . CONTRAINTES . 1; MESS (MAXI (EXCO S SMXX)) (MINI (EXCO S SMZZ)) (MAXI (VMIS M S)) (MAXI (TAB . VARIABLES_INTERNES . 1));")
+        assert got.len() == 4
+        assert agree(got.slice(0, 2), [-800.0, -800.0], 1.0e-12)
+        assert got[2].abs() < 1.0e-9 && got[3] == 0.0
+    }
+}
+
+// The isotropic law with a flat curve is the same law.
+test "perfect plasticity matches an isotropic curve that stops hardening" {
+    let flat = "PLASTIQUE ISOTROPE"
+    let curve = "TRAC (EVOL MANU (PROG 0. 2.E-3 1.) (PROG 0. 160. 160.))"
+    let path: Vec<str> = ["5.E-3", "4.E-3", "1.E-3", "-2.E-3"]
+    let perfect = uniaxial(PARFAIT, PARFAIT_DATA)
+    let isotropic = uniaxial(flat, curve)
+    for i in 0..perfect.len() {
+        let (a, stress, plastic, _) = perfect[i].clone()
+        let (b, _, _, _) = isotropic[i].clone()
+        let want = numbers(history(b, stress, plastic, path))
+        assert want.len() == 12 && agree(numbers(history(a, stress, plastic, path)), want, 1.0e-12)
+    }
+}
+
+// ---------------------------------------------------------------- CINEMATIQUE
+
+// sigma = E (sigy + H eps) / (E + H): 192 at 0.004, 224 at 0.006, slope 16000.
+test "kinematic hardening: monotonic tension follows E H / (E + H)" {
+    for (prelude, stress, plastic, unit) in uniaxial(CINE, CINE_DATA) {
+        let got = numbers(history(prelude, stress, plastic, ["4.E-3", "6.E-3"]))
+        assert agree(got.slice(0, 2), [192.0 * unit, 224.0 * unit], 1.0e-9)
+        // sigma = sigy + H ep.
+        assert agree(got.slice(4, 6), [1.6e-3, 3.2e-3], 1.0e-9)
+        assert agree(got.slice(2, 4), [1.6e-3, 3.2e-3], 1.0e-9)
+    }
+}
+
+// Plane strain has no uniaxial stress, but stretching by a and shortening by a
+// gives s, -s, 0 and no stress across: s = (sigy / sqrt(3) + 2/3 H a) / (1 + H / 3 G).
+test "kinematic hardening in plane strain, stretched and shortened alike" {
+    let root: f64 = 3.0
+    let cases: Vec<(str, str, f64)> = [(PARFAIT, PARFAIT_DATA, 0.0), (CINE, CINE_DATA, 2.0e4)]
+    for (law, data, modulus) in cases {
+        let want = (160.0 / root.sqrt() + 2.0 / 3.0 * modulus * 8.0e-3) / (1.0 + modulus / (3.0 * 3.2e4))
+        let got = numbers("OPTI DIME 2 ELEM QUA4 MODE PLAN DEFO; P1 = 0. 0.; P2 = 1. 0.; P3 = 1. 1.; P4 = 0. 1.; V = MANU QUA4 P1 P2 P3 P4; M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M $ELASTIC $data; BR = BLOQ UX (MANU SEG2 P2 P3); BT = BLOQ UY (MANU SEG2 P3 P4); TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX (P1 ET P4)) ET (BLOQ UY (P1 ET P2)) ET BR ET BT; ${loading(["8.E-3"])} TAB . CHARGEMENT = CHAR DIMP ((DEPI BR 1.) ET (DEPI BT -1.)) UP; ${solve(["8.E-3"])} S = TAB . CONTRAINTES . 1; MESS (MAXI (EXCO S SMXX)) (MAXI (EXCO S SMYY)) (MAXI (EXCO S SMZZ));")
+        assert got.len() == 3 && agree(got, [want, -want, 0.0], 1.0e-9)
+    }
+}
+
+// Tension to 224, then down. Reverse yield at 224 - 2 * 160 = -96, strain 0.002,
+// and not at -224 as isotropic hardening would have it. Then slope 16000:
+// -97.6 at 0.0019, -112 at 0.001, -176 at -0.003.
+test "Bauschinger: reverse yield at sigma max less twice sigy" {
+    let path: Vec<str> = ["6.E-3", "3.E-3", "2.1E-3", "1.9E-3", "1.E-3", "-3.E-3"]
+    let after: Vec<f64> = [224.0, -16.0, -88.0, -97.6, -112.0, -176.0]
+    for (prelude, stress, plastic, unit) in uniaxial(CINE, CINE_DATA) {
+        let got = numbers(history(prelude, stress, plastic, path))
+        assert got.len() == 18
+        assert agree(got.slice(0, 6), Vec.from_fn(6) { i => after[i] * unit }, 1.0e-9)
+        // No flow above -96, then flow just below it.
+        assert agree(got.slice(6, 12), [3.2e-3, 3.2e-3, 3.2e-3, 3.28e-3, 4.0e-3, 7.2e-3], 1.0e-9)
+        assert agree(got.slice(12, 18), [3.2e-3, 3.2e-3, 3.2e-3, 3.12e-3, 2.4e-3, -8.0e-4], 1.0e-9)
+    }
+}
+
+// Force 660 on section 3 is a stress of 220: strain 220 / E + 60 / H = 5.75e-3.
+// Back to -100 it unloads elastically, then yields again at -100 = 220 - 320.
+test "kinematic hardening under force control converges to the closed form" {
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 2 A B; M = MODE L MECANIQUE ELASTIQUE $CINE BARR; C = MATE M YOUN 8.E4 SECT 3. $CINE_DATA; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; ${loading(["660.", "-600."])} TAB . CHARGEMENT = CHAR MECA (FORC FX 1. B) UP; ${solve(["660.", "-600."])} MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . DEPLACEMENTS . 2) UX B);"
+    // At -200: flow -100 past yield, ep = 3e-3 - 100 / H = -2e-3, strain -4.5e-3.
+    assert agree(numbers(bar), [2.0 * 5.75e-3, 2.0 * -4.5e-3], 1.0e-9)
+    // Perfect plasticity carries no more than sigy.
+    assert failure(bar.replace(CINE, PARFAIT).replace("'H' 2.E4", "")) == "VALEUR"
+}
+
+test "H = 0 is perfect plasticity, to the last digit" {
+    let path: Vec<str> = ["5.E-3", "4.E-3", "1.E-3", "-2.E-3"]
+    let perfect = uniaxial(PARFAIT, PARFAIT_DATA)
+    let still = uniaxial(CINE, "SIGY 160. 'H' 0. ")
+    for i in 0..perfect.len() {
+        let (a, stress, plastic, _) = perfect[i].clone()
+        let (b, _, _, _) = still[i].clone()
+        let want = text(history(a, stress, plastic, path))
+        assert !want.is_empty() && text(history(b, stress, plastic, path)) == want
+    }
+}
+
+// A bent plate has a tangent that changes from point to point: Newton must still
+// converge, and the reaction balance the load.
+test "a bent plate of either law stays balanced" {
+    for plane in ["CONT", "DEFO"] {
+        for (law, data) in [(PARFAIT, PARFAIT_DATA), (CINE, CINE_DATA)] {
+            let got = numbers("OPTI DIME 2 ELEM QUA8 MODE PLAN $plane; A = 0. 0.; B = 6. 0.; Y = 0. 1.; V = (DROI 12 A B) TRAN 4 Y; G = V POIN DROI A Y; M = MODE V MECANIQUE ELASTIQUE $law; TAB = TABLE; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M $ELASTIC $data; TAB . BLOCAGES_MECANIQUES = BLOQ DEPL G; ${loading(["1.", "0.", "-1."])} TAB . CHARGEMENT = CHAR MECA (FORC FY -6. (V POIN DROI B (6. 1.))) UP; ${solve(["1.", "0.", "-1."])} R = RESU (TAB . REACTIONS . 1); MESS (MAXI (RESU R) AVEC FY) (MAXI (TAB . VARIABLES_INTERNES . 1)) (MAXI (TAB . VARIABLES_INTERNES . 3));")
+            // The load of 6 down is balanced by the clamped edge.
+            assert got.len() == 3 && (got[0] - 6.0).abs() < 1.0e-7
+            assert got[1] > 0.0 && got[2] > got[1]
+        }
+    }
+}
+
+// ---------------------------------------------------------------- tangent
+
+priv fn point_zone(dim: u64, plane: fem.Plane, plastic: fem.Plasticity) -> fem.Zone {
+    let shape: mesh.Shape = if dim == 3 { .Cub8 } else { .Qua4 }
+    fem.Zone { part: mesh.Part { shape, conn: [] }, law: .Solid, space: fem.Space { dim, plane }, plastic }
+}
+
+priv fn constants(sigy: f64, h: f64) -> fem.Props { fem.Props { names: ["YOUN", "NU", "SIGY", "H"], values: [8.0e4, 0.25, sigy, h] } }
+
+priv fn stress_at(z: fem.Zone, m: fem.Props, h: fem.Hardening, strain: Vec<f64>, memory: Vec<f64>) -> Vec<f64> fails { fault.Fault } {
+    fem.respond(z, m, h, strain, memory, false)?.stress
+}
+
+/// The largest gap between the tangent and central differences, against the
+/// largest term of the tangent, on a second non-proportional plastic step.
+priv fn tangent_gap(z: fem.Zone, kinematic: bool, columns: Vec<u64>) -> f64 fails { fault.Fault } {
+    let m = constants(160.0, 2.0e4)
+    let h = fem.flat_law(m, kinematic)?
+    let rows: u64 = if z.space.dim == 3 { 6 } else { 4 }
+    let first: Vec<f64> = if rows == 6 { [6.0e-3, -1.0e-3, -5.0e-4, 1.5e-3, 7.0e-4, -3.0e-4] } else { [6.0e-3, -1.0e-3, 0.0, 1.5e-3] }
+    let second: Vec<f64> = if rows == 6 { [1.0e-3, 5.0e-3, -2.0e-3, -2.5e-3, 1.0e-3, 2.0e-3] } else { [1.0e-3, 5.0e-3, 0.0, -2.5e-3] }
+    let memory = fem.respond(z, m, h, first, Vec.filled(8, 0.0), false)?.memory
+    let got = fem.respond(z, m, h, second, memory, false)?
+    // It must flow, or the test would only see elasticity.
+    assert got.memory[6] > memory[6] && memory[6] > 0.0
+    let largest = 0.0
+    for d in got.tangent { largest = std.f64.max(largest, d.abs()) }
+    let worst = 0.0
+    let step = 1.0e-7
+    for j in columns {
+        let up = second.clone()
+        let down = second.clone()
+        up[j] += step
+        down[j] -= step
+        let high = stress_at(z, m, h, up, memory)?
+        let low = stress_at(z, m, h, down, memory)?
+        for i in 0..rows {
+            let gap = ((high[i] - low[i]) / (2.0 * step) - got.tangent[i * rows + j]).abs()
+            worst = std.f64.max(worst, gap / largest)
+        }
+    }
+    worst
+}
+
+test "the tangent matches central differences, in 3D and plane stress" {
+    let ok = try {
+        for kinematic in [false, true] {
+            let plastic: fem.Plasticity = if kinematic { .Kinematic } else { .Perfect }
+            let solid = tangent_gap(point_zone(3, .Strain, plastic), kinematic, [0, 1, 2, 3, 4, 5])?
+            let thin = tangent_gap(point_zone(2, .Stress, plastic), kinematic, [0, 1, 3])?
+            let flat = tangent_gap(point_zone(2, .Strain, plastic), kinematic, [0, 1, 3])?
+            dbg("kinematic $kinematic: 3D $solid, plane stress $thin, plane strain $flat");
+            assert solid < 1.0e-6 && thin < 1.0e-6 && flat < 1.0e-6
+        }
+        true
+    } catch { fault.Fault { .. } => false }
+    assert ok
+}
+
+test "the tangent of a bar is E H / (E + H) when it flows" {
+    let done = try {
+        let z = fem.Zone { part: mesh.Part { shape: .Seg2, conn: [] }, law: .Bar, space: fem.Space { dim: 1, plane: .Strain }, plastic: .Kinematic }
+        let m = fem.Props { names: ["YOUN", "SECT", "SIGY", "H"], values: [8.0e4, 3.0, 160.0, 2.0e4] }
+        let h = fem.flat_law(m, true)?
+        let got = fem.respond(z, m, h, [6.0e-3], Vec.filled(8, 0.0), false)?
+        assert (got.tangent[0] - 3.0 * 1.6e4).abs() < 1.0e-9 * 4.8e4
+        let up = stress_at(z, m, h, [6.0e-3 + 1.0e-7], Vec.filled(8, 0.0))?[0]
+        let down = stress_at(z, m, h, [6.0e-3 - 1.0e-7], Vec.filled(8, 0.0))?[0]
+        assert ((up - down) / 2.0e-7 - got.tangent[0]).abs() < 1.0e-6 * got.tangent[0]
+        true
+    } catch { fault.Fault { .. } => false }
+    assert done
+}
+
+// ---------------------------------------------------------------- refusals
+
+test "yield data out of bounds are refused" {
+    let cases: Vec<(f64, f64)> = [(0.0, 1.0), (-1.0, 1.0), (std.f64.INFINITY, 1.0), (std.f64.NAN, 1.0), (1.0, -1.0), (1.0, std.f64.INFINITY), (1.0, std.f64.NAN)]
+    for (sigy, h) in cases {
+        let refused = try {
+            let _ = fem.flat_law(constants(sigy, h), true)?
+            false
+        } catch { fault.Fault { .. } => true }
+        assert refused
+    }
+}
+
+test "PARFAIT and CINEMATIQUE refuse what they cannot use" {
+    let line = "OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); "
+    let solid = "OPTI DIME 2 ELEM QUA4; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); "
+    let thin = "OPTI DIME 3 ELEM QUA4; V = (DROI 1 (0. 0. 0.) (1. 0. 0.)) TRAN 1 (0. 1. 0.); "
+    for (script, kind) in [
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT; C = MATE M $ELASTIC SIGY 0.;", "VALEUR"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT; C = MATE M $ELASTIC SIGY -3.;", "VALEUR"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE CINE; C = MATE M $ELASTIC SIGY 0. 'H' 1.;", "VALEUR"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE CINE; C = MATE M $ELASTIC SIGY 1. 'H' -1.;", "VALEUR"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT; C = MATE M $ELASTIC SIGY 1. 'H' 1.;", "TYPE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE; C = MATE M $ELASTIC SIGY 1.;", "TYPE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; C = MATE M $ELASTIC SIGY 1.;", "TYPE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT; C = MATE M $ELASTIC TRAC (EVOL MANU (PROG 0. 1.) (PROG 0. 8.E4));", "TYPE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PARFAIT;", "NON SUPPORTE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE CINEMATIQUE PLASTIQUE;", "NON SUPPORTE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT CINEMATIQUE;", "NON SUPPORTE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE PARFAIT;", "NON SUPPORTE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE ORTHOTROPE PLASTIQUE PARFAIT;", "NON SUPPORTE"),
+        ("$solid M = MODE V THERMIQUE PLASTIQUE PARFAIT;", "TYPE"),
+        ("$line M = MODE L MECANIQUE ELASTIQUE PLASTIQUE PARFAIT POUT;", "NON SUPPORTE"),
+        ("$line M = MODE L MECANIQUE ELASTIQUE PLASTIQUE CINE TIMO;", "NON SUPPORTE"),
+        ("$thin M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT COQ4;", "NON SUPPORTE"),
+        ("$solid M = MODE V MECANIQUE ELASTIQUE PLASTIQUE PARFAIT LINESPRING;", "NON SUPPORTE"),
+    ] { if failure(script) != kind { dbg("$script : ${failure(script)}"); }; assert failure(script) == kind }
+    // Missing data is found when computing.
+    for (law, data, word) in [(PARFAIT, "", "SIGY"), (CINE, "SIGY 160. ", "H"), (CINE, "'H' 1. ", "SIGY")] {
+        let got = text("${square("PLAN CONT", "QUA4", law, data)} ${loading(["1.E-3"])} TAB . CHARGEMENT = CHAR DIMP DEP UP; ${solve(["1.E-3"])}")
+        assert got.starts_with("VALEUR ") && got.contains("'$word' absente")
+    }
+    // A material changed after `MATE` is checked again.
+    let negated = square("PLAN CONT", "QUA4", PARFAIT, PARFAIT_DATA).replace("TAB . CARACTERISTIQUES = C;", "TAB . CARACTERISTIQUES = C * -1.;")
+    assert failure("$negated ${loading(["1.E-3"])} TAB . CHARGEMENT = CHAR DIMP DEP UP; ${solve(["1.E-3"])}") == "VALEUR"
+}
+
+// ---------------------------------------------------------------- CONDUCTION
+
+/// A slab of length 0.8, conductivity 1.7, held at 35 and 5.
+priv fn slab(words: str) -> str {
+    "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.8; L = DROI 4 A B; M = MODE L $words; C = MATE M K 1.7; BA = BLOQ T A; BB = BLOQ T B; T = RESO ((COND M C) ET BA ET BB) ((DEPI BA 35.) ET (DEPI BB 5.)); MESS (EXTR T 'T' A) (EXTR T 'T' (L POIN PROC (POIN 0.2))) (EXTR T 'T' (L POIN PROC (POIN 0.4))) (EXTR T 'T' B);"
+}
+
+/// The same slab held at 90, cooled by a fluid at 15 with h = 12.
+priv fn wall(words: str) -> str {
+    "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.8; L = DROI 4 A B; M = MODE L $words; W = MODE (MANU POI1 B) THERMIQUE CONVECTION; C = (MATE M K 1.7) ET (MATE W H 12.); BA = BLOQ T A; T = RESO ((COND (M ET W) C) ET BA) ((DEPI BA 90.) ET (CONV (M ET W) C T 15.)); MESS (EXTR T 'T' A) (EXTR T 'T' B);"
+}
+
+test "CONDUCTION is the thermal conduction law" {
+    for words in ["THERMIQUE CONDUCTION", "THERMIQUE COND", "THERMIQUE ISOTROPE CONDUCTION", "THERMIQUE CONDUCTION ISOTROPE", "CONDUCTION THERMIQUE"] {
+        let steady = text(slab(words))
+        assert steady == text(slab("THERMIQUE ISOTROPE"))
+        assert agree(numbers(slab(words)), [35.0, 27.5, 20.0, 5.0], 1.0e-12)
+        // Heat flux q = 75 / (L / k + 1 / h), so T(L) = 90 - q L / k.
+        let flux = 75.0 / (0.8 / 1.7 + 1.0 / 12.0)
+        assert text(wall(words)) == text(wall("THERMIQUE ISOTROPE"))
+        assert agree(numbers(wall(words)), [90.0, 90.0 - flux * 0.8 / 1.7], 1.0e-12)
+    }
+    assert failure("OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L MECANIQUE CONDUCTION BARR;") == "TYPE"
+    assert failure("OPTI DIME 1 ELEM SEG2; M = MODE (MANU POI1 (POIN 0.)) THERMIQUE CONDUCTION CONVECTION;") == "NON SUPPORTE"
+    assert failure("OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L CONDUCTION;") == "VALEUR"
+}
+
+// ---------------------------------------------------------------- SAUV and REST
+
+/// What a script prints with `root` as data and output directory, or its error.
+priv fn run_in(root: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(root.clone()), .Some(root.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave8a/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+test "a saved PARFAIT or CINEMATIQUE table computes the same after REST" {
+    provide { std.sys.SystemFs } {
+        let path: Vec<str> = ["5.E-3", "1.E-3", "-2.E-3"]
+        let show = " PASAPAS TAB; MESS (MAXI (EXCO (TAB . CONTRAINTES . 1) SMXX)) (MAXI (EXCO (TAB . CONTRAINTES . 3) SMXX)) (MAXI (TAB . DEPLACEMENTS . 3) AVEC UX) (MINI (TAB . DEPLACEMENTS . 3) AVEC UY) (MAXI (TAB . VARIABLES_INTERNES . 3));"
+        let laws: Vec<(str, str, str)> = [("parfait", PARFAIT, PARFAIT_DATA), ("cine", CINE, CINE_DATA)]
+        for (name, law, data) in laws {
+            let root = fresh(name)
+            let make = "${square("PLAN CONT", "QUA8", law, data)} ${loading(path)} TAB . CHARGEMENT = CHAR DIMP DEP UP; TAB . TEMPS_CALCULES = PROG 0. 1. 2. 3.; OPTI 'SAUV' 's'; SAUV TAB;"
+            let first = run_in(root, "$make $show")
+            assert !first.is_empty() && !first.starts_with("VALEUR")
+            assert read("$root/s").contains("MMODEL") && read("$root/s").contains("\"SIGY\"")
+            assert run_in(root, "OPTI 'REST' 's'; REST; $show") == first
+        }
+    }
+}
+
+test "a SAUV file with yield data out of bounds, or an unknown law, is refused whole" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("malformed")
+        let made = run_in(root, "OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L MECANIQUE ELASTIQUE $CINE BARR; C = MATE M YOUN 8.E4 SECT 3. $CINE_DATA; OPTI 'SAUV' 's'; SAUV M C;")
+        assert made == ""
+        let good = read("$root/s")
+        // The bits of 160 and 20000, and of their opposites; plasticity is the
+        // fourth word of the zone of the MMODEL: law, dimension, plane, plasticity.
+        let sigy = " 4639833516098453504 "
+        let modulus = " 4671226772094713856 "
+        assert good.contains(sigy) && good.contains(modulus) && good.contains(" 0 1 1 3 0 ")
+        let damaged: Vec<(str, str)> = [
+            (good.replace(sigy, " 0 "), "SIGY"),
+            (good.replace(sigy, " 13863205552953229312 "), "SIGY"),
+            (good.replace(modulus, " 13894598808949489664 "), "H doit"),
+            (good.replace(" 0 1 1 3 0 ", " 0 1 1 4 0 "), "plasticite"),
+            // Plasticity on a conducting zone.
+            (good.replace(" 0 1 1 3 0 ", " 5 1 1 2 0 "), "incompatibles"),
+        ]
+        for (content, why) in damaged {
+            put("$root/bad", content)
+            let out = run_in(root, "OPTI DIME 1 ERRE IGNORE; X = 5; OPTI 'REST' 'bad'; REST; MESS X (TYPE M) (TYPE C);")
+            if !(out.contains(why) && out.ends_with("5 MOT MOT")) { dbg("$why : $out"); }
+            assert out.contains(why) && out.ends_with("5 MOT MOT")
+            assert run_in(root, "OPTI 'REST' 'bad'; REST;").starts_with("VALEUR ")
+        }
+        // The isotropic and elastic flags of earlier files still read.
+        for flag in [" 0 1 1 1 0 ", " 0 1 1 0 0 "] {
+            put("$root/old", good.replace(" 0 1 1 3 0 ", flag))
+            assert run_in(root, "OPTI 'REST' 'old'; REST; MESS (TYPE M);") == "MMODEL"
+        }
+    }
+}
+
+/// The bytes of an elastic bar model and of its `ALPH`, renamed `SIGY`, as `SAUV`
+/// wrote them before a material carried its nature.
+const UNMARKED: str = "GIBIANE-BLOOD-SAUV-V1\nspace 1 1\npoints 2\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \ntables 0\nobjects 2\n\"M\" MMODEL 1 SEG2 2 0 1 0 1 1 0 0 \n\"D\" MCHAML 1 SEG2 2 0 1 1 \"SIGY\" 1 0 1 13835058055282163712 1 0 0 \nend\n"
+
+test "a component merely named SIGY has no bounds, in earlier files and new ones" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("renamed")
+        let show = "MESS (MAXI (EXCO D 'SIGY')) (MINI (EXCO D 'SIGY'));"
+        put("$root/old", UNMARKED)
+        assert listed(run_in(root, "OPTI 'REST' 'old'; REST; $show")) == [-2.0, -2.0]
+        let make = "OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L MECANIQUE ELASTIQUE BARR; C = MATE M YOUN 8.E4 SECT 3. ALPH -2.; D = EXCO C (MOTS 'ALPH') (MOTS 'SIGY'); OPTI 'SAUV' 'new'; SAUV M D;"
+        assert run_in(root, make) == ""
+        assert listed(run_in(root, "OPTI 'REST' 'new'; REST; $show")) == [-2.0, -2.0]
+    }
+}
+
+/// The numbers a script printed, or nothing for an error.
+priv fn listed(out: str) -> Vec<f64> {
+    let got: Vec<f64> = []
+    for w in out.replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        let x: Option<f64> = try { Option.Some(std.num.parse_f64(w)?) } catch { _ => Option.None }
+        let .Some(v) = x else { return [] }
+        got.push(v)
+    }
+    got
+}
+
+/// A bar whose material comes in three zones, one for the yield stress and one
+/// for the modulus, saved in its table after `PASAPAS`.
+priv fn zoned(law: str) -> str {
+    "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.5; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE $law BARR; BH = BLOQ UX B; TAB = TABLE; TAB . MODELE = M; TAB . BLOCAGES_MECANIQUES = (BLOQ UX A) ET BH; DEP = DEPI BH 2.5; ${loading(["5.E-3"])} TAB . CHARGEMENT = CHAR DIMP DEP UP; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+}
+
+test "each yield material zone keeps its bounds, and a bad one leaves the run as it was" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("zoned")
+        // The bits of 160 and 20000, and of their opposites.
+        let sigy = " 4639833516098453504 "
+        let modulus = " 4671226772094713856 "
+        let material = "(MATE M YOUN 8.E4 NU 0.27 SECT 3.) ET (MATE M SIGY 160.) ET (MATE M 'H' 2.E4)"
+        for (name, c) in [("direct", material.clone()), ("reduced", "REDU ($material) L")] {
+            assert run_in(root, "${zoned(CINE)} TAB . CARACTERISTIQUES = $c; PASAPAS TAB; OPTI 'SAUV' '$name'; SAUV TAB;") == ""
+            let good = read("$root/$name")
+            assert good.contains(sigy) && good.contains(modulus)
+            assert run_in(root, "OPTI 'REST' '$name'; REST; MESS (TYPE TAB);") == "TABLE"
+            let damaged: Vec<(str, str)> = [
+                (good.replace(sigy, " 13863205552953229312 "), "SIGY doit"),
+                (good.replace(modulus, " 13894598808949489664 "), "H doit"),
+            ]
+            for (content, why) in damaged {
+                put("$root/bad", content)
+                // The whole session is written before and after the refused `REST`:
+                // objects, tables, points and the origins of their errors.
+                let session = "OPTI DIME 1 ELEM SEG2 ERRE IGNORE; TAB = 42; T = TABLE; T . 1 = POIN (SIN 30.); P = (T . 1) PLUS (POIN (COS 30.)); "
+                let out = run_in(root, "$session OPTI 'SAUV' 'before'; SAUV; OPTI 'REST' 'bad'; REST; OPTI 'SAUV' 'after'; SAUV; MESS TAB;")
+                if !(out.contains(why) && out.ends_with("42")) { dbg("$why : $out"); }
+                assert out.contains("VALEUR") && out.contains(why) && out.ends_with("42")
+                assert read("$root/before") == read("$root/after") && read("$root/before").contains("\"P\"")
+                assert run_in(root, "OPTI 'REST' 'bad'; REST;").starts_with("VALEUR ")
+            }
+        }
+    }
+}
+
+test "a field computed or renamed from a yield material is a plain one" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("derived")
+        let make = "OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L MECANIQUE ELASTIQUE $CINE BARR; C = MATE M YOUN 8.E4 SECT 3. SIGY 160. 'H' 2.E4 ALPH -2.; "
+        for derived in [
+            "C * -1.",
+            "C / -1.",
+            "(C * 0.) - C",
+            "NOMC (MOTS 'ALPH' 'SIGY') (MOTS 'SIGY' 'ALPH') C",
+            "IPOL C (PROG -1.E9 1.E9) (PROG 1.E9 -1.E9)",
+        ] {
+            let show = "MESS (MINI (EXCO D 'SIGY'));"
+            let first = run_in(root, "$make D = $derived; OPTI 'SAUV' 's'; SAUV M D; $show")
+            let back = run_in(root, "OPTI 'REST' 's'; REST; $show")
+            if !(first == back && numbers("$make D = $derived; $show").len() == 1) { dbg("$derived : $first / $back"); }
+            assert first == back && numbers("$make D = $derived; $show")[0] < 0.0
+        }
+        // The computation still refuses such values.
+        let bad = "${zoned(PARFAIT)} TAB . CARACTERISTIQUES = (MATE M YOUN 8.E4 SECT 3. SIGY 160.) * -1.; OPTI 'SAUV' 'n'; SAUV TAB;"
+        assert run_in(root, bad) == ""
+        assert run_in(root, "OPTI 'REST' 'n'; REST; PASAPAS TAB;").starts_with("VALEUR ")
+    }
+}
+
+/// The kind `SAUV` wrote for `derived`, the last word of its MCHAML: 2 for a
+/// yield material, 0 for a plain field. `REST` must take the file back.
+priv fn marker(root: str, derived: str) -> str needs { std.sys.Fs } {
+    let make = "OPTI DIME 1 ELEM SEG2; L = DROI 1 (POIN 0.) (POIN 1.); M = MODE L MECANIQUE ELASTIQUE $CINE BARR; C = MATE M SIGY 160.; "
+    assert run_in(root, "$make D = $derived; OPTI 'SAUV' 's'; SAUV D;") == ""
+    assert run_in(root, "OPTI 'REST' 's'; REST; MESS (TYPE D);") == "MCHAML"
+    let lines = read("$root/s").trim().split("\n")
+    let words = lines[lines.len() - 2].trim().split(" ")
+    words[words.len() - 1].clone()
+}
+
+test "arithmetic drops the yield marker, REDU and ET keep it" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("arithmetic")
+        for derived in ["C - 200.", "0. - C", "-1. / C", "0. ** C", "C ** 2", "C + 1.", "200. - C", "2. ** C", "C * -1.", "C / -1.", "C + C", "C - C"] {
+            let got = marker(root, derived)
+            if got != "0" { dbg("$derived : $got"); }
+            assert got == "0"
+        }
+        for kept in ["C", "REDU C L", "C ET (MATE M 'H' 2.E4)"] {
+            let got = marker(root, kept)
+            if got != "2" { dbg("$kept : $got"); }
+            assert got == "2"
+        }
+    }
+}

@@ -138,6 +138,7 @@ priv fn interpolated(mut a: Args) -> Value fails { fault.Fault } {
                     offs[c] = std.f64.max(offs[c], y.gap())
                 }
                 z.offs = offs
+                z.yields = false
             }
             .Element(f)
         },
@@ -190,7 +191,10 @@ priv fn Args.rename(mut a: Args) -> Value fails { fault.Fault } {
             .Nodal(f)
         },
         .Element(f) => {
-            for z in mut f.zones { z.comps = a.renamed(z.comps, old, new)? }
+            for z in mut f.zones {
+                z.comps = a.renamed(z.comps, old, new)?
+                z.yields = false
+            }
             .Element(f)
         },
         v => fail a.error(.Type, "CHPOINT ou MCHAML attendu, pas ${v.type_name()}"),

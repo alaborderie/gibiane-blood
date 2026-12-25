@@ -1,6 +1,6 @@
 # Couverture de Gibiane Blood
 
-Révision source `7707fffcd714d819107e5abed6da2245adf153fc`. [Inventaire](inventory/gibiane_coverage.json) · [Détail par domaine](inventory/COVERAGE.md)
+Révision source `7da615a7b3422b44c4154da6f2fc0fc48a280d16`. [Inventaire](inventory/gibiane_coverage.json) · [Détail par domaine](inventory/COVERAGE.md)
 
 | Statut | Nombre |
 |---|---:|

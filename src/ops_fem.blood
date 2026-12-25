@@ -340,7 +340,8 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     let structure: Option<fem.Law> = .None
     let convective = false
     let plastic = false
-    let isotropic = false
+    let hardening: Option<fem.Plasticity> = .None
+    let conduction = false
     let orthotropic = false
     while a.opt_word() is .Some(word) {
         match syntax.four(std.text.ascii_upper_str(word)) {
@@ -349,8 +350,19 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
                 formulation = syntax.four(std.text.ascii_upper_str(word))
             },
             "ELAS" => {},
-            "ISOT" => isotropic = plastic,
             "PLAS" => plastic = true,
+            "COND" => conduction = true,
+            "ISOT" | "PARF" | "CINE" => {
+                let name = syntax.four(std.text.ascii_upper_str(word))
+                // Before `PLASTIQUE`, `ISOTROPE` qualifies the elasticity.
+                if !plastic {
+                    if name != "ISOT" { fail a.error(.Unsupported, "'$word' sans PLASTIQUE") }
+                    continue
+                }
+                let kind: fem.Plasticity = if name == "PARF" { .Perfect } else if name == "CINE" { .Kinematic } else { .Isotropic }
+                if hardening is .Some(before) && before != kind { fail a.error(.Unsupported, "deux ecrouissages apres PLASTIQUE") }
+                hardening = .Some(kind)
+            },
             "CONV" => convective = true,
             "BARR" => structure = .Some(.Bar),
             "POUT" => structure = .Some(.Beam),
@@ -367,6 +379,8 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
         }
     }
     if formulation.is_empty() { fail a.error(.Value, "formulation MECANIQUE ou THERMIQUE attendue") }
+    if conduction && formulation != "THER" { fail a.error(.Type, "CONDUCTION demande la formulation THERMIQUE") }
+    if conduction && convective { fail a.error(.Unsupported, "CONDUCTION et CONVECTION dans un meme modele") }
     if orthotropic && (formulation != "MECA" || plastic || structure is .Some(_)) {
         fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs MECANIQUE ELASTIQUE")
     }
@@ -374,7 +388,7 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     if convective && formulation != "THER" { fail a.error(.Type, "CONVECTION demande la formulation THERMIQUE") }
     if plastic {
         if formulation != "MECA" { fail a.error(.Type, "PLASTIQUE demande la formulation MECANIQUE") }
-        if !isotropic || structure is .Some(.Beam | .Timoshenko | .Shell) { fail a.error(.Unsupported, "plasticite autre que PLASTIQUE ISOTROPE sur massifs et BARR") }
+        if hardening is .None || structure is .Some(.Beam | .Timoshenko | .Shell) { fail a.error(.Unsupported, "plasticite autre que PLASTIQUE ISOTROPE, PARFAIT ou CINEMATIQUE sur massifs et BARR") }
     }
     let zones: Vec<fem.Zone> = []
     for p in q.parts {
@@ -384,7 +398,7 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
             let hint = if p.shape.dim() == 1 && law == .Solid { " : preciser BARR, POUT ou TIMO" } else { "" }
             fail a.error(.Type, "elements ${p.shape.name()} incompatibles avec ce modele en dimension $dim$hint")
         }
-        zones.push(fem.Zone { part: p.clone(), law, space: fem.Space { dim, plane: m.settings.plane }, plastic, orthotropic })
+        zones.push(fem.Zone { part: p.clone(), law, space: fem.Space { dim, plane: m.settings.plane }, plastic: hardening ?? .Elastic, orthotropic })
     }
     fem.Model { zones }
 }
@@ -434,10 +448,17 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
     for z in model.zones {
         for name in comps { if z.misfit(name) is .Some(why) { fail a.error(.Type, "'$name' $why") } }
         if !z.orthotropic && comps.contains("V1X") { fail a.error(.Type, "'DIRECTION' demande un modele ORTHOTROPE") }
-        if traction is .Some(_) && !z.plastic { fail a.error(.Type, "TRAC demande un modele PLASTIQUE ISOTROPE") }
+        if traction is .Some(_) && z.plastic != .Isotropic { fail a.error(.Type, "TRAC demande un modele PLASTIQUE ISOTROPE") }
+        let yields = z.plastic is .Perfect | .Kinematic
+        if yields {
+            for i in 0..comps.len() {
+                if comps[i] == "SIGY" && !(values[i] > 0.0 && values[i].is_finite()) { fail a.error(.Value, "SIGY doit etre strictement positif et fini (valeur : ${values[i]})") }
+                if comps[i] == "H" && !(values[i] >= 0.0 && values[i].is_finite()) { fail a.error(.Value, "H doit etre positif ou nul et fini (valeur : ${values[i]})") }
+            }
+        }
         let data: Vec<f64> = []
         for _ in 0..z.part.count() { data.append_copy(values) }
-        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), offs: offs.clone() })
+        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields, offs: offs.clone() })
     }
     fem.ElementField { zones }
 }

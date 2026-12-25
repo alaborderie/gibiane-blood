@@ -144,6 +144,7 @@ priv fn map_element(f: fem.ElementField, op: syntax.Infix, k: algebra.Number) ->
     for z in mut out.zones {
         let sizes = z.sizes()
         for x in mut z.data { x = arithmetic(op, x, k.x)? }
+        z.yields = false
         if factor.gap() > std.f64.EPSILON * factor.x.abs() || !z.offs.is_empty() { z.offs = Vec.from_fn(sizes.len()) { c => z.off(c) * (factor.x.abs() + factor.gap()) + sizes[c] * (factor.gap() + std.f64.EPSILON * factor.x.abs()) } }
     }
     out
@@ -192,6 +193,7 @@ priv fn add_elements(op: syntax.Infix, a: fem.ElementField, b: fem.ElementField)
             }
         }
         z.offs = offs
+        z.yields = false
     }
     if used.contains(false) { fail unlike(op) }
     out

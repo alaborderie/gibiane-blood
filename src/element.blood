@@ -10,7 +10,7 @@ pub struct Props {
 }
 
 /// Property names `MATE` and `CARA` accept.
-const KNOWN: [str; 26] = ["YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
+const KNOWN: [str; 27] = ["SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
     "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
 /// Properties only one kind of zone reads. Elsewhere they would be ignored
 /// silently, so they are refused.
@@ -28,6 +28,9 @@ pub fn known_property(name: str) -> bool { among(KNOWN, name) }
 /// The model word that `name` needs and `z` lacks, or the one it contradicts.
 pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {
     if among(SHEAR_SECTIONS, name) && z.law != .Timoshenko { return .Some("demande un modele TIMO") }
+    if name == "SIGY" && !(z.plastic is .Perfect | .Kinematic) { return .Some("demande un modele PLASTIQUE PARFAIT ou CINEMATIQUE") }
+    // `H` is also the convection coefficient, so only a perfect law refuses it.
+    if name == "H" && z.plastic == .Perfect { return .Some("n'est pas lu par un modele PLASTIQUE PARFAIT") }
     if name == "EPAI" && z.law != .Shell { return .Some("demande un modele COQ4") }
     if among(ALONG_AXES, name) && !z.orthotropic { return .Some("demande un modele ORTHOTROPE") }
     if among(ALIKE_IN_ALL, name) && z.orthotropic { return .Some("est reserve aux materiaux isotropes, le modele est ORTHOTROPE") }

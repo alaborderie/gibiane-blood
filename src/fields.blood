@@ -83,12 +83,17 @@ pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
 pub fn Space.is_axis(s: Space) -> bool { s.dim == 2 && s.plane == .Axis }
 pub fn Space.is_thin(s: Space) -> bool { s.dim == 2 && s.plane == .Stress }
 
+/// `Isotropic` follows the `TRAC` curve of the material; `Perfect` yields at
+/// `SIGY`; `Kinematic` moves its yield surface at the modulus `H`.
+@derive(Copy, Eq)
+pub enum Plasticity { Elastic, Isotropic, Perfect, Kinematic }
+
 pub struct Zone {
     pub part: mesh.Part
     pub law: Law
     pub space: Space
-    /// Isotropic hardening, given by the `TRAC` curve of the material.
-    pub plastic: bool = false
+    /// Von Mises plasticity, and the hardening `MODE` asks for.
+    pub plastic: Plasticity = .Elastic
     /// Elastic constants along the axes given by `DIRECTION`.
     pub orthotropic: bool = false
 }
@@ -99,8 +104,8 @@ pub struct Model { pub zones: Vec<Zone> }
 pub fn Zone.possible(z: Zone) -> bool {
     if z.part.conn.is_empty() || z.space.dim == 0 || !z.law.fits(z.part.shape, z.space.dim) { return false }
     if z.space.plane == .Axis && (z.space.dim != 2 || z.law.is_structure()) { return false }
-    if z.plastic && !(z.law is .Solid | .Bar) { return false }
-    !z.orthotropic || (z.law == .Solid && !z.plastic)
+    if z.plastic != .Elastic && !(z.law is .Solid | .Bar) { return false }
+    !z.orthotropic || (z.law == .Solid && z.plastic == .Elastic)
 }
 
 /// Where the values of an element field stand.
@@ -116,6 +121,9 @@ pub struct FieldZone {
     pub data: Vec<f64>
     /// `TRAC` curve of a plastic material.
     pub traction: Option<curve.Curve> = .None
+    /// `MATE` made these constants for a `PARFAIT` or `CINEMATIQUE` zone, whose
+    /// `SIGY` and `H` have bounds. A field computed from them is a plain one.
+    pub yields: bool = false
     /// How far each component may be from what it stands for, or empty when only
     /// the last digits are unknown.
     pub offs: Vec<f64> = []
@@ -261,7 +269,7 @@ pub fn ElementField.restricted(f: ElementField, g: mesh.Geometry, parts: Vec<mes
                 data.append_copy(low)
             }
             if conn.is_empty() { continue }
-            zones.push(FieldZone { part: mesh.Part { shape: p.shape, conn }, comps: z.comps.clone(), points: z.points, place: z.place, data, traction: z.traction.clone(), offs: z.offs.clone() })
+            zones.push(FieldZone { part: mesh.Part { shape: p.shape, conn }, comps: z.comps.clone(), points: z.points, place: z.place, data, traction: z.traction.clone(), yields: z.yields, offs: z.offs.clone() })
         }
     }
     ElementField { zones }
