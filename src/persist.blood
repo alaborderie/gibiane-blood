@@ -49,15 +49,16 @@ const MAX_WIDTH: u64 = 1000
 const SYMMETRY: f64 = 1.0e-10
 
 const SHAPE_NAMES: [mesh.Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
-/// Law 7 is Fick's, followed by the names of its species.
-const LAWS: [fem.Law; 7] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection]
+/// Law 7 is Fick's, followed by the names of its species; its place here is never read.
+const LAWS: [fem.Law; 11] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection, .Convection, .Dkt, .Coq3, .Coq2]
+const FICK: u64 = 7
 const PLASTICITIES: [fem.Plasticity; 4] = [.Elastic, .Isotropic, .Perfect, .Kinematic]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
 const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]
 const SENSES: [fem.Sense; 3] = [.Equal, .AtMost, .AtLeast]
 
 priv fn law_rank(l: fem.Law) -> u64 {
-    match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6, .Fick(_) => 7 }
+    match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6, .Fick(_) => FICK, .Dkt => 8, .Coq3 => 9, .Coq2 => 10 }
 }
 
 priv fn plasticity_rank(p: fem.Plasticity) -> u64 { match p { .Elastic => 0, .Isotropic => 1, .Perfect => 2, .Kinematic => 3 } }
@@ -372,7 +373,7 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, place_rank(z.place))
                 put_reals(mut out, z.data)
                 put_reals(mut out, z.offs)
-                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields, then with the
+                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields or that of a thin shell, then with the
                 // names of a species: 3 its material, 4 a field computed from it.
                 match z.traction {
                     .None => {
@@ -823,7 +824,7 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
     if kind == 2 {
         for k in 0..data.len() {
             let name = comps[k % comps.len()].clone()
-            if name == "SIGY" && !(data[k] > 0.0) { fail r.bad("MCHAML : SIGY doit etre strictement positif") }
+            if name is "SIGY" | "EPAI" | "DIM3" && !(data[k] > 0.0) { fail r.bad("MCHAML : $name doit etre strictement positif") }
             if name == "H" && !(data[k] >= 0.0) { fail r.bad("MCHAML : H doit etre positif ou nul") }
         }
     }
@@ -832,12 +833,12 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
 
 priv fn Reader.model_zone(mut r: Reader) -> fem.Zone fails { fault.Fault } {
     let part = r.part()?
-    let rank = r.below(8, "loi")?
+    let rank = r.below(LAWS.len(), "loi")?
     let dim = r.below(4, "dimension")?
     let plane = PLANES[r.below(3, "mode")?]
     let plastic = PLASTICITIES[r.below(4, "plasticite")?]
     let orthotropic = r.flag()?
-    let law: fem.Law = if rank < 7 { LAWS[rank] } else { .Fick(r.species("MMODEL")?) }
+    let law: fem.Law = if rank == FICK { .Fick(r.species("MMODEL")?) } else { LAWS[rank] }
     let zone = fem.Zone { part, law, space: fem.Space { dim, plane }, plastic, orthotropic }
     if !zone.possible() { fail r.bad("MMODEL : elements ${zone.part.shape.name()} incompatibles avec ce modele") }
     zone

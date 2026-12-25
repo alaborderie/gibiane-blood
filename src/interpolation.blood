@@ -93,7 +93,7 @@ const G2: f64 = 0.577_350_269_189_625_8
 const G3: f64 = 0.774_596_669_241_483_4
 
 /// `n` points on [-1, 1].
-priv fn on_line(n: u64) -> Vec<(f64, f64)> {
+fn on_line(n: u64) -> Vec<(f64, f64)> {
     match n {
         1 => [(0.0, 2.0)],
         2 => [(-G2, 1.0), (G2, 1.0)],
@@ -103,7 +103,7 @@ priv fn on_line(n: u64) -> Vec<(f64, f64)> {
 }
 
 /// `n` points on the unit triangle: exact to degree 1, 2 and 4 for 1, 3 and 6 points.
-priv fn on_triangle(n: u64) -> Vec<Gauss> {
+fn on_triangle(n: u64) -> Vec<Gauss> {
     let orbits: Vec<(f64, f64)> = match n {
         1 => return [Gauss { r: 1.0 / 3.0, s: 1.0 / 3.0, t: 0.0, w: 0.5 }],
         3 => [(1.0 / 6.0, 1.0 / 6.0)],
@@ -235,11 +235,22 @@ pub fn Place.holds(at: Place, shape: mesh.Shape, points: u64) -> bool {
     match at {
         .Constant => points == 1,
         .Nodes => points == shape.size(),
-        // Two-point elements give their results at both ends.
-        .Gauss => points == gauss(shape).len() || (shape == .Seg2 && points == 2),
+        // Bars and beams give their results at both ends.
+        .Gauss => points == gauss_with(shape, points).len() || (shape == .Seg2 && points == 2),
     }
 }
 
+/// The points that a field of `points` values per element stands at: those of a thin
+/// shell are three where a solid or a bar has one.
+priv fn gauss_with(shape: mesh.Shape, points: u64) -> Vec<Gauss> {
+    if points != SHELL_POINTS { return gauss(shape) }
+    match shape { .Seg2 => on_box(1, SHELL_POINTS), .Tri3 => on_triangle(SHELL_POINTS), _ => gauss(shape) }
+}
+
+/// Integration points of a thin shell.
+const SHELL_POINTS: u64 = 3
+
+fn rule_with(shape: mesh.Shape, points: u64) -> Rule { tabulated(shape, gauss_with(shape, points)) }
 fn rule_of(shape: mesh.Shape) -> Rule { tabulated(shape, gauss(shape)) }
 fn load_rule(shape: mesh.Shape) -> Rule { tabulated(shape, load_gauss(shape)) }
 
@@ -254,11 +265,11 @@ priv fn tabulated(shape: mesh.Shape, move points: Vec<Gauss>) -> Rule {
     Rule { shape, points, nodes, ends, grid: grid_of(shape) }
 }
 
-/// Weights turning values at the integration points into values at the nodes:
+/// Weights turning values at the `held` integration points into values at the nodes:
 /// `result[node][point]`. Corners come from the least-squares fit by the shape
 /// functions of the linear element; mid-side nodes are the mean of their corners.
-fn node_weights(shape: mesh.Shape) -> Vec<Vec<f64>> fails { algebra.Singular } {
-    let points = gauss(shape)
+fn node_weights(shape: mesh.Shape, held: u64) -> Vec<Vec<f64>> fails { algebra.Singular } {
+    let points = gauss_with(shape, held)
     let count = points.len()
     if count == 0 { fail algebra.Singular { index: 0, pivot: 0.0 } }
     let corners = shape.corners()

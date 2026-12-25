@@ -110,6 +110,29 @@ priv fn nearest(digits: u64, more: bool, unit: i64, k: u64, negative: bool) -> M
     Mean { value: if negative && kept != 0 { -value } else { value }, lost: if exact { 0.0 } else { std.f64.max(0.5 * step, LEAST) }, above: ceiling.to_f64() * step }
 }
 
+/// `sum counts[k] * points[k]`, summed exactly, then brought over one power of two so that its
+/// largest coordinate is from a half to one: only its direction is kept. Each coordinate is
+/// rounded once, and the order of the points changes nothing. Points must be finite and
+/// `counts` small whole numbers.
+pub fn weighted_direction(points: Vec<Vec3>, counts: Vec<f64>) -> Vec3 {
+    let unit: i64 = -1074
+    let sums = Vec.from_fn(3) { d =>
+        let sum = Whole.of(0)
+        for k in 0..points.len() { sum = sum.plus(whole(points[k].axis(d), unit).times(Whole.of(counts[k].to_i64()))) }
+        sum
+    }
+    let length: i64 = 0
+    for sum in sums {
+        if sum.limbs.is_empty() { continue }
+        // The binary digits of the whole number.
+        let top: u32 = 0
+        while sum.limbs[sum.limbs.len() - 1] >> top != 0 { top += 1 }
+        length = std.num.max(length, 32 * (sum.limbs.len() - 1).to_i64() + top.to_i64())
+    }
+    let down = Vec.from_fn(3) { d => sums[d].nearest(-length, 1).value }
+    Vec3 { x: down[0], y: down[1], z: down[2] }
+}
+
 /// The mean of each coordinate of `points`, and how far each may be.
 fn mean_point(points: Vec<Vec3>, counts: Vec<f64>, over: f64) -> (Vec3, Vec3) {
     let x = mean(points.map { p => p.x }, counts, over)

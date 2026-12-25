@@ -186,7 +186,7 @@ priv fn balance(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
     for i in 0..b.model.zones.len() {
         let z = b.model.zones[i].clone()
         let constants = zones_on(b.material, z)
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         let size = z.part.shape.size()
         let memory: Vec<f64> = []
         for e in 0..z.part.count() {
@@ -262,7 +262,7 @@ priv fn Body.unsure_heat(b: Body, g: mesh.Geometry, errors: Map<u64, f64>) -> Ve
     let out: Vec<f64> = Vec.filled(b.numbers.len(), 0.0)
     for z in b.model.zones {
         let constants = zones_on(b.material, z)
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         let size = z.part.shape.size()
         for e in 0..z.part.count() {
             let conn = z.part.conn.slice(e * size, (e + 1) * size)
@@ -289,7 +289,7 @@ priv fn results(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
     for i in 0..b.model.zones.len() {
         let z = b.model.zones[i].clone()
         let constants = zones_on(b.material, z)
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         let points = result_points(z, rule)
         let rows = z.stress_names().len()
         let held: Vec<f64> = []
@@ -306,7 +306,7 @@ priv fn results(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
             let law = b.law(i, m)?
             for q in 0..points {
                 let t: Option<f64> = match warm { .Some(w) => .Some(at_point(z, rule, .Output, q, w)), .None => .None }
-                let stored = if z.law.is_beam() { 2 } else { rule.points.len() }
+                let stored = stiffness_points(z, rule)
                 let got = local_response(z, m, law, at[q], local, t, recall(before[i], stored, e, q), false)?
                 held.append_copy(got.stress.slice(0, rows))
                 let hot: Vec<f64> = if largest_of(errors) == 0.0 { Vec.filled(rows, 0.0) } else { swelling(z, m, rule, .Output, q, errors)? }
@@ -463,9 +463,12 @@ priv fn tension_curve(g: mesh.Geometry, material: ElementField, part: mesh.Part)
 
 /// Newton iterations from the last converged step, with the tangent operator
 /// consistent with the return to the yield surface.
-pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: Stiffness, loads: Loads, times: algebra.Reals) -> Vec<Step> needs { std.tasks.Tasks } fails { fault.Fault } {
+pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, given: Stiffness, loads: Loads, times: algebra.Reals) -> Vec<Step> needs { std.tasks.Tasks } fails { fault.Fault } {
     loads.only(["MECA", "DIMP", "THER"], "MECANIQUE")?
-    supports.only_blocked("PASAPAS")?
+    given.only_blocked("PASAPAS")?
+    let all: Vec<Dof> = []
+    for z in model.zones { all.append_copy(z.dofs()) }
+    let supports = given.meant(all, "PASAPAS")?
     material.sure()?
     let b = Body { model: model.clone(), material: material.clone(), laws: [], numbers: Numbering.new() }
     let memory: Vec<Vec<f64>> = []
@@ -473,7 +476,7 @@ pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: 
         let law: Option<Hardening> = .None
         if z.plastic == .Isotropic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z), 0).find("YOUN"))?) }
         b.laws.push(law)
-        let points: u64 = if z.law.is_beam() { 2 } else { rule_of(z.part.shape).points.len() }
+        let points = stiffness_points(z, output_rule(z))
         memory.push(Vec.filled(z.part.count() * points * MEMORY, 0.0))
         let dofs = z.dofs()
         for id in z.part.conn { for d in dofs { let _ = b.numbers.add(g, id, d) } }

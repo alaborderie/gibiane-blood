@@ -40,7 +40,8 @@ priv fn free_entries(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, rank: V
 
 /// Modes found by every search, once each, by increasing frequency. Blocked
 /// unknowns are left out of the problem, so they give no mode of their own.
-pub fn vibrations(g: mesh.Geometry, k: Stiffness, m: Stiffness, searches: Vec<Search>) -> Vibrations fails { fault.Fault } {
+pub fn vibrations(g: mesh.Geometry, given: Stiffness, m: Stiffness, searches: Vec<Search>) -> Vibrations fails { fault.Fault } {
+    let k = given.meant(given.unknowns(), "VIBR")?
     if k.blocks.is_empty() || m.blocks.is_empty() { fail fault.of(.Type, "VIBR : une rigidite puis une masse, chacune avec ses elements, sont attendues") }
     k.only_blocked("VIBR")?
     m.only_blocked("VIBR")?
@@ -88,7 +89,7 @@ pub fn vibrations(g: mesh.Geometry, k: Stiffness, m: Stiffness, searches: Vec<Se
             for moves in [true, false] {
                 if largest != 0.0 { break }
                 for j in 0..n.len() {
-                    let turns = Dof.of_code(n.keys[j] % DOF_KINDS) is .Rx | .Ry | .Rz
+                    let turns = Dof.of_code(n.keys[j] % DOF_KINDS).turns()
                     if turns != moves && u[j].abs() > largest.abs() * (1.0 + 1.0e-9) { largest = u[j] }
                 }
             }

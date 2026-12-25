@@ -207,7 +207,7 @@ test "a malformed object of the four new types is refused whole" {
         }
         let cases = [
             ("RIGIDITE 1 2 0 9 1 1 4 0 0 0 0 0 0", "hors limites"),
-            ("RIGIDITE 1 2 0 1 1 8 4 0 0 0 0 0 0", "hors limites"),
+            ("RIGIDITE 1 2 0 1 1 9 4 0 0 0 0 0 0", "hors limites"),
             ("RIGIDITE 1 2 0 1 1 1 16 0 0", "trop court"),
             ("RIGIDITE 1 2 0 1 2 1 1 4 0 0 0 0 0 0", "repetee"),
             ("RIGIDITE 1 2 0 1 1 1 3 0 0 0 0 0", "incoherente"),
@@ -215,7 +215,7 @@ test "a malformed object of the four new types is refused whole" {
             ("RIGIDITE 1 2 0 1 1 1 4 0 0 0 $inf 0 0", "non finie"),
             ("RIGIDITE 1 2 0 1 1 1 4 0 0 -1 0 0 0", "nombre attendu"),
             ("RIGIDITE 0 1 2 0 1 0", "hors limites"),
-            ("RIGIDITE 0 1 0 1 8 0", "hors limites"),
+            ("RIGIDITE 0 1 0 1 9 0", "hors limites"),
             ("RIGIDITE 0 0 1 0 0 0 0", "sans terme"),
             ("RIGIDITE 0 0 1 0 1 1 1 $nan 0 0 0", "non finie"),
             ("RIGIDITE 0 0 1 0 1 1 1 0 0 3 0", "hors limites"),

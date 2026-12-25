@@ -47,6 +47,9 @@ priv fn Numbering.kinds(n: Numbering) -> Vec<Dof> {
     out
 }
 
+/// The unknown a load acts on: the one it is told to be of, or the one of its name.
+priv fn Numbering.pushed(n: Numbering, p: NodalPart) -> Option<Dof> { if p.origin() is .Some(d) && d.dual() == p.comp { .Some(d) } else { n.loaded(p.comp) } }
+
 /// The unknown a load of that name acts on; only the species of the problem count.
 priv fn Numbering.loaded(n: Numbering, comp: str) -> Option<Dof> {
     for d in n.named { if d.dual() == comp { return .Some(d) } }
@@ -89,7 +92,7 @@ fn Numbering.places(n: Numbering, g: mesh.Geometry, b: Block) -> Vec<u64> {
 pub fn Numbering.field(n: Numbering, values: Vec<f64>, loads: bool, keep: u64 -> bool) -> NodalField {
     let out = NodalField { parts: [] }
     for d in n.kinds() {
-        let part = NodalPart { comp: if loads { d.dual() } else { d.primal() }, nodes: [], values: [] }
+        let part = NodalPart { comp: if loads { d.dual() } else { d.primal() }, nodes: [], values: [], unknown: .Some(d) }
         for i in 0..n.keys.len() {
             if n.keys[i] % DOF_KINDS == d.code() && keep(i) {
                 part.nodes.push(n.keys[i] / DOF_KINDS)
@@ -121,7 +124,7 @@ fn Numbering.add_load(n: Numbering, g: mesh.Geometry, f: NodalField, factor: f64
     for p in f.parts {
         if p.comp == IMPOSED { continue }
         for x in p.fine { if !x.harmless() && !(x.unsure() <= PASSED * x.real().abs()) { fail fault.of(.Value, "$op : precision insuffisante, charge ${p.comp} connue a ${format.exponent(x.unsure(), 1, 1)} pres") } }
-        let .Some(d) = n.loaded(p.comp) else { fail fault.of(.Type, "$op : composante '${p.comp}' inattendue dans le second membre") }
+        let .Some(d) = n.pushed(p) else { fail fault.of(.Type, "$op : composante '${p.comp}' inattendue dans le second membre") }
         for i in 0..p.nodes.len() {
             match n.find(g, p.nodes[i], d) {
                 .Some(at) => { load[at] += factor * p.values[i] },
@@ -148,7 +151,7 @@ fn Numbering.all_loads(n: Numbering, g: mesh.Geometry, items: Vec<(algebra.Numbe
         for i in 0..p.nodes.len() {
             let x = p.known(i)
             if x.cut() > x.limit() { fail fault.of(.Value, "$op : precision insuffisante, charge ${p.comp} connue a ${format.exponent(x.cut() + x.unsure(), 1, 1)} pres dans un reel") }
-            let .Some(d) = n.loaded(p.comp) else { continue }
+            let .Some(d) = n.pushed(p) else { continue }
             let .Some(at) = n.find(g, p.nodes[i], d) else { continue }
             out.blurs[at] += x.cut() + x.unsure()
             if p.values[i] != 0.0 { out.limits[at] = std.f64.min(out.limits[at], x.least) }
@@ -168,7 +171,7 @@ struct Finer { loads: Vec<algebra.Exact>, blurs: Vec<f64>, limits: Vec<f64>, not
 fn Numbering.finer(n: Numbering, g: mesh.Geometry, f: NodalField, load: Vec<f64>) -> Finer {
     let out = Finer { loads: load.map { x => algebra.Exact.of(x) }, blurs: Vec.filled(load.len(), 0.0), limits: Vec.filled(load.len(), std.f64.INFINITY), nothing: 0.0, strict: 1.0 }
     for p in f.parts {
-        let .Some(d) = n.loaded(p.comp) else { continue }
+        let .Some(d) = n.pushed(p) else { continue }
         for i in 0..p.nodes.len() {
             let .Some(at) = n.find(g, p.nodes[i], d) else { continue }
             if p.fine.is_empty() {
@@ -392,7 +395,8 @@ priv fn Reduced.answer(r: Reduced, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>
 /// Solves for the free unknowns, then stores in `LX` at each multiplier the
 /// opposite of the support reaction (`K u + LX = f`). The multiplier of a
 /// relation acts on each of its unknowns through its factor.
-pub fn equilibrium(g: mesh.Geometry, k: Stiffness, f: NodalField) -> Equilibrium needs { std.tasks.Tasks } fails { fault.Fault } {
+pub fn equilibrium(g: mesh.Geometry, given: Stiffness, f: NodalField) -> Equilibrium needs { std.tasks.Tasks } fails { fault.Fault } {
+    let k = given.meant(given.unknowns(), "RESO")?
     let n = Numbering.new()
     n.cover(g, k.blocks)
     if n.len() == 0 { fail fault.of(.Value, "RESO : la rigidite ne contient aucun element") }
@@ -448,7 +452,8 @@ priv fn once_each(lx: NodalPart) -> NodalPart fails { fault.Fault } {
 /// Support forces of the constraints of `k` for a solution `u` of `RESO`. Each
 /// component is summed without rounding the multipliers, and refused when they do
 /// not tell it.
-pub fn reactions(g: mesh.Geometry, k: Stiffness, u: NodalField) -> NodalField fails { fault.Fault } {
+pub fn reactions(g: mesh.Geometry, given: Stiffness, u: NodalField) -> NodalField fails { fault.Fault } {
+    let k = given.meant(if given.blocks.is_empty() { given.told_by(u)? } else { given.unknowns() }, "REAC")?
     let multipliers: Map<u64, Fine> = Map.new()
     for p in u.parts {
         if p.comp != MULTIPLIER { continue }
@@ -498,7 +503,7 @@ pub fn reactions(g: mesh.Geometry, k: Stiffness, u: NodalField) -> NodalField fa
                 },
             }
         }
-        let part = NodalPart { comp: d.dual(), nodes: [], values: [] }
+        let part = NodalPart { comp: d.dual(), nodes: [], values: [], unknown: .Some(d) }
         for i in 0..nodes.len() {
             part.push(nodes[i], sums[i])?
         }

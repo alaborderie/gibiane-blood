@@ -14,7 +14,7 @@ pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
             continue
         }
         let weights: Vec<Vec<f64>> = if z.points == 1 { Vec.filled(size, [1.0]) } else {
-            node_weights(z.part.shape) catch { algebra.Singular { .. } => fail fault.of(.Unsupported, "extrapolation aux noeuds d'un ${z.part.shape.name()}") }
+            node_weights(z.part.shape, z.points) catch { algebra.Singular { .. } => fail fault.of(.Unsupported, "extrapolation aux noeuds d'un ${z.part.shape.name()}") }
         }
         let data: Vec<f64> = []
         let widest = 0.0

@@ -10,7 +10,7 @@ pub struct Props {
 }
 
 /// Property names `MATE` and `CARA` accept.
-const KNOWN: [str; 29] = ["SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
+const KNOWN: [str; 31] = ["EXCE", "DIM3", "SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
     "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13", "KD", "CDIF"]
 /// What a species reads. Heat has a conductivity and a capacity of its own.
 const DIFFUSIVE: [str; 2] = ["KD", "CDIF"]
@@ -38,7 +38,9 @@ pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {
     if name == "SIGY" && !(z.plastic is .Perfect | .Kinematic) { return .Some("demande un modele PLASTIQUE PARFAIT ou CINEMATIQUE") }
     // `H` is also the convection coefficient, so only a perfect law refuses it.
     if name == "H" && z.plastic == .Perfect { return .Some("n'est pas lu par un modele PLASTIQUE PARFAIT") }
-    if name == "EPAI" && z.law != .Shell { return .Some("demande un modele COQ4") }
+    if name == "EPAI" && !(z.law == .Shell || z.law.is_thin_shell()) { return .Some("demande un modele COQ4, DKT, COQ3 ou COQ2") }
+    if name == "EXCE" && !(z.law is .Dkt | .Coq2) { return .Some(if z.law == .Coq3 { "n'est pas disponible pour COQ3" } else { "demande un modele DKT ou COQ2" }) }
+    if name == "DIM3" && !(z.law == .Coq2 && z.space.is_thin()) { return .Some("demande un modele COQ2 en contraintes planes") }
     if among(ALONG_AXES, name) && !z.orthotropic { return .Some("demande un modele ORTHOTROPE") }
     if among(ALIKE_IN_ALL, name) && z.orthotropic { return .Some("est reserve aux materiaux isotropes, le modele est ORTHOTROPE") }
     .None
@@ -122,7 +124,8 @@ pub fn Zone.dofs(z: Zone) -> Vec<Dof> {
     match z.law {
         .Thermal | .Convection => [Dof.T],
         .Fick(d) => [d],
-        .Shell => [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz],
+        .Shell | .Dkt | .Coq3 => [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz],
+        .Coq2 => if z.space.is_axis() { [Dof.Ur, Dof.Uz, Dof.Rt] } else { [Dof.Ux, Dof.Uy, Dof.Rz] },
         .Beam | .Timoshenko => if z.space.dim == 2 { [Dof.Ux, Dof.Uy, Dof.Rz] } else { [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz] },
         .Bar | .Solid => {
             if z.space.is_axis() { return [Dof.Ur, Dof.Uz] }
@@ -147,6 +150,8 @@ pub fn Zone.strain_names(z: Zone) -> Vec<str> {
     match z.law {
         .Bar => ["EPSS"],
         .Shell => ["EPSS", "EPTT", "GAST", "RTSS", "RTTT", "RTST", "GASN", "GATN"],
+        .Dkt | .Coq3 => ["EPSS", "EPTT", "GAST", "RTSS", "RTTT", "RTST"],
+        .Coq2 => if z.space.is_axis() { ["EPSS", "EPTT", "RTSS", "RTTT"] } else { ["EPSS", "EPZZ", "RTSS", "RTZZ"] },
         .Beam | .Timoshenko => if z.space.dim == 2 { ["EPS", "GAXY", "CZ"] } else { ["EPS", "GAXY", "GAXZ", "CX", "CY", "CZ"] },
         .Solid => if z.space.is_axis() { ["EPRR", "EPZZ", "EPTT", "GARZ"] } else if z.space.dim == 2 { ["EPXX", "EPYY", "EPZZ", "GAXY"] } else { ["EPXX", "EPYY", "EPZZ", "GAXY", "GAXZ", "GAYZ"] },
         .Convection => ["T"],
@@ -160,6 +165,8 @@ pub fn Zone.stress_names(z: Zone) -> Vec<str> {
     match z.law {
         .Bar => ["EFFX"],
         .Shell => ["N11", "N22", "N12", "M11", "M22", "M12", "V1", "V2"],
+        .Dkt | .Coq3 => ["N11", "N22", "N12", "M11", "M22", "M12"],
+        .Coq2 => if z.space.is_axis() { ["N11", "N22", "M11", "M22"] } else { ["N11", "NZZ", "M11", "MZZ"] },
         .Beam | .Timoshenko => if z.space.dim == 2 { ["EFFX", "EFFY", "MOMZ"] } else { ["EFFX", "EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ"] },
         .Solid => if z.space.is_axis() { ["SMRR", "SMZZ", "SMTT", "SMRZ"] } else if z.space.dim == 2 { ["SMXX", "SMYY", "SMZZ", "SMXY"] } else { ["SMXX", "SMYY", "SMZZ", "SMXY", "SMXZ", "SMYZ"] },
         .Convection => ["Q"],
@@ -244,6 +251,17 @@ priv fn tangents(x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> (mesh.Vec3, mesh.Vec3
     (a, b, c)
 }
 
+/// The largest power of two that a positive real holds, or the least normal one.
+fn binade(x: f64) -> f64 { std.f64.max(std.f64.from_bits(x.to_bits() / 4_503_599_627_370_496 * 4_503_599_627_370_496), 2.225_073_858_507_201_4e-308) }
+
+/// The norm that `Vec3.norm` gives, for lengths whose square no float holds too.
+priv fn reach(v: mesh.Vec3) -> f64 {
+    let most = v.most()
+    if most == 0.0 || !most.is_finite() { return most }
+    let scale = binade(most)
+    over(v, scale).norm() * scale
+}
+
 /// The norm, without squaring the components out of the range of a float.
 priv fn length(v: mesh.Vec3) -> f64 {
     let big = std.f64.max(v.x.abs(), std.f64.max(v.y.abs(), v.z.abs()))
@@ -253,7 +271,7 @@ priv fn length(v: mesh.Vec3) -> f64 {
 
 /// Product of non-negative factors in an order where only the result itself can
 /// overflow or vanish: the next factor pulls the running product back towards 1.
-priv fn product(mut factors: Vec<f64>) -> f64 {
+fn product(mut factors: Vec<f64>) -> f64 {
     factors.sort_by { a, b => a.cmp(b) }
     let low: u64 = 0
     let high = factors.len()
@@ -328,7 +346,7 @@ priv fn radius(x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> f64 {
 fn check_radius(space: Space, rule: Rule, x: Vec<mesh.Vec3>) fails { fault.Fault } {
     if !space.is_axis() { return }
     let largest = 0.0
-    for p in x { largest = std.f64.max(largest, std.f64.max(p.x.abs(), p.minus(x[0]).norm())) }
+    for p in x { largest = std.f64.max(largest, std.f64.max(p.x.abs(), reach(p.minus(x[0])))) }
     let slack = FLAT * largest
     for p in x { if p.x < -slack { fail beyond(p.x) } }
     // Straight elements reach their least radius at a node.
@@ -450,7 +468,7 @@ priv fn grown(lengths: Vec<(f64, f64, f64)>) -> f64 {
     sum
 }
 
-priv fn ordinary(x: f64) -> bool { x == 0.0 || (x > 1.0e-90 && x < 1.0e90) }
+fn ordinary(x: f64) -> bool { x == 0.0 || (x > 1.0e-90 && x < 1.0e90) }
 
 /// How far `stretch` may be when the tangents are off by `gaps`, which are not divided
 /// by the extents `s`. No sign is supposed, nor that the gaps are small.
@@ -620,7 +638,8 @@ priv fn solid(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> 
 }
 
 /// Unit axes of a straight element.
-struct Frame { length: f64, ex: mesh.Vec3, ey: mesh.Vec3, ez: mesh.Vec3 }
+/// `scale` is a power of two near the size of a shell element.
+struct Frame { length: f64, ex: mesh.Vec3, ey: mesh.Vec3, ez: mesh.Vec3, scale: f64 = 1.0 }
 
 /// Local y follows `VECT` when given; otherwise it is horizontal (`Z x ex`), or
 /// global Y for a vertical element. In the plane it is `ex` turned by 90 degrees.
@@ -772,7 +791,7 @@ priv fn beam(z: Zone, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Stat
 
 /// Deflection for a unit deflection then a unit rotation of one end, and the
 /// rotation of the section for the same two, at `t` from 0 to 1.
-priv fn bent(first: bool, t: f64, l: f64, give: f64) -> [f64; 4] {
+fn bent(first: bool, t: f64, l: f64, give: f64) -> [f64; 4] {
     let k = 1.0 / (1.0 + give)
     let u = 1.0 - t
     if first {
@@ -830,7 +849,8 @@ priv fn beam_inertia(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails
 priv fn inertia(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
     match z.law {
         .Beam | .Timoshenko => beam_inertia(z, x, m)?,
-        .Shell => shell_inertia(z, rule, x, m)?,
+        .Shell | .Dkt | .Coq3 => shell_inertia(z, rule, x, m)?,
+        .Coq2 => thin_line_inertia(z, x, m)?,
         .Bar => values_at(z.space, rule, x, z.space.dim, m.positive("RHO")? * m.positive("SECT")?)?,
         .Thermal => values_at(z.space, rule, x, 1, m.positive("RHO")? * m.positive("C")? * m.conducting_section(z.part.shape)?)?,
         .Fick(_) => values_at(z.space, rule, x, 1, m.diffusive("CDIF")? * m.conducting_section(z.part.shape)?)?,
@@ -843,11 +863,19 @@ fn stations(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) 
         .Bar => bar(z, rule, x, m, purpose)?,
         .Beam | .Timoshenko => beam(z, x, m, purpose)?,
         .Shell => shell(z, rule, x, m)?,
+        .Dkt | .Coq3 => thin_triangle(z, x, m)?,
+        .Coq2 => thin_line(z, x, m)?,
         .Solid => solid(z, rule, x, m)?,
         .Thermal | .Fick(_) => thermal(z, rule, x, m)?,
         .Convection => values_at(z.space, rule, x, 1, m.positive("H")?)?,
     }
 }
+
+/// The points where results are given, with the shape functions there.
+fn output_rule(z: Zone) -> Rule { if z.law.is_thin_shell() { rule_with(z.part.shape, SHELL_POINTS) } else { rule_of(z.part.shape) } }
+
+/// How many points the stiffness is integrated at.
+fn stiffness_points(z: Zone, rule: Rule) -> u64 { if z.law.is_beam() { 2 } else { rule.points.len() } }
 
 fn node_points(g: mesh.Geometry, part: mesh.Part, e: u64) -> Vec<mesh.Vec3> {
     let size = part.shape.size()
@@ -897,13 +925,14 @@ priv fn assemble(g: mesh.Geometry, zones: Vec<Zone>, material: ElementField, sto
         let dofs = z.dofs()
         let size = z.part.shape.size()
         let n = size * dofs.len()
-        let rule = if stored || z.law == .Convection { load_rule(z.part.shape) } else { rule_of(z.part.shape) }
+        let rule = if stored || z.law == .Convection { load_rule(z.part.shape) } else { output_rule(z) }
         for e in 0..z.part.count() {
             let k = zeros(n, n)
             let x = node_points(g, z.part, e)
             let m = props_at(constants, e)
             let at = if stored { inertia(z, rule, x, m)? } else { stations(z, rule, x, m, .Integrate)? }
             for st in at { add_product(mut k, st.weight, st.b, st.s, n) }
+            if z.law == .Shell || z.law.is_thin_shell() { for v in k { if !v.is_finite() { fail fault.of(.Value, "${if stored { "MASS" } else { "RIGI" }} : matrice d'un element ${z.law.word()} trop grande pour des reels") } } }
             blocks.push(Block { nodes: z.part.conn.slice(e * size, (e + 1) * size), dofs: dofs.clone(), k })
         }
     }
@@ -918,7 +947,7 @@ pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalF
     for z in model.zones { for d in z.dofs() { if !wanted.contains(d) { wanted.push(d) } } }
     for p in u.parts {
         for d in wanted {
-            if d.primal() != p.comp { continue }
+            if !p.is_of(d) { continue }
             for i in 0..p.nodes.len() { known.insert(g.rep(p.nodes[i]) * DOF_KINDS + d.code(), p.number(i)) }
         }
     }
@@ -935,7 +964,7 @@ pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalF
         let comps = if stress { z.stress_names() } else { z.strain_names() }
         let data: Vec<f64> = []
         let points: u64 = 0
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         let offs: Vec<f64> = Vec.filled(comps.len(), 0.0)
         for e in 0..z.part.count() {
             let local: Vec<algebra.Number> = []

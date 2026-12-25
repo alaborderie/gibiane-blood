@@ -299,7 +299,7 @@ test "a damaged file is refused whole and changes nothing" {
             (file(ONE_POINT, none, "EVOLUTIO 1 \"\" \"\" \"\" 1 0 = 0"), "courbe"),
             (file(ONE_POINT, none, "CHPOINT 1 \"UX\" 1 0 0 0 0"), "incoherente"),
             (file(ONE_POINT, none, "MCHAML 1 POI1 1 0 1 \"SM\" 1 1 0 0 0"), "incoherente"),
-            (file(ONE_POINT, none, "MMODEL 1 POI1 1 0 9 2 1 0 0"), "hors limites"),
+            (file(ONE_POINT, none, "MMODEL 1 POI1 1 0 11 2 1 0 0"), "hors limites"),
             (file("space 2 1\npoints 1\na 0 \n", none, "POINT 0"), "hors limites"),
             (file("space 2 1\npoints 3\np 0 0 0 0 0 0 0 \na 0 \na 1 \n", none, "POINT 0"), "alias"),
             (file("space 2 1\npoints 1\np $nan 0 0 0 0 0 0 \n", none, "POINT 0"), "non finie"),

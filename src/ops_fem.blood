@@ -337,7 +337,8 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     let dim = m.dimension()?
     let q = a.mesh()?
     let formulation = ""
-    let structure: Option<fem.Law> = .None
+    let structures: Vec<fem.Law> = []
+    let layers = false
     let convective = false
     let plastic = false
     let hardening: Option<fem.Plasticity> = .None
@@ -345,7 +346,7 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     let orthotropic = false
     let named: Option<(str, str)> = .None
     while a.opt_word() is .Some(word) {
-        match syntax.four(std.text.ascii_upper_str(word)) {
+        match syntax.four(std.text.ascii_upper_str(word)).trim().clone() {
             "MECA" | "THER" | "DIFF" => {
                 if !formulation.is_empty() { fail a.error(.Unsupported, "formulations couplees") }
                 formulation = syntax.four(std.text.ascii_upper_str(word))
@@ -373,10 +374,18 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
                 hardening = .Some(kind)
             },
             "CONV" => convective = true,
-            "BARR" => structure = .Some(.Bar),
-            "POUT" => structure = .Some(.Beam),
-            "TIMO" => structure = .Some(.Timoshenko),
-            "COQ4" => structure = .Some(.Shell),
+            "BARR" => structures.push(.Bar),
+            "POUT" => structures.push(.Beam),
+            "TIMO" => structures.push(.Timoshenko),
+            "COQ4" => structures.push(.Shell),
+            "DKT" => structures.push(.Dkt),
+            "COQ3" => structures.push(.Coq3),
+            "COQ2" => structures.push(.Coq2),
+            // Points through the thickness, where an elastic shell needs none.
+            "INTE" => {
+                let _ = a.positive()?
+                layers = true
+            },
             "ORTH" => orthotropic = true,
             name => {
                 // An element name only confirms the shapes already in the mesh.
@@ -390,25 +399,29 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     if formulation.is_empty() { fail a.error(.Value, "formulation MECANIQUE, THERMIQUE ou DIFFUSION attendue") }
     if conduction && formulation != "THER" { fail a.error(.Type, "CONDUCTION demande la formulation THERMIQUE") }
     if named is .Some(_) && formulation != "DIFF" { fail a.error(.Type, "INCO demande la formulation DIFFUSION") }
+    let of_shell = structures.any { s => s.is_thin_shell() }
+    if layers && !structures.contains(.Dkt) { fail a.error(.Type, "INTEGRE demande un modele DKT") }
+    if of_shell && formulation != "MECA" { fail a.error(.Unsupported, "coques minces ailleurs qu'en MECANIQUE") }
     let species: Option<fem.Dof> = .None
     if formulation == "DIFF" {
-        if structure is .Some(s) && s != .Bar { fail a.error(.Unsupported, "DIFFUSION dans des poutres ou des coques") }
+        if structures.any({ s => s != .Bar }) { fail a.error(.Unsupported, "DIFFUSION dans des poutres ou des coques") }
         let (primal, dual) = named ?? (fem.CONCENTRATION.clone(), "Q${fem.CONCENTRATION}")
+        for name in [primal.clone(), dual.clone()] { if fem.is_reserved(name) { fail a.error(.Value, "INCO : nom '$name' reserve") } }
         species = .Some(fem.Dof.species(primal, dual) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) })
     }
     if conduction && convective { fail a.error(.Unsupported, "CONDUCTION et CONVECTION dans un meme modele") }
-    if orthotropic && (formulation != "MECA" || plastic || structure is .Some(_)) {
+    if orthotropic && (formulation != "MECA" || plastic || !structures.is_empty()) {
         fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs MECANIQUE ELASTIQUE")
     }
-    if m.settings.plane == .Axis && structure is .Some(s) { fail a.error(.Unsupported, "elements de structure (BARR, POUT, TIMO, COQ4) en MODE AXIS") }
+    if m.settings.plane == .Axis && structures.any({ s => !s.revolves() }) { fail a.error(.Unsupported, "elements de structure (BARR, POUT, TIMO, COQ4, DKT, COQ3) en MODE AXIS") }
     if convective && formulation != "THER" { fail a.error(.Type, "CONVECTION demande la formulation THERMIQUE") }
     if plastic {
         if formulation != "MECA" { fail a.error(.Type, "PLASTIQUE demande la formulation MECANIQUE") }
-        if hardening is .None || structure is .Some(.Beam | .Timoshenko | .Shell) { fail a.error(.Unsupported, "plasticite autre que PLASTIQUE ISOTROPE, PARFAIT ou CINEMATIQUE sur massifs et BARR") }
+        if hardening is .None || structures.any({ s => s != .Bar }) { fail a.error(.Unsupported, "plasticite autre que PLASTIQUE ISOTROPE, PARFAIT ou CINEMATIQUE sur massifs et BARR") }
     }
     let zones: Vec<fem.Zone> = []
     for p in q.parts {
-        let law: fem.Law = if species is .Some(d) { .Fick(d) } else if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { structure ?? fem.Law.Solid }
+        let law: fem.Law = if species is .Some(d) { .Fick(d) } else if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { of_part(structures, p.shape, dim) }
         if p.shape.is_complete() { fail a.error(.Unsupported, "modele sur des elements complets ${p.shape.name()} (passer d'abord par LINEAIRE)") }
         if !law.fits(p.shape, dim) {
             let hint = if p.shape.dim() == 1 && law == .Solid { " : preciser BARR, POUT ou TIMO" } else { "" }
@@ -418,6 +431,18 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     }
     if species is .Some(d) { fem.enlist(mut m.geo.fluxes, d) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) } }
     fem.Model { zones }
+}
+
+/// The structure of the elements of one shape: the last named that takes them. When none
+/// does, the last one, which is then refused; a solid when none is named.
+priv fn of_part(structures: Vec<fem.Law>, shape: mesh.Shape, dim: u64) -> fem.Law {
+    let out = fem.Law.Solid
+    let found = false
+    for s in structures {
+        if s.fits(shape, dim) || !found { out = s }
+        found = found || s.fits(shape, dim)
+    }
+    out
 }
 
 /// What follows `INCO`: the unknown, then its flux, `Q` and the unknown when the next
@@ -493,9 +518,15 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
                 if comps[i] == "H" && !(values[i] >= 0.0 && values[i].is_finite()) { fail a.error(.Value, "H doit etre positif ou nul et fini (valeur : ${values[i]})") }
             }
         }
+        let thin = z.law.is_thin_shell()
+        if thin {
+            for i in 0..comps.len() {
+                if comps[i] is "EPAI" | "DIM3" && !(values[i] > 0.0 && values[i].is_finite()) { fail a.error(.Value, "${comps[i]} doit etre strictement positif et fini (valeur : ${values[i]})") }
+            }
+        }
         let data: Vec<f64> = []
         for _ in 0..z.part.count() { data.append_copy(values) }
-        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields: yields || species is .Some(_), species, offs: offs.clone() })
+        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields: yields || thin || species is .Some(_), species, offs: offs.clone() })
     }
     fem.ElementField { zones }
 }
@@ -557,10 +588,11 @@ priv fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails {
     if m.settings.plane == .Axis {
         match name {
             "DEPL" => return [fem.Dof.Ur, fem.Dof.Uz],
-            "UR" | "UZ" | "T" => {},
-            _ => fail a.error(.Value, "inconnue '$word' absente en MODE AXIS (attendues : UR UZ T DEPL, ou celle d'un modele DIFFUSION)"),
+            "ROTA" => return [fem.Dof.Rt],
+            "UR" | "UZ" | "RT" | "T" => {},
+            _ => fail a.error(.Value, "inconnue '$word' absente en MODE AXIS (attendues : UR UZ RT T DEPL ROTA, ou celle d'un modele DIFFUSION)"),
         }
-    } else if name == "UR" { fail a.error(.Value, "inconnue 'UR' propre au MODE AXIS") }
+    } else if name is "UR" | "RT" { fail a.error(.Value, "inconnue '$name' propre au MODE AXIS") }
     match name {
         "DEPL" => {
             let out: Vec<fem.Dof> = [fem.Dof.Ux]
@@ -678,8 +710,7 @@ priv fn Machine.relate(mut m: Machine, mut a: Args) -> fem.Stiffness fails { fau
 priv fn Machine.load(mut m: Machine, op: Operator, mut a: Args) -> fem.NodalField fails { fault.Fault } {
     let dim = m.dimension()?
     let axis = m.settings.plane == .Axis
-    if axis && op == .Mome { fail a.error(.Unsupported, "moments en MODE AXIS") }
-    let family: Vec<fem.Dof> = if axis { [fem.Dof.Ur, fem.Dof.Uz] } else if op == .Forc { [fem.Dof.Ux, fem.Dof.Uy, fem.Dof.Uz] } else { [fem.Dof.Rx, fem.Dof.Ry, fem.Dof.Rz] }
+    let family: Vec<fem.Dof> = if axis && op == .Mome { [fem.Dof.Rt] } else if axis { [fem.Dof.Ur, fem.Dof.Uz] } else if op == .Forc { [fem.Dof.Ux, fem.Dof.Uy, fem.Dof.Uz] } else { [fem.Dof.Rx, fem.Dof.Ry, fem.Dof.Rz] }
     let comps: Vec<str> = []
     let values: Vec<algebra.Number> = []
     while a.setting()? is .Some(pair) {
@@ -691,7 +722,7 @@ priv fn Machine.load(mut m: Machine, op: Operator, mut a: Args) -> fem.NodalFiel
     }
     if comps.is_empty() {
         if op == .Mome && dim == 2 {
-            comps.push("MZ")
+            comps.push(if axis { "MT" } else { "MZ" })
             values.push(a.number()?)
         } else {
             let p = a.point()?
@@ -708,6 +739,7 @@ priv fn Machine.load(mut m: Machine, op: Operator, mut a: Args) -> fem.NodalFiel
         let whole = fem.Fine.of(values[i])
         let share = if nodes.len() == 1 { whole } else { whole.scaled(fem.Fine.given(nodes.len().to_f64()), true) }
         let part = fem.NodalPart.uniform(comps[i], nodes, share)
+        part.unknown = fem.Dof.from_dual(comps[i])
         out = out.plus(1.0, fem.NodalField { parts: [part] }, m.geo)?
     }
     out
@@ -722,6 +754,8 @@ priv fn unit_material(model: fem.Model, a: Args) -> fem.ElementField fails { fau
         }
         // The shear strain of TIMO depends on its sections.
         if z.law == .Timoshenko { fail a.error(.Type, "un materiau (MCHAML) est necessaire pour TIMO") }
+        // Strains are those of the mean surface, which `EXCE` moves.
+        if z.law is .Dkt | .Coq2 { fail a.error(.Type, "un materiau (MCHAML) est necessaire pour ${z.law.word()}") }
         let comps: Vec<str> = ["YOUN", "SECT", "INRY", "INRZ", "TORS", "NU", "EPAI", "YG1", "YG2", "YG3", "G12", "G13", "G23", "NU12", "NU13", "NU23", "V1X", "V1Y", "V1Z", "V2X", "V2Y", "V2Z"]
         let data: Vec<f64> = []
         for _ in 0..z.part.count() { data.append_copy([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]) }
@@ -730,11 +764,42 @@ priv fn unit_material(model: fem.Model, a: Args) -> fem.ElementField fails { fau
     fem.ElementField { zones }
 }
 
+/// `PRES 'COQU' model p ('NORM' | vector | 'POIN' point) (constants)`, `p` a number or a
+/// CHPOINT. The pressure acts along the normal of each element, or towards the side of
+/// the vector or of the point.
+priv fn Machine.pushed(m: Machine, mut a: Args) -> fem.NodalField fails { fault.Fault } {
+    let model = a.model()?
+    let sections = a.element_fields()
+    let normal = a.flag("NORM")
+    let toward = a.flag("POIN")
+    let field = a.opt_nodal()
+    if field is .None && !(a.items.any { v => v.known() is .Some(_) }) && !sections.zones.is_empty() { fail a.error(.Unsupported, "pression donnee par un MCHAML") }
+    let p: fem.Intensity = match field { .Some(f) => .ByPoint(f), .None => .Uniform(a.number()?) }
+    let given = a.opt_point()
+    let aim: fem.Aim = match given {
+        .None => {
+            if toward { fail a.error(.Type, "POINT attendu apres 'POIN'") }
+            if !normal { fail a.error(.Type, "'NORM', un vecteur, ou 'POIN' et un POINT attendus") }
+            .Normal
+        },
+        .Some(at) => {
+            if normal { fail a.error(.Value, "'NORM' et une direction s'excluent") }
+            let v = m.geo.at(at)
+            if toward { .Toward(v) } else {
+                fem.sure(v.norm(), m.geo.blur(at).norm(), "PRES : direction")?
+                .Along(v)
+            }
+        },
+    }
+    fem.shell_pressure(m.geo, model, p, aim, sections)?
+}
+
 pub fn Machine.mechanics(mut m: Machine, op: Operator, mut a: Args) -> Value needs { std.sys.Stdio, std.tasks.Tasks } fails { fault.Fault } {
     match op {
         .Mode => .Model(m.model(mut a)?),
         .Mate | .Cara => .Element(m.constants(mut a)?),
-        .Vmis | .Prin | .Pres => m.derived(op, mut a)?,
+        .Vmis | .Prin => m.derived(op, mut a)?,
+        .Pres => if a.flag("COQU") { .Nodal(m.pushed(mut a)?) } else { m.derived(op, mut a)? },
         .Rigi | .Cond => {
             let model = a.model()?
             let material = a.element_fields()

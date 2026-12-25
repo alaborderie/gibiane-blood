@@ -220,11 +220,12 @@ fn thermal_stress(z: Zone, m: Props, temperature: f64) -> Vec<f64> fails { fault
         return out
     }
     let nu = m.poisson()?
-    if z.law == .Shell {
+    if z.law == .Shell || z.law.is_thin_shell() {
         // Uniform through the thickness: membrane forces only.
-        let force = e * m.positive("EPAI")? * strain / (1.0 - nu)
+        let bare = z.law == .Coq2 && z.space.is_thin()
+        let force = e * m.positive("EPAI")? * strain / if bare { 1.0 } else { 1.0 - nu }
         out[0] = force
-        out[1] = force
+        out[1] = if bare { 0.0 } else { force }
         return out
     }
     let thin = z.space.is_thin()
@@ -247,7 +248,7 @@ pub fn thermal_stresses(g: mesh.Geometry, model: Model, material: ElementField, 
     let zones: Vec<FieldZone> = []
     for z in model.zones {
         let constants = zones_on(material, z)
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         let points = result_points(z, rule)
         let data: Vec<f64> = []
         let offs: Vec<f64> = Vec.filled(z.stress_names().len(), 0.0)
@@ -269,7 +270,7 @@ pub fn thermal_stresses(g: mesh.Geometry, model: Model, material: ElementField, 
 }
 
 /// Number of points where strains and stresses are given.
-fn result_points(z: Zone, rule: Rule) -> u64 { if z.law.is_beam() || z.part.shape == .Seg2 { 2 } else { rule.points.len() } }
+fn result_points(z: Zone, rule: Rule) -> u64 { if z.law.is_beam() || (z.part.shape == .Seg2 && z.law != .Coq2) { 2 } else { rule.points.len() } }
 
 /// Nodal forces `integral of B^T s` equivalent to the stresses `s`.
 pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, stress: ElementField) -> NodalField fails { fault.Fault } {
@@ -282,7 +283,7 @@ pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, s
         let found = zones_with(stress, Model { zones: [z.clone()] }, names[0])
         if found.is_empty() { fail fault.of(.Type, "BSIG : contraintes absentes sur une zone du modele") }
         let s = found[0].clone()
-        let rule = rule_of(z.part.shape)
+        let rule = output_rule(z)
         if s.place != .Gauss || s.points != result_points(z, rule) { fail fault.of(.Type, "BSIG : contraintes aux points de Gauss attendues") }
         let columns: Vec<u64> = []
         for name in names {
@@ -307,7 +308,7 @@ pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, s
             for q in 0..points.len() {
                 for r in 0..names.len() {
                     // Plane stress: nothing works across the thickness.
-                    if names[r] == "SMZZ" && z.space.is_thin() { continue }
+                    if names[r] is "SMZZ" | "NZZ" | "MZZ" && z.space.is_thin() { continue }
                     let value = if result_points(z, rule) == points.len() && !z.law.is_beam() { s.value(e, q, columns[r]) } else {
                         let t = along(z, .Integrate, q) ?? 0.5
                         (1.0 - t) * s.value(e, 0, columns[r]) + t * s.value(e, 1, columns[r])

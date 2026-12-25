@@ -262,7 +262,7 @@ priv fn unknowns(k: fem.Stiffness, dual: bool) -> Vec<str> {
 priv fn Machine.from_stiffness(m: Machine, k: fem.Stiffness, mut a: Args) -> Value fails { fault.Fault } {
     let word = a.word()?
     match upper(word) {
-        "COMP" => .Words(unknowns(k, a.flag("DUAL"))),
+        "COMP" => .Words(unknowns(k.listed(), a.flag("DUAL"))),
         "MAIL" => {
             let physical = a.flag("NOMU")
             let multipliers = a.flag("MULT")

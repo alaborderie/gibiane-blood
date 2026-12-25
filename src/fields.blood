@@ -5,18 +5,22 @@ namespace fem
 @derive(Copy, Eq)
 pub enum Dof {
     Ur, Ux, Uy, Uz, Rx, Ry, Rz, T
+    /// The rotation about the hoop direction, in revolution.
+    Rt
     /// A species of `MODE DIFFUSION`, by its packed names: see `Dof.species`.
     Named(u64)
 }
 
-const DOFS: [Dof; 8] = [.Ur, .Ux, .Uy, .Uz, .Rx, .Ry, .Rz, .T]
-/// Unknowns every model knows; the numbers from here on are species.
-pub const FIXED_DOFS: u64 = 8
+/// `SAUV` writes these ranks: a new unknown goes at the end.
+const DOFS: [Dof; 9] = [.Ur, .Ux, .Uy, .Uz, .Rx, .Ry, .Rz, .T, .Rt]
+/// Unknowns every model knows; the numbers from here on are species, which `SAUV`
+/// writes by name.
+pub const FIXED_DOFS: u64 = 9
 /// More than any number of an unknown: `FIXED_DOFS` and all names that fit.
-pub const DOF_KINDS: u64 = 2_565_726_417
+pub const DOF_KINDS: u64 = 2_565_726_418
 
 pub fn Dof.code(d: Dof) -> u64 {
-    match d { .Ur => 0, .Ux => 1, .Uy => 2, .Uz => 3, .Rx => 4, .Ry => 5, .Rz => 6, .T => 7, .Named(n) => FIXED_DOFS + n }
+    match d { .Ur => 0, .Ux => 1, .Uy => 2, .Uz => 3, .Rx => 4, .Ry => 5, .Rz => 6, .T => 7, .Rt => 8, .Named(n) => FIXED_DOFS + n }
 }
 
 pub fn Dof.of_code(code: u64) -> Dof { if code < FIXED_DOFS { DOFS[code] } else { .Named(code - FIXED_DOFS) } }
@@ -24,16 +28,19 @@ pub fn Dof.of_code(code: u64) -> Dof { if code < FIXED_DOFS { DOFS[code] } else 
 /// Whether the same value at every node strains an element: a rotation strains a
 /// beam unless its ends also move, a radial displacement stretches the hoops.
 /// The other translations carry an element along unchanged.
-pub fn Dof.strains_alone(d: Dof) -> bool { d is .Rx | .Ry | .Rz | .Ur }
+pub fn Dof.strains_alone(d: Dof) -> bool { d.turns() || d == .Ur }
+
+/// A rotation, whose load is a moment.
+pub fn Dof.turns(d: Dof) -> bool { d is .Rx | .Ry | .Rz | .Rt }
 
 /// Name of the unknown.
 pub fn Dof.primal(d: Dof) -> str {
-    match d { .Ur => "UR", .Ux => "UX", .Uy => "UY", .Uz => "UZ", .Rx => "RX", .Ry => "RY", .Rz => "RZ", .T => "T", .Named(n) => primal_name(n) }
+    match d { .Ur => "UR", .Ux => "UX", .Uy => "UY", .Uz => "UZ", .Rx => "RX", .Ry => "RY", .Rz => "RZ", .T => "T", .Rt => "RT", .Named(n) => primal_name(n) }
 }
 
 /// Name of the matching load.
 pub fn Dof.dual(d: Dof) -> str {
-    match d { .Ur => "FR", .Ux => "FX", .Uy => "FY", .Uz => "FZ", .Rx => "MX", .Ry => "MY", .Rz => "MZ", .T => "Q", .Named(n) => dual_name(n) }
+    match d { .Ur => "FR", .Ux => "FX", .Uy => "FY", .Uz => "FZ", .Rx => "MX", .Ry => "MY", .Rz => "MZ", .T => "Q", .Rt => "MT", .Named(n) => dual_name(n) }
 }
 
 /// The unknown of that name, species left aside.
@@ -66,6 +73,8 @@ pub struct Space {
 @derive(Copy, Eq)
 pub enum Law {
     Bar, Beam, Timoshenko, Shell, Solid, Thermal, Convection
+    /// Thin shells: triangles in space, and the line of a plane or revolution shell.
+    Dkt, Coq3, Coq2
     /// Fick's law, for one species.
     Fick(Dof)
 }
@@ -82,8 +91,19 @@ pub fn Law.species(l: Law) -> Option<Dof> { if l is .Fick(d) { .Some(d) } else {
 /// Both beam theories share their unknowns, sections and results.
 pub fn Law.is_beam(l: Law) -> bool { l is .Beam | .Timoshenko }
 
-/// Trusses, beams and shells, which have no meaning in revolution.
-pub fn Law.is_structure(l: Law) -> bool { l is .Bar | .Beam | .Timoshenko | .Shell }
+/// Shells whose normals stay normal: no transverse shear.
+pub fn Law.is_thin_shell(l: Law) -> bool { l is .Dkt | .Coq3 | .Coq2 }
+
+/// Trusses, beams and shells: all that a section or a thickness completes.
+pub fn Law.is_structure(l: Law) -> bool { l is .Bar | .Beam | .Timoshenko | .Shell || l.is_thin_shell() }
+
+/// Whether a structure has a meaning in revolution.
+pub fn Law.revolves(l: Law) -> bool { !l.is_structure() || l == .Coq2 }
+
+/// The word of `MODE` for a structure.
+pub fn Law.word(l: Law) -> str {
+    match l { .Bar => "BARR", .Beam => "POUT", .Timoshenko => "TIMO", .Shell => "COQ4", .Dkt => "DKT", .Coq3 => "COQ3", .Coq2 => "COQ2", _ => "massif" }
+}
 
 /// The elements a law takes in a space of dimension `dim`. None takes a complete one.
 pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
@@ -92,6 +112,8 @@ pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
         .Bar => shape.dim() == 1,
         .Beam | .Timoshenko => shape == .Seg2 && dim > 1,
         .Shell => shape == .Qua4 && dim == 3,
+        .Dkt | .Coq3 => shape == .Tri3 && dim == 3,
+        .Coq2 => shape == .Seg2 && dim == 2,
         .Solid => shape.dim() == dim && dim > 1,
         .Thermal | .Fick(_) => shape.dim() > 0 && shape.dim() <= dim,
         .Convection => shape.dim() < dim && (shape.dim() > 0 || dim == 1),
@@ -121,7 +143,7 @@ pub struct Model { pub zones: Vec<Zone> }
 /// True for a zone `MODE` can build. `REST` asks it of what a file claims.
 pub fn Zone.possible(z: Zone) -> bool {
     if z.part.conn.is_empty() || z.space.dim == 0 || !z.law.fits(z.part.shape, z.space.dim) { return false }
-    if z.space.plane == .Axis && (z.space.dim != 2 || z.law.is_structure()) { return false }
+    if z.space.plane == .Axis && (z.space.dim != 2 || !z.law.revolves()) { return false }
     if z.plastic != .Elastic && !(z.law is .Solid | .Bar) { return false }
     !z.orthotropic || (z.law == .Solid && z.plastic == .Elastic)
 }
@@ -140,8 +162,8 @@ pub struct FieldZone {
     /// `TRAC` curve of a plastic material.
     pub traction: Option<curve.Curve> = .None
     /// `MATE` made these constants for a zone whose properties have bounds: `SIGY` and
-    /// `H` of a `PARFAIT` or `CINEMATIQUE` one, all those of `DIFFUSION`. A field
-    /// computed from them is a plain one.
+    /// `H` of a `PARFAIT` or `CINEMATIQUE` one, all those of `DIFFUSION`, `EPAI` and
+    /// `DIM3` of a thin shell. A field computed from them is a plain one.
     pub yields: bool = false
     /// The species these values are for. Two may share their elements, not their `KD`.
     pub species: Option<Dof> = .None
@@ -188,7 +210,8 @@ pub fn ElementField.component(f: ElementField, comp: str) -> ElementField {
 
 /// Components given in the axes of a beam or shell element, which turn with the
 /// order of its nodes. `EPTT` is also the hoop strain of revolution, beside `EPRR`.
-const LOCAL: [str; 20] = ["EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ", "N11", "N22", "N12", "M11", "M22", "M12", "V1", "V2", "EPSS", "GAST", "RTSS", "RTTT", "RTST", "GASN", "GATN"]
+/// `EXCE` is counted along the normal.
+const LOCAL: [str; 23] = ["MZZ", "RTZZ", "EXCE", "EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ", "N11", "N22", "N12", "M11", "M22", "M12", "V1", "V2", "EPSS", "GAST", "RTSS", "RTTT", "RTST", "GASN", "GATN"]
 const LOCAL_STRAINS: [str; 6] = ["GAXY", "GAXZ", "CX", "CY", "CZ", "EPTT"]
 
 priv fn turns(comps: Vec<str>) -> bool {
@@ -201,7 +224,7 @@ priv fn turns(comps: Vec<str>) -> bool {
 }
 
 /// For each point of the element `to`, the point of the same element numbered
-/// `from` that stands there. Two-point elements have their points at the nodes.
+/// `from` that stands there. Two points on a line are its nodes.
 priv fn point_order(shape: mesh.Shape, place: Place, points: u64, from: Vec<u64>, to: Vec<u64>) -> Option<Vec<u64>> {
     if shape.is_complete() { return .None }
     if points == 1 || from == to { return .Some(Vec.from_fn(points) { q => q }) }
@@ -215,7 +238,7 @@ priv fn point_order(shape: mesh.Shape, place: Place, points: u64, from: Vec<u64>
         }
     }
     if place == .Nodes || (shape == .Seg2 && points == 2) { return .Some(node) }
-    let rule = rule_of(shape)
+    let rule = rule_with(shape, points)
     if rule.points.len() != points { return .None }
     // Gauss points are told apart by the weight each node has there.
     let order: Vec<u64> = []
@@ -426,7 +449,18 @@ pub struct NodalPart {
     pub values: Vec<f64>
     pub fine: Vec<Fine> = []
     pub slips: Vec<f64> = []
+    /// The unknown these values or loads are of, where that is known: a species of an old
+    /// file may have the name of the rotation `RT`, or of its moment. See `is_of`.
+    pub unknown: Option<Dof> = .None
 }
+
+/// The unknown of a part whose name may be of two, unless it was given that name since.
+fn NodalPart.origin(p: NodalPart) -> Option<Dof> {
+    if is_reserved(p.comp) && p.unknown is .Some(d) && (d.primal() == p.comp || d.dual() == p.comp) { .Some(d) } else { .None }
+}
+
+/// Whether these are values of `d`: they have its name, and are not told to be of another.
+fn NodalPart.is_of(p: NodalPart, d: Dof) -> bool { p.comp == d.primal() && (p.origin() ?? d) == d }
 
 /// What is known of the value at rank `i`. A real is what the script gave, but no
 /// multiplier is: one held as a real lost its other digits.
@@ -512,8 +546,8 @@ priv fn NodalPart.take(mut p: NodalPart, from: NodalPart, i: u64, node: u64) {
 pub fn NodalField.restricted(f: NodalField, g: mesh.Geometry, wanted: Set<u64>, op: str) -> NodalField fails { fault.Fault } {
     let out = NodalField { parts: [] }
     for p in f.parts {
-        let load = is_load(g, p.comp)
-        let kept = NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        let load = if p.origin() is .Some(d) { p.comp == d.dual() } else { is_load(g, p.comp) }
+        let kept = NodalPart { comp: p.comp.clone(), nodes: [], values: [], unknown: p.unknown }
         let seen: Map<u64, u64> = Map.new()
         // What is known at the ranks of `kept` that merged points share: every
         // term of a load, or the one value of anything else.
@@ -709,7 +743,8 @@ pub fn NodalField.plus(move a: NodalField, k: f64, b: NodalField, g: mesh.Geomet
         for i in 0..a.parts.len() {
             if a.parts[i].comp == q.comp { host = i }
         }
-        if host == a.parts.len() { a.parts.push(NodalPart { comp: q.comp.clone(), nodes: [], values: [] }) }
+        if host == a.parts.len() { a.parts.push(NodalPart { comp: q.comp.clone(), nodes: [], values: [], unknown: q.unknown }) }
+        if a.parts[host].unknown != q.unknown { a.parts[host].unknown = .None }
         let place: Map<u64, u64> = Map.new()
         for i in 0..a.parts[host].nodes.len() { place.insert(g.rep(a.parts[host].nodes[i]), i) }
         let fine = !q.fine.is_empty() || !a.parts[host].fine.is_empty()

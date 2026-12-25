@@ -55,9 +55,69 @@ priv fn unpacked(code: u64, size: u64) -> str {
 fn primal_name(code: u64) -> str { unpacked(code / DUALS, PRIMAL_SIZE) }
 fn dual_name(code: u64) -> str { unpacked(code % DUALS, DUAL_SIZE) }
 
+/// Names a file of `SAUV` may give a species, from before they were those of an unknown
+/// and of its load. `MODE` refuses them now.
+const ONCE_FREE: [str; 2] = ["RT", "MT"]
+
+pub fn is_reserved(name: str) -> bool {
+    for w in ONCE_FREE { if w == name { return true } }
+    false
+}
+
 priv fn is_taken(name: str) -> bool {
     for w in TAKEN { if w == name { return true } }
-    Dof.from_primal(name) is .Some(_) || Dof.from_dual(name) is .Some(_)
+    !is_reserved(name) && (Dof.from_primal(name) is .Some(_) || Dof.from_dual(name) is .Some(_))
+}
+
+/// Whether this species has the name of the rotation `RT` or of its moment `MT`.
+priv fn Dof.is_homonym(d: Dof) -> bool { d.is_species() && (is_reserved(d.primal()) || is_reserved(d.dual())) }
+
+/// The unknowns of the elements of a matrix.
+fn Stiffness.unknowns(k: Stiffness) -> Vec<Dof> {
+    let out: Vec<Dof> = []
+    for b in k.blocks { for d in b.dofs { if !out.contains(d) { out.push(d) } } }
+    out
+}
+
+/// The supports as a problem of the unknowns `all` means them. `BLOQ 'RT'` gives a name
+/// alone, which it reads as the species of an old file when the run has one. Beside
+/// elements that turn, the name is that of their rotation. A problem of both would have
+/// two components of one name, so it is refused.
+fn Stiffness.meant(k: Stiffness, all: Vec<Dof>, op: str) -> Stiffness fails { fault.Fault } {
+    let turning = all.contains(.Rt)
+    let homonym = all.find { d => d.is_homonym() }
+    let out = k.clone()
+    if turning && homonym is .None {
+        for c in mut out.constraints { if c.dof.is_species() && c.dof.primal() == Dof.Rt.primal() { c.dof = .Rt } }
+        for r in mut out.relations { for t in mut r.terms { if t.dof.is_species() && t.dof.primal() == Dof.Rt.primal() { t.dof = .Rt } } }
+    }
+    let held = out.constraints.map { c => c.dof }
+    for r in out.relations { for t in r.terms { held.push(t.dof) } }
+    for d in held {
+        if d == .Rt { turning = true }
+        if d.is_homonym() { homonym = .Some(d) }
+    }
+    if turning && homonym is .Some(d) { fail fault.of(.Value, "$op : la rotation RT (moment MT) et l'inconnue de diffusion ${d.primal()} (flux ${d.dual()}) d'un ancien fichier ont un nom commun : les resoudre separement") }
+    out
+}
+
+/// The matrix whose unknowns `EXTR 'COMP'` lists: a bare `RT` beside elements that
+/// turn is their rotation, as a solve reads it. A problem of both, which no solve takes,
+/// is listed as it is.
+pub fn Stiffness.listed(k: Stiffness) -> Stiffness { k.meant(k.unknowns(), "EXTR") catch { _ => k.clone() } }
+
+/// The rotation, if supports without elements served to compute `u` with it.
+fn Stiffness.told_by(k: Stiffness, u: NodalField) -> Vec<Dof> fails { fault.Fault } {
+    let held = k.constraints.map { c => c.dof }
+    for r in k.relations { for t in r.terms { held.push(t.dof) } }
+    let .Some(named) = held.find({ d => d.is_species() && d.primal() == Dof.Rt.primal() }) else { return [] }
+    for p in u.parts {
+        if p.comp != Dof.Rt.primal() { continue }
+        if p.origin() is .Some(d) { return if d == .Rt { [Dof.Rt] } else { [] } }
+        // Read from a file. Both give the same reaction when the flux is `MT` too.
+        if named.dual() != Dof.Rt.dual() && u.parts.any({ q => q.comp == Dof.Ur.primal() }) { fail fault.of(.Value, "REAC : RT est-il une rotation ou une inconnue de diffusion ? Donner la rigidite entiere, avec ses elements") }
+    }
+    []
 }
 
 /// The unknown `primal`, whose flux is `dual`.
@@ -104,7 +164,7 @@ priv fn has_flux(fluxes: Map<str, str>, name: str) -> bool {
 }
 
 /// Whether a component is a load, which adds up where points merge.
-fn is_load(g: mesh.Geometry, comp: str) -> bool { Dof.from_dual(comp) is .Some(_) || has_flux(g.fluxes, comp) }
+fn is_load(g: mesh.Geometry, comp: str) -> bool { has_flux(g.fluxes, comp) || (Dof.from_dual(comp) is .Some(_) && !g.fluxes.contains(comp)) }
 
 /// Whether `CHAR` takes `kind` for this field: a kind it always knows, or the flux of
 /// one of the species `fluxes`, which the field then holds and nothing else.

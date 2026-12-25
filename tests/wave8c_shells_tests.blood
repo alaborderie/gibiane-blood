@@ -1,0 +1,991 @@
+/// Thin shells `DKT`, `COQ3` and `COQ2`, against closed-form solutions of plates and shells
+/// of revolution. Every geometry, constant and number here was made for these tests.
+namespace wave8c_shells_tests
+
+const PI: f64 = 3.141_592_653_589_793
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn refused(src: str, kind: str, part: str) -> bool {
+    let got = play(src)
+    if !(got.starts_with(kind) && got.contains(part)) { dbg("$src\n$got"); }
+    got.starts_with(kind) && got.contains(part)
+}
+
+/// The numbers of a text, or none if a word is not one.
+priv fn numbers_in(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in text.replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        try { out.push(std.num.parse_f64(w)?) } catch { _ => {
+            dbg("$text");
+            return []
+        } }
+    }
+    out
+}
+
+priv fn numbers(src: str) -> Vec<f64> { numbers_in(play(src)) }
+
+/// Each number to `slack` of the largest of `want`, or of itself with `own`.
+priv fn near(got: Vec<f64>, want: Vec<f64>, slack: f64, own: bool) -> bool {
+    let most = 0.0
+    for x in want { most = std.f64.max(most, x.abs()) }
+    let good = got.len() == want.len()
+    if good { for i in 0..got.len() { if !((got[i] - want[i]).abs() <= slack * if own { want[i].abs() } else { most }) { good = false } } }
+    if !good { dbg("got ${got} want ${want}"); }
+    good
+}
+
+// ---------------------------------------------------------------- elements alone
+
+const YOUNG: f64 = 6.3e10
+const NU: f64 = 0.29
+const THICK: f64 = 0.04
+const DENSE: f64 = 7100.0
+
+priv fn v(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+/// Points `at`, one zone of these elements and its constants.
+struct Setup { g: mesh.Geometry, model: fem.Model, material: fem.ElementField }
+
+priv fn setup(at: Vec<mesh.Vec3>, shape: mesh.Shape, conn: Vec<u64>, law: fem.Law, space: fem.Space, offset: f64, wide: f64) -> Setup {
+    let g = mesh.Geometry.new()
+    for p in at { let _ = g.add(p, 0.0) }
+    let part = mesh.Part { shape, conn: conn.clone() }
+    let comps: Vec<str> = ["YOUN", "NU", "RHO", "EPAI"]
+    let row: Vec<f64> = [YOUNG, NU, DENSE, THICK]
+    if offset != 0.0 {
+        comps.push("EXCE")
+        row.push(offset)
+    }
+    if wide != 1.0 {
+        comps.push("DIM3")
+        row.push(wide)
+    }
+    let data: Vec<f64> = []
+    for _ in 0..part.count() { data.append_copy(row) }
+    let zone = fem.Zone { part: part.clone(), law, space }
+    assert zone.possible()
+    Setup { g, model: fem.Model { zones: [zone] }, material: fem.ElementField { zones: [fem.FieldZone { part, comps, points: 1, place: .Constant, data }] } }
+}
+
+priv fn matrices(s: Setup, mass: bool) -> Vec<fem.Block> {
+    try { if mass { fem.storage(s.g, s.model, s.material, false)?.blocks } else { fem.stiffness(s.g, s.model, s.material, false)?.blocks } } catch { fault.Fault { msg, .. } => {
+        dbg(msg);
+        []
+    } }
+}
+
+/// The largest force `K u` of one element, over the largest term that adds up to it.
+priv fn left_over(k: Vec<f64>, u: Vec<f64>) -> f64 {
+    let n = u.len()
+    let (worst, most) = (0.0f64, 0.0f64)
+    for i in 0..n {
+        let sum = 0.0
+        for j in 0..n {
+            sum += k[i * n + j] * u[j]
+            most = std.f64.max(most, (k[i * n + j] * u[j]).abs())
+        }
+        worst = std.f64.max(worst, sum.abs())
+    }
+    worst / most
+}
+
+/// Rank of a positive matrix, by elimination on its largest pivots once its diagonal is 1.
+priv fn rank(k: Vec<f64>, n: u64) -> u64 {
+    let a = Vec.from_fn(n * n) { p => k[p] / (k[(p / n) * (n + 1)] * k[(p % n) * (n + 1)]).sqrt() }
+    for step in 0..n {
+        let best = 0
+        for i in 0..n { if a[i * (n + 1)] > a[best * (n + 1)] { best = i } }
+        let pivot = a[best * (n + 1)]
+        if !(pivot > 1.0e-11) { return step }
+        let row = Vec.from_fn(n) { j => a[best * n + j] }
+        for i in 0..n { for j in 0..n { a[i * n + j] -= row[i] * row[j] / pivot } }
+        for j in 0..n {
+            a[best * n + j] = 0.0
+            a[j * n + best] = 0.0
+        }
+    }
+    n
+}
+
+const SPACE: fem.Space = fem.Space { dim: 3, plane: .Stress }
+
+/// A plane that no axis is along: a point and two unit vectors, then the normal.
+priv fn tilted() -> [mesh.Vec3; 4] {
+    let one = v(2.0, 3.0, 6.0).times(1.0 / 7.0)
+    let two = v(3.0, -6.0, 2.0).times(1.0 / 7.0)
+    [v(0.4, -1.3, 2.2), one, two, one.cross(two)]
+}
+
+priv fn placed(flat: Vec<(f64, f64)>) -> Vec<mesh.Vec3> {
+    let t = tilted()
+    flat.map { p => t[0].plus(t[1].times(p.0)).plus(t[2].times(p.1)) }
+}
+
+/// Five points of a plane, the last inside, and the four triangles around it, whose first
+/// nodes follow no order.
+const FLAT: [(f64, f64); 5] = [(0.0, 0.0), (2.1, 0.2), (2.4, 1.7), (0.3, 1.5), (1.1, 0.6)]
+const AROUND: [u64; 12] = [4, 0, 1, 1, 2, 4, 4, 2, 3, 0, 4, 3]
+
+priv fn patch(law: fem.Law, offset: f64) -> Setup { setup(placed(Vec.from_fn(5) { i => FLAT[i] }), .Tri3, Vec.from_fn(12) { i => AROUND[i] }, law, SPACE, offset, 1.0) }
+
+test "a rigid motion of a triangle costs nothing, and nothing else is free" {
+    for (law, offset) in [(fem.Law.Dkt, 0.0f64), (.Dkt, 0.03), (.Coq3, 0.0)] {
+        let s = patch(law, offset)
+        let blocks = matrices(s, false)
+        assert blocks.len() == 4
+        for b in blocks {
+            for mode in 0..6 {
+                let (shift, spin) = if mode < 3 { (v(1.0, 0.0, 0.0), v(0.0, 0.0, 0.0)) } else { (v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0)) }
+                // The three directions in turn.
+                for _ in 0..(mode % 3) {
+                    shift = v(shift.z, shift.x, shift.y)
+                    spin = v(spin.z, spin.x, spin.y)
+                }
+                let u: Vec<f64> = []
+                for id in b.nodes {
+                    let moved = shift.plus(spin.cross(s.g.at(id)))
+                    u.append_copy([moved.x, moved.y, moved.z, spin.x, spin.y, spin.z])
+                }
+                assert left_over(b.k, u) < 1.0e-13
+            }
+            assert rank(b.k, 18) == 12
+        }
+    }
+}
+
+/// Forces or moments `t` of the plane, in axes turned by the angle of cosine `c` and sine `s`.
+priv fn turned(t: [f64; 3], c: f64, s: f64) -> [f64; 3] {
+    [c * c * t[0] + s * s * t[1] + 2.0 * c * s * t[2], s * s * t[0] + c * c * t[1] - 2.0 * c * s * t[2], c * s * (t[1] - t[0]) + (c * c - s * s) * t[2]]
+}
+
+/// Isotropic plate law on two strains and a shear angle.
+priv fn hooke(stiff: f64, e: [f64; 3]) -> [f64; 3] { [stiff * (e[0] + NU * e[1]), stiff * (NU * e[0] + e[1]), stiff * 0.5 * (1.0 - NU) * e[2]] }
+
+test "constant strains and curvatures are exact on a tilted patch" {
+    let t = tilted()
+    let plane = YOUNG * THICK / (1.0 - NU * NU)
+    // Strains of the nodes' plane, then second derivatives of the deflection.
+    for (strain, bend) in [([1.1e-4f64, -0.7e-4, 0.9e-4], [0.0f64, 0.0, 0.0]), ([0.0, 0.0, 0.0], [3.0e-3, -1.0e-3, 0.8e-3]), ([0.4e-4, 0.3e-4, -1.2e-4], [-2.0e-3, 0.5e-3, 1.7e-3])] {
+        for (law, offset) in [(fem.Law.Dkt, 0.0f64), (.Dkt, 0.013), (.Dkt, -0.021), (.Coq3, 0.0)] {
+            let s = patch(law, offset)
+            let names: Vec<str> = ["UX", "UY", "UZ", "RX", "RY", "RZ"]
+            let u = fem.NodalField { parts: names.map { n => fem.NodalPart { comp: n.clone(), nodes: [0, 1, 2, 3, 4], values: [] } } }
+            let motion: Vec<Vec<f64>> = []
+            for i in 0..5 {
+                let (x, y) = FLAT[i]
+                let turn = 0.6e-4
+                let shift = t[1].times(strain[0] * x + (0.5 * strain[2] - turn) * y).plus(t[2].times((0.5 * strain[2] + turn) * x + strain[1] * y))
+                    .plus(t[3].times(0.5 * bend[0] * x * x + 0.5 * bend[1] * y * y + bend[2] * x * y))
+                let spin = t[1].times(bend[1] * y + bend[2] * x).minus(t[2].times(bend[0] * x + bend[2] * y)).plus(t[3].times(turn))
+                let own: Vec<f64> = [shift.x, shift.y, shift.z, spin.x, spin.y, spin.z]
+                for c in 0..6 { u.parts[c].values.push(own[c]) }
+                motion.push(own)
+            }
+            // The mean surface stretches by its offset times the curvatures, those of fibres.
+            let curved = [-bend[0], -bend[1], -2.0 * bend[2]]
+            let force = hooke(plane, [strain[0] + offset * curved[0], strain[1] + offset * curved[1], strain[2] + offset * curved[2]])
+            let moment = hooke(plane * THICK * THICK / 12.0, curved)
+            let got = try { fem.recover(s.g, s.model, s.material, u, true)? } catch { fault.Fault { msg, .. } => {
+                dbg(msg);
+                fem.ElementField { zones: [] }
+            } }
+            assert got.zones.len() == 1
+            let z = got.zones[0].clone()
+            assert z.comps == ["N11", "N22", "N12", "M11", "M22", "M12"]
+            assert z.points == 3
+            for e in 0..4 {
+                let (from, to) = (FLAT[AROUND[3 * e]], FLAT[AROUND[3 * e + 1]])
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+                let l = (dx * dx + dy * dy).sqrt()
+                let n = turned(force, dx / l, dy / l)
+                let m = turned(moment, dx / l, dy / l)
+                for q in 0..z.points {
+                    assert near(Vec.from_fn(3) { c => z.value(e, q, c) + plane }, Vec.from_fn(3) { c => n[c] + plane }, 1.0e-13, false)
+                    if bend[0] != 0.0 { assert near(Vec.from_fn(3) { c => z.value(e, q, 3 + c) }, Vec.from_fn(3) { c => m[c] }, 1.0e-10, false) }
+                    if strain[0] != 0.0 || offset != 0.0 { assert near(Vec.from_fn(3) { c => z.value(e, q, c) }, Vec.from_fn(3) { c => n[c] }, 1.0e-9, false) }
+                }
+            }
+            // The point inside is balanced.
+            let rest: Vec<f64> = Vec.filled(6, 0.0)
+            let most: Vec<f64> = Vec.filled(6, 0.0)
+            for b in matrices(s, false) {
+                for i in 0..3 {
+                    if b.nodes[i] != 4 { continue }
+                    for c in 0..6 { for j in 0..18 {
+                        let f = b.k[(6 * i + c) * 18 + j] * motion[b.nodes[j / 6]][j % 6]
+                        rest[c] += f
+                        most[c] = std.f64.max(most[c], f.abs())
+                    } }
+                }
+            }
+            for c in 0..6 { assert rest[c].abs() <= 1.0e-12 * most[c / 3 * 3] + 1.0e-12 * most[c / 3 * 3 + 1] + 1.0e-12 * most[c / 3 * 3 + 2] }
+        }
+    }
+}
+
+/// `BSIG` of the stresses of a motion beside `K u`, then the work of both. The rotation about
+/// the normal follows the membrane, as its small stiffness has no stress to show for it;
+/// deflections and slopes follow no pattern.
+priv fn check_forces(s: Setup, at: Vec<(f64, f64)>) {
+    let t = tilted()
+    let turn = 0.7e-4
+    let motion: Vec<Vec<f64>> = []
+    for i in 0..at.len() {
+        let (x, y) = at[i]
+        let k = i.to_f64()
+        let shift = t[1].times(1.3e-4 * x + (0.4e-4 - turn) * y).plus(t[2].times((0.4e-4 + turn) * x - 0.9e-4 * y)).plus(t[3].times(1.0e-3 * (2.3 * k + 0.4).sin()))
+        let spin = t[1].times(1.0e-3 * (1.7 * k + 1.1).cos()).plus(t[2].times(-2.0e-3 * (3.1 * k + 0.2).sin())).plus(t[3].times(turn))
+        motion.push([shift.x, shift.y, shift.z, spin.x, spin.y, spin.z])
+    }
+    let names: Vec<str> = ["UX", "UY", "UZ", "RX", "RY", "RZ"]
+    let nodes = Vec.from_fn(at.len()) { i => i }
+    let u = fem.NodalField { parts: Vec.from_fn(6) { c => fem.NodalPart { comp: names[c].clone(), nodes: nodes.clone(), values: motion.map { m => m[c] } } } }
+    let got = try { fem.internal_forces(s.g, s.model, s.material, fem.recover(s.g, s.model, s.material, u, true)?)? } catch { fault.Fault { msg, .. } => {
+        dbg(msg);
+        fem.NodalField { parts: [] }
+    } }
+    let want: Vec<f64> = Vec.filled(6 * at.len(), 0.0)
+    for b in matrices(s, false) { for i in 0..18 { for j in 0..18 { want[6 * b.nodes[i / 6] + i % 6] += b.k[i * 18 + j] * motion[b.nodes[j / 6]][j % 6] } } }
+    let most: [f64; 2] = [0.0, 0.0]
+    for i in 0..want.len() { most[(i % 6) / 3] = std.f64.max(most[(i % 6) / 3], want[i].abs()) }
+    let duals: Vec<str> = ["FX", "FY", "FZ", "MX", "MY", "MZ"]
+    let (work, energy) = (0.0f64, 0.0f64)
+    for i in 0..want.len() {
+        let value = got.value(s.g, duals[i % 6], i / 6) ?? std.f64.NAN
+        assert (value - want[i]).abs() <= 2.0e-12 * most[(i % 6) / 3]
+        work += value * motion[i / 6][i % 6]
+        energy += want[i] * motion[i / 6][i % 6]
+    }
+    assert energy > 0.0 && (work - energy).abs() <= 1.0e-12 * energy
+}
+
+test "BSIG of SIGM gives back K u on tilted triangles, one or several" {
+    for (law, offset) in [(fem.Law.Coq3, 0.0f64), (.Dkt, 0.0), (.Dkt, 0.013)] {
+        check_forces(patch(law, offset), Vec.from_fn(5) { i => FLAT[i] })
+        let one: Vec<(f64, f64)> = [(0.0, 0.0), (1.9, 0.3), (0.5, 1.4)]
+        check_forces(setup(placed(one), .Tri3, [0, 1, 2], law, SPACE, offset, 1.0), one)
+    }
+}
+
+test "the stresses of a bent COQ3 balance its load" {
+    // One corner lifted, all slopes held but its own: the whole load comes back.
+    for law in ["COQ3", "DKT"] {
+        let got = numbers("$TRIANGLE MO = MODE S MECANIQUE $law; MA = MATE MO YOUN 12000. NU 0. EPAI 0.1; CL = (BLOQ DEPL ROTA (A ET B)) ET (BLOQ UX UY ROTA C); K = RIGI MO MA; U = RESO (K ET CL) (FORC FZ 1. C); G = BSIG MO (SIGM MO MA U) MA; R = REAC CL U; MESS (EXTR U UZ C) (EXTR G FZ C) (EXTR G FZ A) (EXTR G MX C) (EXTR G MY B);")
+        let held = numbers("$TRIANGLE MO = MODE S MECANIQUE $law; MA = MATE MO YOUN 12000. NU 0. EPAI 0.1; CL = (BLOQ DEPL ROTA (A ET B)) ET (BLOQ UX UY ROTA C); U = RESO ((RIGI MO MA) ET CL) (FORC FZ 1. C); R = REAC CL U; MESS (EXTR R FZ A) (EXTR R MX C) (EXTR R MY B);")
+        assert near(got, [8.0 / 45.0, 1.0, held[0], held[1], held[2]], 1.0e-12, false)
+    }
+}
+
+priv fn unit(n: u64, at: u64) -> Vec<f64> { Vec.from_fn(n) { c => if c == at { 1.0 } else { 0.0 } } }
+
+/// `u^T M u` for one motion of all nodes, given by node.
+priv fn twice_energy(blocks: Vec<fem.Block>, motion: u64 -> Vec<f64>) -> f64 {
+    let sum = 0.0
+    for b in blocks {
+        let u: Vec<f64> = []
+        for id in b.nodes { u.append_copy(motion(id)) }
+        for i in 0..u.len() { for j in 0..u.len() { sum += u[i] * b.k[i * u.len() + j] * u[j] } }
+    }
+    sum
+}
+
+test "the mass of triangles is that of the plate, about the mean surface" {
+    // Shoelace area of the four outer points.
+    let area = 0.5 * (2.1 * 1.7 - 2.4 * 0.2 + 2.4 * 1.5 - 0.3 * 1.7)
+    for (law, offset) in [(fem.Law.Dkt, 0.0f64), (.Dkt, 0.05), (.Coq3, 0.0)] {
+        let s = patch(law, offset)
+        let blocks = matrices(s, true)
+        assert blocks.len() == 4
+        for axis in 0..3 { assert near([twice_energy(blocks, { _ => unit(6, axis) })], [DENSE * THICK * area], 1.0e-13, true) }
+        // Fibres that all lean by the same angle, the nodes still.
+        let lean = tilted()[1]
+        assert near([twice_energy(blocks, { _ => [0.0, 0.0, 0.0, lean.x, lean.y, lean.z] })], [DENSE * area * THICK * (offset * offset + THICK * THICK / 12.0)], 1.0e-12, true)
+    }
+}
+
+test "COQ2 alone: rigid motions, rank and mass" {
+    let (l, offset, wide) = (1.3f64, 0.07f64, 2.5f64)
+    let line: Vec<mesh.Vec3> = [v(0.6, 0.2, 0.0), v(0.6 + l * 5.0 / 13.0, 0.2 + l * 12.0 / 13.0, 0.0)]
+    let (stress, strain, axis) = (fem.Space { dim: 2, plane: .Stress }, fem.Space { dim: 2, plane: .Strain }, fem.Space { dim: 2, plane: .Axis })
+    for (space, width) in [(stress, wide), (strain, 1.0)] {
+        let s = setup(line, .Seg2, [0, 1], .Coq2, space, offset, width)
+        let k = matrices(s, false)
+        assert k.len() == 1
+        let still: Vec<Vec<f64>> = [[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0, 0.0], [-line[0].y, line[0].x, 1.0, -line[1].y, line[1].x, 1.0]]
+        for u in still { assert left_over(k[0].k, u.clone()) < 1.0e-13 }
+        assert rank(k[0].k, 6) == 3
+        let m = matrices(s, true)
+        let whole = DENSE * THICK * l * width
+        for dof in 0..2 { assert near([twice_energy(m, { _ => unit(3, dof) })], [whole], 1.0e-13, true) }
+        // A turn about the first node.
+        let turn = twice_energy(m, { id => [-(line[id].y - line[0].y), line[id].x - line[0].x, 1.0] })
+        assert near([turn], [whole * (l * l / 3.0 + offset * offset + THICK * THICK / 12.0)], 1.0e-13, true)
+    }
+    let s = setup(line, .Seg2, [0, 1], .Coq2, axis, offset, 1.0)
+    let k = matrices(s, false)[0].k
+    assert left_over(k, [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]) < 1.0e-13
+    assert rank(k, 6) == 5
+    // By Pappus.
+    let mean = line[0].x + 0.5 * l * 5.0 / 13.0
+    assert near([twice_energy(matrices(s, true), { _ => [0.0, 1.0, 0.0] })], [DENSE * THICK * 2.0 * PI * mean * l], 1.0e-13, true)
+    // Seen the other way, the shell is the same.
+    let back = setup([line[1], line[0]], .Seg2, [0, 1], .Coq2, axis, -offset, 1.0)
+    let other = matrices(back, false)[0].k
+    for i in 0..6 { for j in 0..6 { assert (k[i * 6 + j] - other[((i + 3) % 6) * 6 + (j + 3) % 6]).abs() <= 1.0e-13 * (k[i * 7] * k[j * 7]).sqrt() } }
+}
+
+// ---------------------------------------------------------------- plates
+
+/// Center of a plate `a` by `b` on simple supports, under `q sin(pi x / a) sin(pi y / b)`,
+/// from a quarter of it: deflection, then the sum of both moments.
+priv fn navier(law: str, n: u64, h: str) -> Vec<f64> {
+    numbers("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 0.75 0. 0.; C = 0.75 0.55 0.; D = 0. 0.55 0.; S = CHAN TRI3 ((DROI $n A B) TRAN $n (0. 0.55 0.)); W = 0. 0. 1.; M = S POIN PROC C; MO = MODE S MECANIQUE ELASTIQUE $law; MA = MATE MO YOUN 7.E10 NU 0.27 EPAI $h; X Y Z = COOR S; F = PRES 'COQU' MO (1234. * (SIN (X * 120.)) * (SIN (Y * (180. / 1.1)))) 'NORM'; CL = (BLOQ UZ RX (S POIN PLAN A D W)) ET (BLOQ UZ RY (S POIN PLAN A B W)) ET (BLOQ RY (S POIN PLAN B C (0.75 0. 1.))) ET (BLOQ RX (S POIN PLAN D C (0. 0.55 1.))) ET (BLOQ UX UY S); U = RESO ((RIGI MO MA) ET CL) F; SG = CHAN CHPO MO (SIGM MO MA U); MESS (EXTR U UZ M) ((EXTR SG M11 M) + (EXTR SG M22 M));")
+}
+
+priv fn navier_exact(h: f64) -> Vec<f64> {
+    let d = 7.0e10 * h * h * h / 12.0 / (1.0 - 0.27 * 0.27)
+    let waves = PI * PI * (1.0 / (1.5 * 1.5) + 1.0 / (1.1 * 1.1))
+    let w = 1234.0 / (d * waves * waves)
+    [w, d * 1.27 * waves * w]
+}
+
+test "plate on simple supports under a sinusoidal load" {
+    let want = navier_exact(0.01)
+    for law in ["DKT", "COQ3"] {
+        let (rough, fine) = (navier(law, 6, "0.01"), navier(law, 12, "0.01"))
+        assert near(fine, want, 0.02, true)
+        // Second order: four times less for elements half as large.
+        assert ((rough[0] - want[0]) / (fine[0] - want[0]) - 4.0).abs() < 0.15
+        assert (fine[0] / want[0] - 1.0).abs() < 0.0035
+    }
+}
+
+test "thin plates do not lock" {
+    for law in ["DKT", "COQ3"] {
+        // Sides over thickness of 20, 100 and 1000: the same error on one coarse mesh.
+        let ratio: Vec<f64> = []
+        for (text, h) in [("0.075", 0.075f64), ("0.015", 0.015), ("0.0015", 0.0015)] { ratio.push(navier(law, 5, text)[0] / navier_exact(h)[0]) }
+        for r in ratio { assert (r - ratio[0]).abs() < 1.0e-8 && (r - 1.0).abs() < 0.02 }
+    }
+}
+
+/// A quarter of a clamped disc under a pressure: its resultant, the deflection of its
+/// center, the sum of the moments there, and both principal moments at the edge.
+priv fn disc(law: str, n: u64, m: u64) -> Vec<f64> {
+    let first = 0.7 / n.to_f64()
+    numbers("OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; W = 0. 0. 1.; X1 = 1. 0. 0.; Y1 = 0. 1. 0.; A = $first 0. 0.; B = 0.7 0. 0.; S = (CHAN TRI3 ((DROI ${n - 1} A B) ROTA $m 90. O W)) ET (COUT (CERC $m A O (0. $first 0.)) O); E = CERC $m B O (0. 0.7 0.); ELIM 1.E-5 (S ET E); MO = MODE S MECANIQUE ELASTIQUE $law; MA = MATE MO YOUN 1.1E11 NU 0.33 EPAI 0.008; CL = (BLOQ DEPL ROTA E) ET (BLOQ RX (S POIN PLAN O X1 W)) ET (BLOQ RY (S POIN PLAN O Y1 W)) ET (BLOQ UX UY S); F = PRES 'COQU' MO 5400. (0. 0.1 2.); U = RESO ((RIGI MO MA) ET CL) F; SI = SIGM MO MA U; SG = CHAN CHPO MO SI; EB = S ELEM 'CONT' B; ME = MODE EB MECANIQUE ELASTIQUE $law; SE = CHAN CHPO ME (REDU SI EB); P = EXTR SE M11 B; Q = EXTR SE M22 B; R = EXTR SE M12 B; T = ((((P - Q) / 2.) ** 2) + (R ** 2)) ** 0.5; MESS (MAXI (RESU (EXCO F FZ))) (EXTR U UZ O) ((EXTR SG M11 O) + (EXTR SG M22 O)) (((P + Q) / 2.) - T) (((P + Q) / 2.) + T);")
+}
+
+test "clamped disc under a uniform pressure" {
+    let (r, p, h) = (0.7f64, 5400.0f64, 0.008f64)
+    let d = 1.1e11 * h * h * h / 12.0 / (1.0 - 0.33 * 0.33)
+    // The mesh has the area of its polygon.
+    let area = 0.5 * r * r * 16.0 * (PI / 32.0).sin()
+    let want: Vec<f64> = [p * area, p * r * r * r * r / (64.0 * d), 2.0 * 1.33 * p * r * r / 16.0, -p * r * r / 8.0, -0.33 * p * r * r / 8.0]
+    let got = disc("DKT", 12, 16)
+    assert near([got[0]], [want[0]], 1.0e-12, true)
+    assert near(got, want, 0.02, true)
+    // `COQ3` bends alike and tells its moments at the same points, up to the edge.
+    assert near(disc("COQ3", 12, 16), got, 1.0e-12, true)
+    assert near(disc("COQ3", 24, 32), want, 0.01, true)
+}
+
+/// First frequency of a plate on simple supports, in `n` times 9 by 8 cells.
+priv fn hum(n: u64) -> Vec<f64> { numbers("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1.5 0. 0.; C = 1.5 1.1 0.; D = 0. 1.1 0.; S = CHAN TRI3 ((DROI ${9 * n} A B) TRAN ${8 * n} (0. 1.1 0.)); MO = MODE S MECANIQUE ELASTIQUE DKT INTEGRE 5; MA = MATE MO YOUN 7.E10 NU 0.27 RHO 2650. EPAI 0.01; CL = (BLOQ UZ (CONT S)) ET (BLOQ UX UY RZ S); T = VIBR PROCHE 30. ((RIGI MO MA) ET CL) (MASS MO MA); MESS (T . MODES . 1 . FREQUENCE);") }
+
+test "a plate vibrates at the frequency of its half waves" {
+    let d = 7.0e10 * 1.0e-6 / 12.0 / (1.0 - 0.27 * 0.27)
+    let waves: f64 = 1.0 / 2.25 + 1.0 / 1.21
+    let want = 0.5 * PI * waves * std.f64.sqrt(d / 26.5)
+    let (rough, fine) = (hum(1), hum(2))
+    assert near(rough, [want], 0.02, true) && near(fine, [want], 0.005, true)
+    assert ((rough[0] - want) / (fine[0] - want) - 4.0).abs() < 0.2
+}
+
+/// Four triangles in space, one of them numbered the other way.
+const ROOF: str = "OPTI DIME 3 ELEM TRI3; P1 = 0. 0. 0.; P2 = 1.2 0.1 0.3; P3 = 1. 1.1 0.2; P4 = -0.1 0.9 0.4; P5 = 0.5 0.6 0.9; S = (MANU TRI3 P1 P2 P5) ET (MANU TRI3 P2 P3 P5) ET (MANU TRI3 P3 P4 P5) ET (MANU TRI3 P4 P1 P5); "
+
+test "a pressure on triangles: its side, its resultant and its field" {
+    let sum = "MESS (MAXI (RESU (EXCO F FX))) (MAXI (RESU (EXCO F FY))) (MAXI (RESU (EXCO F FZ)));"
+    // The vector area of the roof is that of its rim.
+    let rim: Vec<mesh.Vec3> = [v(0.0, 0.0, 0.0), v(1.2, 0.1, 0.3), v(1.0, 1.1, 0.2), v(-0.1, 0.9, 0.4)]
+    let area = v(0.0, 0.0, 0.0)
+    for i in 0..4 { area = area.plus(rim[i].cross(rim[(i + 1) % 4]).times(0.5)) }
+    let up = [3.0 * area.x, 3.0 * area.y, 3.0 * area.z]
+    for law in ["DKT", "COQ3"] {
+        let start = "$ROOF MO = MODE S MECANIQUE $law; "
+        for (how, side) in [("3. 'NORM'", 1.0f64), ("3. (0.1 0. 5.)", 1.0), ("3. (0. 0. -1.)", -1.0), ("3. 'POIN' (0.5 0.5 40.)", 1.0), ("(MANU CHPO S 1 SCAL 3.) 'POIN' (0.5 0.5 -40.)", -1.0), ("(-3.) 'NORM' (MATE MO YOUN 1. NU 0. EPAI 1.)", -1.0)] {
+            assert near(numbers("$start F = PRES 'COQU' MO $how; $sum"), [side * up[0], side * up[1], side * up[2]], 1.0e-12, false)
+        }
+        assert refused("$start F = PRES 'COQU' MO 3.;", "TYPE", "'NORM'")
+        assert refused("$start F = PRES 'COQU' MO 3. 'NORM' (0. 0. 1.);", "VALEUR", "excluent")
+        assert refused("$start F = PRES 'COQU' MO 'NORM';", "TYPE", "FLOTTANT")
+        assert refused("$start F = PRES 'COQU' MO 3. (0. 0. 0.);", "VALEUR", "")
+        // Along the first edge, and along it but for a hundredth of a radian.
+        assert refused("$start F = PRES 'COQU' MO 3. (1.2 0.1 0.3);", "VALEUR", "1 degre")
+    }
+    // One corner alone at 6: a third of the mean goes there, twice what each other gets.
+    assert near(numbers("OPTI DIME 3 ELEM TRI3; A = 0. 0. 1.; B = 2. 0. 1.; C = 0. 3. 1.; S = MANU TRI3 A B C; F = PRES 'COQU' (MODE S MECANIQUE DKT) (MANU CHPO A 1 SCAL 6.) 'NORM'; MESS (EXTR F FZ A) (EXTR F FZ B) (EXTR F FZ C);"), [3.0, 1.5, 1.5], 1.0e-13, true)
+}
+
+test "BSIG, THET and PASAPAS on triangles agree with RESO" {
+    for law in ["DKT", "COQ3"] {
+        let start = "$ROOF MO = MODE S MECANIQUE ELASTIQUE $law; MA = MATE MO YOUN 5.E10 NU 0.2 EPAI 0.05 ALPH 1.E-5${if law == "DKT" { " EXCE 0.02" } else { "" }}; "
+        // Heated alike and free: it grows without any stress.
+        let warm = numbers("$start T = MANU CHPO S 1 T 40.; ST = THET MO MA T; CL = (BLOQ DEPL ROTA P1); U = RESO ((RIGI MO MA) ET CL) (BSIG MO ST MA); SI = (SIGM MO MA U) - ST; MESS (EXTR U UX P3) (EXTR U UY P3) (EXTR U UZ P3) ((MAXI ABS SI) / (MAXI ABS ST));")
+        if law == "COQ3" { assert near([warm[0], warm[1], warm[2]], [4.0e-4, 4.4e-4, 0.8e-4], 1.0e-9, true) && warm[3] < 1.0e-9 }
+        let loaded = "$start CL = BLOQ DEPL ROTA (P1 ET P2 ET P3 ET P4); F = PRES 'COQU' MO 1000. 'NORM'; U = RESO ((RIGI MO MA) ET CL) F; "
+        let time = "TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . BLOCAGES_MECANIQUES = CL; TAB . CHARGEMENT = CHAR MECA F (EVOL MANU (PROG 0. 1.) (PROG 0. 1.)); TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; V = TAB . DEPLACEMENTS . 1; MESS ((EXTR V UZ P5) / (EXTR U UZ P5)) ((MAXI ABS ((TAB . CONTRAINTES . 1) - (SIGM MO MA U))) / (MAXI ABS (SIGM MO MA U)));"
+        let got = numbers("$loaded $time")
+        assert got.len() == 2 && (got[0] - 1.0).abs() < 1.0e-9 && got[1] < 1.0e-9
+        assert near(numbers("$loaded B = BSIG MO (SIGM MO MA U) MA; MESS (EXTR B FZ P5) (EXTR B FX P5);"), numbers("$loaded MESS (EXTR F FZ P5) (EXTR F FX P5);"), 1.0e-6, false)
+    }
+}
+
+// ---------------------------------------------------------------- very large and very small
+
+/// The nodal force of a pressure `p` on one right triangle of legs `side`, or on one line.
+priv fn push(law: str, side: str, p: str) -> str {
+    if law == "COQ2" { return "OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = $side 0.; L = MANU SEG2 A B; F = PRES 'COQU' (MODE L MECANIQUE COQ2) $p 'NORM'; MESS (EXTR F FY A) (EXTR F FY B);" }
+    "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = $side 0. 0.; C = 0. $side 0.; S = MANU TRI3 A B C; F = PRES 'COQU' (MODE S MECANIQUE $law) $p 'NORM'; MESS (EXTR F FZ A) (EXTR F FZ B) (EXTR F FZ C);"
+}
+
+test "a pressure on elements of any size is right or refused" {
+    for law in ["DKT", "COQ3"] {
+        for (side, p, sixth) in [("1.E100", "2.", 1.0e200f64), ("1.E-100", "2.", 1.0e-200), ("1.E300", "2.E-300", 1.0e300), ("1.E-300", "2.E300", 1.0e-300), ("1.E150", "2.", 1.0e300)] { assert near(numbers(push(law, side, p)), Vec.filled(3, sixth / 3.0), 1.0e-13, true) }
+        for (side, p) in [("1.E160", "1."), ("1.E300", "1."), ("1.E100", "1.E200")] { assert refused(push(law, side, p), "VALEUR", "trop grande") }
+        // A direction only tells a side, however long.
+        let aimed = push(law, "1.E100", "2.").replace("'NORM'", "(0. 1.E200 -1.E200)")
+        assert near(numbers(aimed), Vec.filled(3, -1.0e200 / 3.0), 1.0e-13, true)
+        // In space, and the sum of two elements that alone is too large.
+        let roof = numbers("OPTI DIME 3 ELEM TRI3; S = MANU TRI3 (0. 0. 0.) (3.E100 0. 0.) (0. 4.E100 3.E100); F = PRES 'COQU' (MODE S MECANIQUE $law) 2. 'NORM'; MESS (MAXI (EXCO F FZ)) (MINI (EXCO F FY));")
+        assert near(roof, [4.0e200, -3.0e200], 1.0e-13, true)
+        assert refused("OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1.E154 0. 0.; C = 0. 1.E154 0.; S = (MANU TRI3 A B C) ET (MANU TRI3 A B C); F = PRES 'COQU' (MODE S MECANIQUE $law) 6. 'NORM';", "VALEUR", "trop grande")
+    }
+    for (side, p, half) in [("1.E300", "1.E-300", 0.5f64), ("1.E-300", "1.E300", 0.5), ("1.E100", "2.", 1.0e100), ("1.E-100", "2.", 1.0e-100)] { assert near(numbers(push("COQ2", side, p)), [half, half], 1.0e-13, true) }
+    // The last has a force that a real holds, but not its moment.
+    for (side, p) in [("1.E300", "1.E10"), ("1.E100", "1.E250"), ("1.E300", "2.")] { assert refused(push("COQ2", side, p), "VALEUR", "trop grande") }
+    // Around the axis, a ring of 1e100 by 1e100: 2 pi p r l, then a point beyond the axis.
+    let ring = "OPTI DIME 2 ELEM SEG2 MODE AXIS; A = 1.E100 0.; B = 1.E100 1.E100; L = DROI 1 B A; F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1. 'NORM'; MESS (EXTR F FR A);"
+    assert near(numbers(ring), [PI * 1.0e200], 1.0e-13, true)
+    assert refused(ring.replace("1.E100", "1.E200"), "VALEUR", "trop grande")
+    assert refused("OPTI DIME 2 ELEM SEG2 MODE AXIS; L = DROI 1 (-1.E200 0.) (1.E200 0.); F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1. 'NORM';", "VALEUR", "rayon negatif")
+    // `COQ4` takes no pressure yet, at any scale.
+    for side in ["1.", "1.E100", "1.E-100"] { assert refused("OPTI DIME 3 ELEM QUA4; S = (DROI 1 (0. 0. 0.) ($side 0. 0.)) TRAN 1 (0. $side 0.); F = PRES 'COQU' (MODE S MECANIQUE COQ4) 1. 'NORM';", "TYPE", "COQ2") }
+}
+
+/// The smallest real, and twice it: `4.9e-324` and `9.9e-324`.
+const TINY: str = "5.E-324"
+const TWICE: str = "1.E-323"
+
+test "a pressure whose factors leave the range of a float, but not its forces" {
+    let tiny: f64 = 4.940_656_458_412_465_4e-324
+    // A line as short as a float goes: half its length is no float.
+    assert near(numbers(push("COQ2", TINY, "1.E300")), [tiny * 0.5e300, tiny * 0.5e300], 1.0e-13, true)
+    for law in ["DKT", "COQ3"] {
+        // Area 5e299, under a pressure that a third or a sixth of does not exist.
+        let third = 2.0 * tiny * 1.0e150 * 1.0e150 / 6.0
+        assert near(numbers(push(law, "1.E150", TWICE)), Vec.filled(3, third), 1.0e-13, true)
+        // One corner alone: half the force there, a quarter at each other one.
+        let one = push(law, "1.E150", "(MANU CHPO A 1 SCAL $TINY)")
+        let whole = tiny * 1.0e150 * 1.0e150 / 2.0 / 3.0
+        assert near(numbers(one), [0.5 * whole, 0.25 * whole, 0.25 * whole], 1.0e-13, true)
+    }
+    // Falling from B to nothing on a line: 7/20 and 3/20 of `p l`, `p l l` over 20 and 30.
+    let falling = "OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = 1.E160 0.; L = MANU SEG2 A B; F = PRES 'COQU' (MODE L MECANIQUE COQ2) (MANU CHPO A 1 SCAL $TWICE) 'NORM'; MESS (EXTR F FY A) (EXTR F FY B) (EXTR F MZ A) (EXTR F MZ B);"
+    let p = 2.0 * tiny
+    assert near(numbers(falling), [7.0 * p * 1.0e160 / 20.0, 3.0 * p * 1.0e160 / 20.0, p * 1.0e160 * 1.0e160 / 20.0, -p * 1.0e160 * 1.0e160 / 30.0], 1.0e-12, true)
+    // Moments `p l l / 12`, when `l l` or `p l` alone is out of range.
+    for (side, p, half, moment) in [("1.E150", "1.E-300", 0.5e-150f64, 1.0e0f64 / 12.0), ("1.E-200", "1.E300", 0.5e100, 1.0e-100 / 12.0), ("1.E-160", "1.E300", 0.5e140, 1.0e-20 / 12.0), ("1.E200", "1.E-300", 0.5e-100, 1.0e100 / 12.0)] {
+        let src = push("COQ2", side, p).replace("(EXTR F FY B)", "(EXTR F MZ A) (EXTR F MZ B)")
+        assert near(numbers(src), [half, moment, -moment], 1.0e-13, true)
+    }
+    // Around the axis: `2 pi r` alone is too large, then `r l l`.
+    let tall = "OPTI DIME 2 ELEM SEG2 MODE AXIS; A = 3.E307 0.; B = 3.E307 1.; L = MANU SEG2 B A; F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1.E-300 'NORM'; MESS (EXTR F FR A) (EXTR F FR B);"
+    let each = PI * 3.0e7
+    assert near(numbers(tall), [each, each], 1.0e-13, true)
+    assert refused(tall.replace("1.E-300", "1.E10"), "VALEUR", "trop grande")
+    let wide_ring = "OPTI DIME 2 ELEM SEG2 MODE AXIS; A = 1.E200 0.; B = 1.E200 1.E150; L = MANU SEG2 B A; F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1.E-300 'NORM'; MESS (EXTR F FR A) (EXTR F MT A);"
+    let got = numbers(wide_ring)
+    assert got.len() == 2
+    assert near([got[0], got[1].abs()], [PI * 1.0e50, 2.0 * PI * 1.0e200 / 12.0], 1.0e-13, true)
+    // A side that is nothing beside the other one still has its share of the push.
+    let slant = "OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = 1.E100 1.E-300; L = MANU SEG2 A B; F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1.E100 'NORM'; MESS (EXTR F FX A) (EXTR F FY A);"
+    assert near(numbers(slant), [-0.5e-200, 0.5e200], 1.0e-13, true)
+    let fold = "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1.E100 0. 0.; C = 0. 1.E100 1.E-300; S = MANU TRI3 A B C; F = PRES 'COQU' (MODE S MECANIQUE DKT) 1.E100 'NORM'; MESS (EXTR F FY A) (EXTR F FZ A);"
+    assert near(numbers(fold), [-1.0e-100 / 6.0, 1.0e300 / 6.0], 1.0e-13, true)
+}
+
+/// A pressure of `p` towards `point` on the triangle `a b c`: its force at `a` along `axis`.
+priv fn aimed_at(law: str, a: str, b: str, c: str, p: str, point: str, axis: str) -> str { "OPTI DIME 3 ELEM TRI3; A = $a; B = $b; C = $c; S = MANU TRI3 A B C; F = PRES 'COQU' (MODE S MECANIQUE $law) $p 'POIN' ($point); MESS (EXTR F $axis A);" }
+
+test "a point tells the side of a triangle wherever both are" {
+    for law in ["DKT", "COQ3"] {
+        // The sum of the corners is no float; nor is the way down to the far point.
+        for (point, side) in [("0. 0. 1.1E308", 1.0f64), ("0. 0. 9.E307", -1.0), ("0. 0. -1.E308", -1.0), ("0. 0. -1.7E308", -1.0)] { assert near(numbers(aimed_at(law, "0. 0. 1.E308", "1. 0. 1.E308", "0. 1. 1.E308", "6.", point, "FZ")), [side], 1.0e-13, true) }
+        for (point, side) in [("1.1E308 0. 0.", 1.0f64), ("-1.E308 0. 0.", -1.0)] { assert near(numbers(aimed_at(law, "1.E308 0. 0.", "1.E308 1. 0.", "1.E308 0. 1.", "6.", point, "FX")), [side], 1.0e-13, true) }
+        // Adding 1 to `1.E308` changes nothing: the point is in the plane.
+        assert refused(aimed_at(law, "0. 0. 1.E308", "1. 0. 1.E308", "0. 1. 1.E308", "6.", "0. 0. (1.E308 + 1.)", "FZ"), "VALEUR", "1 degre")
+        // Subnormal all over: the forces are under the range, the side is still told.
+        assert numbers(aimed_at(law, "0. 0. 1.E-320", "3.E-320 0. 1.E-320", "0. 3.E-320 1.E-320", "6.", "1.E-320 1.E-320 2.E-320", "FZ")) == [0.0]
+        assert refused(aimed_at(law, "0. 0. 1.E-320", "3.E-320 0. 1.E-320", "0. 3.E-320 1.E-320", "6.", "2.E-320 1.E-320 1.E-320", "FZ"), "VALEUR", "1 degre")
+        // A small triangle seen from a point as far as a float goes.
+        for (point, side) in [("0. 0. 1.E308", 1.0f64), ("0. 0. -1.E308", -1.0)] { assert near(numbers(aimed_at(law, "0. 0. 0.", "1.E-20 0. 0.", "0. 1.E-20 0.", "6.", point, "FZ")), [side * 1.0e-40], 1.0e-13, true) }
+    }
+}
+
+// A tilted triangle around the origin, as large as its sides can be.
+const HUGE_A: str = "1.E308 0. 5.E307"
+const HUGE_B: str = "-5.E307 6.E307 -2.5E307"
+const HUGE_C: str = "-5.E307 -6.E307 -2.5E307"
+
+test "the order of the corners does not move the side a point tells" {
+    // The middle of each triangle is the origin, and adding the corners loses the point.
+    // On the largest one the force at 6 is too large for a float.
+    let cases: Vec<(str, str, str, str, str, f64)> = [
+        ("-1. 1. 0.", "1. 0. 1.", "0. -1. -1.", "6.", "2.E-20 0. 1.E-20", -3.0),
+        (HUGE_A, HUGE_B, HUGE_C, "1.E-308", "2.E-20 0. 1.5E-20", 3.0e307),
+        (HUGE_A, HUGE_B, HUGE_C, "1.E-308", "2.E-323 0. 1.5E-323", 3.0e307),
+    ]
+    for law in ["DKT", "COQ3"] {
+        for (a, b, c, p, point, want) in cases {
+            assert near(numbers(aimed_at(law, a, b, c, p, point, "FZ")), [want], 1.0e-13, true)
+            assert near(numbers(aimed_at(law, b, c, a, p, point, "FZ")), [want], 1.0e-13, true)
+            assert near(numbers(aimed_at(law, c, a, b, p, point, "FZ")), [want], 1.0e-13, true)
+        }
+    }
+}
+
+/// A plate of thickness `side` pulled along x, one side held: its stretch, then `N11` over `side`.
+priv fn pull(law: str, side: str, force: str) -> str {
+    let cut = if law == "COQ4" { "MANU QUA4 A B C D" } else { "MANU TRI3 A B D" }
+    "OPTI DIME 3 ELEM ${if law == "COQ4" { "QUA4" } else { "TRI3" }}; A = 0. 0. 0.; B = $side 0. 0.; C = $side $side 0.; D = 0. $side 0.; S = $cut; MO = MODE S MECANIQUE $law; MA = MATE MO YOUN 1000. NU 0. EPAI $side; U = RESO ((RIGI MO MA) ET (BLOQ DEPL ROTA (A ET D)) ET (BLOQ UY UZ ROTA ${if law == "COQ4" { "(B ET C)" } else { "B" }})) (FORC FX $force B); MESS ((EXTR U UX B) / $side) ((EXTR (SIGM MO MA U) N11 1 1 1) / $side);"
+}
+
+test "shells of any size have their stiffness, or none" {
+    // All lengths times `side` under a force that grows as its square: the same strains.
+    for law in ["DKT", "COQ3", "COQ4"] {
+        let want = numbers(pull(law, "1.", "1."))
+        assert want.len() == 2
+        for (side, force) in [("1.E70", "1.E140"), ("1.E-70", "1.E-140")] { assert near(numbers(pull(law, side, force)), want, 1.0e-11, true) }
+        for side in ["1.E200", "1.E-200"] { assert refused(pull(law, side, "1."), "VALEUR", "trop") }
+    }
+}
+
+// ---------------------------------------------------------------- COQ2 in the plane
+
+/// A sloped strip in two unequal elements, held at A. Its length is 1.3, along (5, 12) / 13.
+priv fn strip(mode: str, more: str) -> str { "OPTI DIME 2 ELEM SEG2 MODE PLAN $mode; A = 0.2 0.1; P = 0.4 0.58; B = 0.7 1.3; L = (DROI 1 A P) ET (DROI 1 P B); MO = MODE L MECANIQUE ELASTIQUE COQ2; MA = MATE MO YOUN 6.3E10 NU 0.29 EPAI 0.04 $more; K = (RIGI MO MA) ET (BLOQ DEPL ROTA A); " }
+
+const RESULTANTS: str = "S = SIGM MO MA U; MESS (EXTR S N11 1 1 1) (EXTR S NZZ 1 1 3) (EXTR S M11 1 2 2) (EXTR S MZZ 1 2 1); "
+
+test "COQ2 in the plane: a pull and a couple" {
+    let l: f64 = 1.3
+    let bare: f64 = 6.3e10 * 0.04
+    for (mode, more, stiff, nu, wide) in [("CONT", "", 1.0f64, 0.0f64, 1.0f64), ("CONT", "DIM3 2.5", 1.0, 0.0, 2.5), ("DEFO", "", 1.0 / (1.0 - 0.29 * 0.29), 0.29, 1.0)] {
+        let start = strip(mode, more)
+        // 5200 along the line.
+        let pull = numbers("$start U = RESO K (FORC (2000. 4800.) B); MESS (EXTR U UX B) (EXTR U UY B) (EXTR U RZ B); $RESULTANTS")
+        let grown = 5200.0 * l / (bare * stiff * wide)
+        assert near([pull[0], pull[1], pull[2] * l], [grown * 5.0 / 13.0, grown * 12.0 / 13.0, 0.0], 1.0e-11, false)
+        assert near([pull[3], pull[4], pull[5], pull[6]], [5200.0 / wide, nu * 5200.0 / wide, 0.0, 0.0], 1.0e-11, false)
+        // A couple bends it as an arc: the same curvature everywhere.
+        let bent = numbers("$start U = RESO K (MOME MZ 900. B); MESS (EXTR U UX B) (EXTR U UY B) (EXTR U RZ B) (EXTR U RZ P); $RESULTANTS")
+        let curve = 900.0 / (bare * stiff * wide * 0.0016 / 12.0)
+        let rise = 0.5 * curve * l * l
+        assert near([bent[0], bent[1], bent[2], bent[3]], [-rise * 12.0 / 13.0, rise * 5.0 / 13.0, curve * l, curve * 0.52], 1.0e-11, true)
+        assert near([bent[4], bent[5], bent[6], bent[7]], [0.0, 0.0, 900.0 / wide, nu * 900.0 / wide], 1.0e-10, false)
+        // Its end pushed across: the cubic is exact, whatever the thickness.
+        for (h, thick) in [("0.04", 0.04f64), ("0.0013", 0.0013)] {
+            let push = numbers("${start.replace("EPAI 0.04", "EPAI $h")} U = RESO K (FORC (-1.2 0.5) B); MESS (EXTR U UX B) (EXTR U UY B) (EXTR U RZ B);")
+            let d = 6.3e10 * stiff * wide * thick * thick * thick / 12.0
+            let far = 1.3 * l * l * l / (3.0 * d)
+            assert near(push, [-far * 12.0 / 13.0, far * 5.0 / 13.0, 1.3 * l * l / (2.0 * d)], 1.0e-9, true)
+        }
+    }
+}
+
+test "COQ2 with EXCE: a pull along the nodes bends the shell" {
+    let l: f64 = 1.3
+    let plane: f64 = 6.3e10 * 0.04 / (1.0 - 0.29 * 0.29)
+    let d = plane * 0.0016 / 12.0
+    let got = numbers("${strip("DEFO", "EXCE 0.03")} U = RESO K (FORC (2000. 4800.) B); MESS (EXTR U UX B) (EXTR U UY B) (EXTR U RZ B); $RESULTANTS")
+    // The mean surface stands 0.03 along the normal, 90 degrees from A to B.
+    let curve = 0.03 * 5200.0 / d
+    let (along, across) = (l * (5200.0 / plane + 0.03 * curve), 0.5 * curve * l * l)
+    assert near([got[0], got[1], got[2]], [(5.0 * along - 12.0 * across) / 13.0, (12.0 * along + 5.0 * across) / 13.0, curve * l], 1.0e-11, true)
+    assert near([got[3], got[4], got[5], got[6]], [5200.0, 0.29 * 5200.0, 156.0, 0.29 * 156.0], 1.0e-10, true)
+}
+
+test "COQ2 in the plane: pressure, heat, and a beam beside it" {
+    // Held at A, pushed along the normal: p L^4 / 8 D and p L^3 / 6 D, exact at the nodes.
+    let d = 6.3e10 * 2.5 * 0.000064 / 12.0
+    let push = numbers("${strip("CONT", "DIM3 2.5")} F = PRES 'COQU' MO 700. 'NORM' MA; U = RESO K F; MESS (EXTR U UX B) (EXTR U UY B) (EXTR U RZ B) (MAXI (RESU (EXCO F FX))) (MAXI (RESU (EXCO F FY)));")
+    let (q, l) = (700.0f64 * 2.5, 1.3f64)
+    let far = q * l * l * l * l / (8.0 * d)
+    assert near(push, [-far * 12.0 / 13.0, far * 5.0 / 13.0, q * l * l * l / (6.0 * d), -q * l * 12.0 / 13.0, q * l * 5.0 / 13.0], 1.0e-10, true)
+    for (mode, grow, stress) in [("CONT", 1.0f64, 0.0f64), ("DEFO", 1.29, 0.29)] {
+        // Free to grow along the line; plane strain holds it across.
+        let warm = numbers("${strip(mode, "ALPH 1.E-5 TREF 20.")} ST = THET MO MA (MANU CHPO L 1 T 70.); U = RESO K (BSIG MO ST MA); S = (SIGM MO MA U) - ST; MESS (EXTR U UX B) (EXTR U UY B) (EXTR S N11 1 1 1) (EXTR S NZZ 1 1 1);")
+        assert near([warm[0], warm[1]], [grow * 5.0e-4 * 0.5, grow * 5.0e-4 * 1.2], 1.0e-11, true)
+        assert near([warm[2] + 1.0e6, warm[3] + 1.0e6], [1.0e6, 1.0e6 - if stress > 0.0 { 6.3e10 * 0.04 * 5.0e-4 } else { 0.0 }], 1.0e-9, false)
+    }
+    // The section of a beam of width 1.
+    let both = "OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = 0.8 0.; C = 2. 0.; L1 = DROI 2 A B; L2 = DROI 2 B C; M1 = MODE L1 MECANIQUE COQ2; M2 = MODE L2 MECANIQUE POUT; K = (RIGI M1 (MATE M1 YOUN 2.E11 NU 0.3 EPAI 0.03)) ET (RIGI M2 (MATE M2 YOUN 2.E11 NU 0.3 SECT 0.03 INRZ 2.25E-6 INRY 1. TORS 1.)) ET (BLOQ DEPL ROTA A); U = RESO K (FORC FY 10. C); MESS (EXTR U UY C);"
+    assert near(numbers(both), [10.0 * 8.0 / (3.0 * 2.0e11 * 2.25e-6)], 1.0e-9, true)
+}
+
+test "a COQ2 strip vibrates as a beam" {
+    let got = numbers("${strip("CONT", "RHO 7100.")} T = VIBR PROCHE 10. K (MASS MO MA); MESS (T . MODES . 1 . FREQUENCE);")
+    assert near(got, [1.875_104_068_7f64 * 1.875_104_068_7 / (2.0 * PI * 1.69) * (6.3e10f64 * 0.0016 / 12.0 / 7100.0).sqrt()], 0.003, true)
+}
+
+// ---------------------------------------------------------------- COQ2 in revolution
+
+/// A model `MO` and constants `MA` on the line `L` that `line` makes.
+priv fn turning(line: str, more: str) -> str { "OPTI DIME 2 ELEM SEG2 MODE AXIS; $line MO = MODE L MECANIQUE ELASTIQUE COQ2; MA = MATE MO YOUN 6.3E10 NU 0.29 EPAI 0.012 $more; " }
+
+const PLATE: f64 = 6.3e10 * 0.012 * 0.012 * 0.012 / 12.0 / (1.0 - 0.29 * 0.29)
+
+test "open cylinder under a pressure" {
+    let want = 3.1e5 * 0.81 / (6.3e10 * 0.012)
+    let got = numbers("${turning("A = 0.9 0.; B = 0.9 0.5; L = DROI 5 B A;", "")} F = PRES 'COQU' MO 3.1E5 'NORM'; U = RESO ((RIGI MO MA) ET (BLOQ UZ A)) F; S = SIGM MO MA U; MESS (EXTR U UR A) (EXTR U UR B) ((EXTR U UZ B) / -0.29 * 1.8) (EXTR S N22 1 1 1) (EXTR S N22 1 3 2) ((EXTR S N11 1 3 2) + 279000.) ((EXTR S M11 1 1 1) + 279000.) (MAXI (RESU (EXCO F FR)));")
+    assert near(got, [want, want, want, 279000.0, 279000.0, 279000.0, 279000.0, 3.1e5 * 2.0 * PI * 0.9 * 0.5], 1.0e-10, true)
+    // Downwards the normal points to the axis: from A to B, the same pressure is outside.
+    let other = numbers("${turning("A = 0.9 0.; B = 0.9 0.5; L = DROI 5 A B;", "")} U = RESO ((RIGI MO MA) ET (BLOQ UZ A)) (PRES 'COQU' MO 3.1E5 'NORM'); MESS (EXTR U UR A);")
+    assert near(other, [-want], 1.0e-10, true)
+}
+
+priv fn sphere(n: u64) -> Vec<f64> { numbers("${turning("A = 0.9 0.; O = 0. 0.; B = 0. 0.9; L = CERC $n B O A;", "")} U = RESO ((RIGI MO MA) ET (BLOQ UZ RT A) ET (BLOQ UR RT B)) (PRES 'COQU' MO 3.1E5 'NORM'); S = SIGM MO MA U; MESS (EXTR U UR A) (EXTR U UZ B) (EXTR S N11 1 ${n / 2} 2) (EXTR S N22 1 ${n / 2} 2) (EXTR S N11 1 $n 2) (EXTR S N22 1 $n 2);") }
+
+test "closed sphere under a pressure" {
+    let grown = 3.1e5 * 0.81 * 0.71 / (2.0 * 6.3e10 * 0.012)
+    let want: Vec<f64> = [grown, grown, 139500.0, 139500.0, 139500.0, 139500.0]
+    let (rough, fine) = (sphere(20), sphere(40))
+    assert near(rough, want, 0.015, true) && near(fine, want, 0.0015, true)
+    assert ((rough[0] - grown) / (fine[0] - grown) - 4.0).abs() < 0.2
+}
+
+test "annular plate of constant curvature" {
+    // w = 5e-4 r^2 and RT = -1e-3 r at both edges, in elements of unequal lengths.
+    let got = numbers("${turning("A = 0.2 1.; P = 0.33 1.; Q = 0.7 1.; B = 0.9 1.; L = (DROI 1 A P) ET (DROI 1 P Q) ET (DROI 1 Q B);", "")} BA = BLOQ UZ A; BB = BLOQ UZ B; CA = BLOQ RT A; CB = BLOQ ROTA B; U = RESO ((RIGI MO MA) ET BA ET BB ET CA ET CB) ((DEPI BA 2.E-5) ET (DEPI BB 40.5E-5) ET (DEPI CA -2.E-4) ET (DEPI CB -9.E-4)); S = SIGM MO MA U; MESS (EXTR U UZ P) (EXTR U RT P) (EXTR U UZ Q) (EXTR U RT Q); MESS (EXTR S M11 1 1 1) (EXTR S M22 1 1 1) (EXTR S M11 1 2 3) (EXTR S M22 1 2 2) (EXTR S M11 1 3 2) (EXTR S M22 1 3 3);")
+    let m = PLATE * 1.29e-3
+    assert near(got, [5.0e-4 * 0.1089, -3.3e-4, 5.0e-4 * 0.49, -7.0e-4, m, m, m, m, m, m], 1.0e-9, true)
+}
+
+priv fn round_plate(n: u64) -> Vec<f64> { numbers("${turning("O = 0. 0.; B = 0.6 0.; L = DROI $n O B;", "")} F = PRES 'COQU' MO 800. 'NORM'; U = RESO ((RIGI MO MA) ET (BLOQ UR RT O) ET (BLOQ UZ B)) F; S = SIGM MO MA U; MESS (EXTR U UZ O) (EXTR S M11 1 1 1) (EXTR S M22 1 1 1);") }
+
+test "solid disc on the axis" {
+    // Simple support: w = (5 + nu) p R^4 / (64 (1 + nu) D), M = (3 + nu) p R^2 / 16.
+    let p = 800.0 * 0.36
+    let want: Vec<f64> = [5.29 * p * 0.36 / (64.0 * 1.29 * PLATE), -3.29 * p / 16.0, -3.29 * p / 16.0]
+    let (rough, fine) = (round_plate(10), round_plate(20))
+    assert near(rough, want, 0.02, true)
+    assert (fine[0] / want[0] - 1.0).abs() < 0.0005
+}
+
+test "a moment or a force at the edge of a cylinder dies away" {
+    let decay = std.f64.pow(3.0 * (1.0 - 0.29 * 0.29) / (0.81 * 0.012 * 0.012), 0.25)
+    // P is where the waves have gone 0.75 of a radian.
+    let start = "${turning("A = 0.9 0.; P = 0.9 ${0.75 / decay}; B = 0.9 ${10.0 / decay}; L = (DROI 15 A P) ET (DROI 60 P B);", "")} K = (RIGI MO MA) ET (BLOQ UZ A); TOUR1 = 2. * PI * 0.9; "
+    let got = numbers("$start U = RESO K (MOME MT (70. * TOUR1) A); V = RESO K (FORC FR (70. * TOUR1) A); MESS (EXTR U UR A) (EXTR U RT A) (EXTR U UR P); MESS (EXTR V UR A) (EXTR V RT A) (EXTR V UR P);")
+    let fade = std.f64.exp(-0.75)
+    let (b, d) = (decay, PLATE)
+    let (couple, push) = (70.0 / (2.0 * b * b * d), 70.0 / (2.0 * b * b * b * d))
+    // UR = -M / (2 b^2 D) e^-x (cos x - sin x), then Q / (2 b^3 D) e^-x cos x, with x = b z.
+    let want: Vec<f64> = [-couple, 70.0 / (b * d), -couple * fade * (0.75f64.cos() - 0.75f64.sin()), push, -b * push, push * fade * 0.75f64.cos()]
+    if got.len() == 6 { assert near([got[0], got[1], got[2], got[3], got[4], got[5]], want, 5.0e-4, true) }
+    assert got.len() == 6
+}
+
+test "COQ2 with EXCE in revolution" {
+    // A cylinder held straight: the offset only counts through the slope, which is nil.
+    let want = 3.1e5 * 0.81 / (6.3e10 * 0.012)
+    let held = numbers("${turning("A = 0.9 0.; B = 0.9 0.5; L = DROI 3 B A;", "EXCE 0.02")} F = PRES 'COQU' MO 3.1E5 'NORM'; U = RESO ((RIGI MO MA) ET (BLOQ UZ A)) F; MESS (EXTR U UR A);")
+    assert held.len() == 1 && (held[0] / want - 1.0).abs() < 0.2
+    // A flat ring bent as a bowl: its mean surface moves back by 0.02 times the slope.
+    let bowl = numbers("${turning("A = 0.2 1.; P = 0.33 1.; B = 0.9 1.; L = (DROI 1 A P) ET (DROI 1 P B);", "EXCE 0.02")} BA = BLOQ UZ A; BB = BLOQ UZ B; CA = BLOQ RT A; CB = BLOQ RT B; U = RESO ((RIGI MO MA) ET (BLOQ UR L) ET BA ET BB ET CA ET CB) ((DEPI BA 2.E-5) ET (DEPI BB 40.5E-5) ET (DEPI CA -2.E-4) ET (DEPI CB -9.E-4)); S = SIGM MO MA U; MESS (EXTR U UZ P) (EXTR S N11 1 1 1) (EXTR S N22 1 2 3) (EXTR S M11 1 1 2) (EXTR S M22 1 2 1);")
+    let n = -0.02 * 1.29e-3 * 6.3e10 * 0.012 / (1.0 - 0.29 * 0.29)
+    assert near(bowl, [5.0e-4 * 0.1089, n, n, PLATE * 1.29e-3, PLATE * 1.29e-3], 1.0e-9, true)
+}
+
+// ---------------------------------------------------------------- words and refusals
+
+const TRIANGLE: str = "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; S = MANU TRI3 A B C; "
+const LINE: str = "OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 1. 0.; B = 1. 1.; L = DROI 2 A B; "
+
+test "EXCE, DIM3 and EPAI are taken where they mean something" {
+    assert refused("$TRIANGLE MO = MODE S MECANIQUE COQ3; MA = MATE MO YOUN 1. NU 0. EPAI 1. EXCE 0.1;", "TYPE", "pas disponible pour COQ3")
+    // The same through constants made for a DKT on the same elements.
+    assert refused("$TRIANGLE MO = MODE S MECANIQUE DKT; MA = MATE MO YOUN 1. NU 0. EPAI 1. EXCE 0.1; K = RIGI (MODE S MECANIQUE COQ3) MA;", "NON SUPPORTE", "COQ3")
+    assert play("$TRIANGLE MO = MODE S MECANIQUE ELASTIQUE 'DKT ' 'INTEGRE' 7; MA = MATE MO YOUN 1. NU 0. EPAI 1. EXCE -0.1; MESS (TYPE (RIGI MO MA));") == "RIGIDITE"
+    for (law, n) in [("COQ3 INTEGRE 5", "DKT"), ("DKT INTEGRE 0", "positif"), ("DKT INTEGRE", "ENTIER"), ("DKT INTEGRE 2.5", "ENTIER")] { assert play("$TRIANGLE MO = MODE S MECANIQUE $law;").contains(n) }
+    for value in ["0.", "-0.1"] {
+        assert refused("$TRIANGLE MO = MODE S MECANIQUE DKT; MA = MATE MO YOUN 1. NU 0. EPAI $value;", "VALEUR", "EPAI")
+        assert refused("$LINE MO = MODE L MECANIQUE COQ2; MA = MATE MO YOUN 1. NU 0. EPAI 1. DIM3 $value;", "VALEUR", "DIM3")
+    }
+    assert refused("$TRIANGLE MO = MODE S MECANIQUE DKT; K = RIGI MO (MATE MO YOUN 1. NU 0.);", "VALEUR", "'EPAI' absente")
+    assert refused("$TRIANGLE MO = MODE S MECANIQUE DKT; MA = MATE MO DIM3 1.;", "TYPE", "COQ2")
+    for mode in ["PLAN DEFO", "AXIS"] { assert refused("$LINE OPTI MODE $mode; MO = MODE L MECANIQUE COQ2; MA = MATE MO DIM3 1.;", "TYPE", "contraintes planes") }
+    assert refused("$LINE MO = MODE L MECANIQUE POUT; MA = MATE MO EPAI 1.;", "TYPE", "COQ2")
+    assert refused("$LINE MO = MODE L MECANIQUE POUT; MA = MATE MO EXCE 1.;", "TYPE", "COQ2")
+}
+
+test "models of thin shells and what they refuse" {
+    assert refused("$TRIANGLE MO = MODE S MECANIQUE COQ2;", "TYPE", "TRI3")
+    assert refused("$LINE MO = MODE L MECANIQUE DKT;", "TYPE", "SEG2")
+    assert refused("OPTI DIME 3 ELEM SEG2; MO = MODE (DROI 1 (0. 0. 0.) (1. 0. 0.)) MECANIQUE COQ2;", "TYPE", "SEG2")
+    for law in ["DKT", "COQ3"] {
+        assert refused("$TRIANGLE MO = MODE S THERMIQUE $law;", "NON SUPPORTE", "coques minces")
+        assert refused("$TRIANGLE MO = MODE S MECANIQUE ELASTIQUE ORTHOTROPE $law;", "NON SUPPORTE", "ORTHOTROPE")
+        assert refused("$TRIANGLE MO = MODE S MECANIQUE ELASTIQUE PLASTIQUE PARFAIT $law;", "NON SUPPORTE", "plasticite")
+        assert refused("OPTI DIME 3 ELEM TRI3; MO = MODE (MANU TRI3 (0. 0. 0.) (1. 1. 1.) (3. 3. 3.)) MECANIQUE $law; K = RIGI MO (MATE MO YOUN 1. NU 0. EPAI 1.);", "VALEUR", "degenere")
+    }
+    // Each word takes the elements it fits.
+    assert play("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1. 0. 0.; Q = (DROI 1 A B) TRAN 1 (0. 1. 0.); T = MANU TRI3 A B (0. -1. 0.); MO = MODE (Q ET T) MECANIQUE ELASTIQUE COQ4 DKT; K = RIGI MO (MATE MO YOUN 1. NU 0. EPAI 1.); MESS (TYPE K);") == "RIGIDITE"
+    assert refused("$LINE OPTI MODE AXIS; MO = MODE L MECANIQUE POUT;", "NON SUPPORTE", "MODE AXIS")
+    // Beyond the axis, and lying on it.
+    for (from, to, part) in [("-0.1 0.", "1. 0.", "rayon negatif"), ("0. 0.", "0. 1.", "axe")] {
+        assert refused("OPTI DIME 2 ELEM SEG2 MODE AXIS; MO = MODE (DROI 1 ($from) ($to)) MECANIQUE COQ2; K = RIGI MO (MATE MO YOUN 1. NU 0. EPAI 1.);", "VALEUR", part)
+    }
+    for aim in ["(0. 1.)", "'POIN' (0. 1.)"] { assert refused("$LINE F = PRES 'COQU' (MODE L MECANIQUE COQ2) 1. $aim;", "TYPE", "dimension 3") }
+    assert refused("$TRIANGLE F = PRES 'COQU' (MODE S MECANIQUE DKT) (MANU CHPO S 1 SCAL 1.) ;", "TYPE", "'NORM'")
+    assert refused("$LINE E = EPSI (MODE L MECANIQUE COQ2) (MANU CHPO L 3 UX 0. UY 0. RZ 0.);", "TYPE", "COQ2")
+}
+
+test "RT and MT are unknown and moment of revolution" {
+    assert refused("$LINE K = BLOQ RT A;", "VALEUR", "'RT' propre au MODE AXIS")
+    assert refused("$LINE OPTI MODE AXIS; K = BLOQ RZ A;", "VALEUR", "RT")
+    assert refused("$LINE OPTI MODE AXIS; F = MOME MZ 1. A;", "VALEUR", "'MZ'")
+    // A turn of the end and the couple it takes; a free `RT` takes none.
+    let got = numbers("${turning("A = 0.4 0.; B = 0.9 0.; L = DROI 6 A B;", "")} CA = BLOQ DEPL ROTA A; CB = BLOQ RT B; U = RESO ((RIGI MO MA) ET CA ET CB) (DEPI CB 0.002); R = REAC CB U; V = RESO ((RIGI MO MA) ET CA) (MOME (EXTR R MT B) B); MESS (EXTR U RT B) (EXTR V RT B) ((EXTR V UZ B) / (EXTR U UZ B));")
+    assert near(got, [0.002, 0.002, 1.0], 1.0e-9, true)
+    // A relation between a rotation and a displacement.
+    let tied = numbers("${turning("A = 0.4 0.; B = 0.9 0.; L = DROI 6 A B;", "")} U = RESO ((RIGI MO MA) ET (BLOQ DEPL ROTA A) ET (RELA 1. RT B + 2. UZ B)) (FORC FZ 50. B); MESS ((EXTR U RT B) / (EXTR U UZ B));")
+    assert near(tied, [-2.0], 1.0e-9, true)
+}
+
+test "REDU refuses to turn the axes of a shell" {
+    let start = "$TRIANGLE T = MANU TRI3 B C A; MO = MODE S MECANIQUE DKT; "
+    assert refused("$start R = REDU (MATE MO EXCE 0.1) T;", "NON SUPPORTE", "repere local")
+    assert play("$start R = REDU (MATE MO EPAI 0.1) T; MESS (EXTR R EPAI 1 1 1);") == "1.00000000000000E-01"
+}
+
+// ---------------------------------------------------------------- SAUV and REST
+
+priv fn run_in(root: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(root.clone()), .Some(root.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave8c/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+priv fn kept_roof(law: str, more: str) -> str { "$ROOF MO = MODE S MECANIQUE ELASTIQUE $law; MA = MATE MO YOUN 5.E10 NU 0.2 EPAI 0.05 $more; CL = BLOQ DEPL ROTA (P1 ET P2 ET P3 ET P4); F = PRES 'COQU' MO 1000. 'NORM'; P = P5; S1 = 'M11'; S2 = 'N12'; D1 = 'UZ'; D2 = 'RX'; " }
+
+priv fn kept_line(mode: str, more: str, turn: str, up: str, hoop: str) -> str { "OPTI DIME 2 ELEM SEG2 MODE $mode; A = 0.4 0.; P = 0.9 0.2; L = DROI 4 A P; MO = MODE L MECANIQUE ELASTIQUE COQ2; MA = MATE MO YOUN 6.E10 NU 0.3 EPAI 0.02 EXCE -0.01 $more; CL = BLOQ $up $turn A; F = PRES 'COQU' MO 900. 'NORM' MA; S1 = 'M11'; S2 = '$hoop'; D1 = '$turn'; D2 = '$up'; " }
+
+test "SAUV and REST keep models, constants, matrices, supports and results" {
+    provide { std.sys.SystemFs } {
+        let make = "K = (RIGI MO MA) ET CL; U = RESO K F; SI = SIGM MO MA U; R = REAC CL U; "
+        let show = "MESS (EXTR U D1 P) (EXTR U D2 P) (EXTR SI S1 1 1 1) (EXTR SI S2 1 1 1) (MAXI ABS (CHAN CHPO MO SI)) (MAXI ABS R); "
+        // What the new run computes again from what it was given.
+        let again = "KK = (RIGI MO MA) ET CL; V = RESO KK F; W = RESO K F; MESS (MAXI ABS (V - U)) (MAXI ABS (W - U)) (MAXI ABS ((SIGM MO MA V) - SI)); "
+        for (name, body) in [("dkt", kept_roof("DKT", "EXCE 0.02")), ("coq3", kept_roof("COQ3", "")), ("contraintes", kept_line("PLAN CONT", "DIM3 3.", "RZ", "UX UY", "MZZ").replace("D2 = 'UX UY'", "D2 = 'UX'")), ("deformations", kept_line("PLAN DEFO", "", "RZ", "UX UY", "MZZ").replace("D2 = 'UX UY'", "D2 = 'UX'")), ("revolution", kept_line("AXIS", "", "RT", "UZ", "N22"))] {
+            let root = fresh(name)
+            let first = run_in(root, "$body $make OPTI SAUV 's'; SAUV; $show")
+            assert numbers_in(first).len() == 6
+            let second = run_in(root, "OPTI REST 's'; REST; $show OPTI SAUV 't'; SAUV;")
+            if second != first { dbg("$name\n$first\n$second"); }
+            assert second == first
+            assert read("$root/t") == read("$root/s") && read("$root/s").ends_with("\nend\n")
+            let more = run_in(root, "OPTI REST 's'; REST; $again")
+            let gaps = numbers_in(more)
+            assert gaps.len() == 3 && gaps[0] == 0.0 && gaps[1] == 0.0 && gaps[2] == 0.0
+        }
+    }
+}
+
+test "a damaged file changes nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("bad")
+        let made = run_in(root, "$TRIANGLE MO = MODE S MECANIQUE DKT; MA = MATE MO EPAI 0.5; OPTI SAUV 's'; SAUV MO MA;")
+        assert made == ""
+        let good = read("$root/s")
+        // 0.5, then the same with a sign; zero; and laws that are not, or not for a triangle.
+        let half = "4602678819172646912"
+        assert good.contains(" $half ") && good.contains("MMODEL 1 TRI3 3 0 1 2 8 3 1 0 0 ")
+        let damaged: Vec<str> = [good.replace(" $half ", " 13826050856027422720 "), good.replace(" $half ", " 0 "), good.replace(" 0 1 2 8 3 ", " 0 1 2 11 3 "), good.replace(" 0 1 2 8 3 ", " 0 1 2 10 3 "),
+            good.replace(" 0 1 2 8 3 ", " 0 1 2 10 2 "), good.replace(" 0 1 2 8 3 ", " 0 1 2 8 2 "), good.replace("8 3 1 0 0 ", "8 3 2 0 0 "), good.replace("8 3 1 0 0 ", "8 3 1 1 0 "), good.replace("8 3 1 0 0 ", "8 3 1 0 1 "), good.replace("\nend\n", "\n")]
+        for i in 0..damaged.len() {
+            assert damaged[i] != good
+            put("$root/bad", damaged[i])
+            let after = run_in(root, "OPTI ERRE IGNORE; OPTI DIME 2; P = 3. 4.; MO = 7; MA = 'rien'; OPTI SAUV 'before'; SAUV; OPTI REST 'bad'; REST; OPTI SAUV 'after'; SAUV; MESS MO MA;")
+            if !after.ends_with("7 rien") { dbg("$i $after"); }
+            assert after.ends_with("7 rien")
+            assert read("$root/before") == read("$root/after") && read("$root/before").ends_with("\nend\n")
+            let alone = run_in(root, "OPTI REST 'bad'; REST;")
+            assert alone != "" && !alone.starts_with("MESS")
+        }
+        // Unknown 8 is `RT`; there is no 9.
+        assert run_in(root, "OPTI DIME 2 MODE AXIS; A = 1. 0.; B = BLOQ RT A; OPTI SAUV 'r'; SAUV B;") == ""
+        let kept = read("$root/r")
+        assert kept.contains("\"B\" RIGIDITE 0 1 0 1 8 0 ")
+        put("$root/bad", kept.replace(" 1 0 1 8 0 ", " 1 0 1 9 0 "))
+        assert run_in(root, "OPTI REST 'bad'; REST;").contains("inconnue")
+    }
+}
+
+// Written by the version before the thin shells: a `COQ4` with a support and a temperature,
+// and a species then free to be named `RT`, with its flux `MT`.
+const OLD_SHELL: str = "GIBIANE-BLOOD-SAUV-V1\nspace 3 1\npoints 5\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \np 4607182418800017408 4607182418800017408 0 0 0 0 0 \np 0 4607182418800017408 0 0 0 0 0 \np 0 0 0 0 0 0 0 \ntables 0\nobjects 4\n\"MO\" MMODEL 1 QUA4 4 0 1 2 3 3 3 1 0 0 \n\"MA\" MCHAML 1 QUA4 4 0 1 2 3 3 \"YOUN\" \"NU\" \"EPAI\" 1 0 3 4607182418800017408 0 4607182418800017408 3 0 0 0 0 \n\"CL\" RIGIDITE 0 1 4 0 6 0 \n\"T1\" CHPOINT 1 \"T\" 1 0 1 4613937818241073152 0 0 \nend\n"
+const OLD_SPECIES: str = "GIBIANE-BLOOD-SAUV-V1\nspace 1 1\npoints 4\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \np 0 0 0 0 0 0 0 \np 0 0 0 0 0 0 0 \ntables 0\nobjects 3\n\"MO\" MMODEL 1 SEG2 2 0 1 7 1 1 0 0 \"RT\" \"MT\" \n\"MA\" MCHAML 1 SEG2 2 0 1 2 \"KD\" \"CDIF\" 1 0 2 4607182418800017408 4611686018427387904 2 0 0 3 \"RT\" \"MT\" \n\"K\" RIGIDITE 1 2 0 1 1 \"RT\" \"MT\" 4 4607182418800017408 13830554455654793216 13830554455654793216 4607182418800017408 1 2 3 \"RT\" \"MT\" 0 \nend\n"
+
+test "a file older than the thin shells reads as it did" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("old")
+        for (content, names, more, want, mark) in [(OLD_SHELL, "MO MA CL T1", "MESS (TYPE (RIGI MO MA)) (MAXI T1);", "RIGIDITE 3.00000000000000E+00", "4"), (OLD_SPECIES, "MO MA K", "MESS (TYPE (COND MO MA)) (TYPE K);", "RIGIDITE RIGIDITE", "2")] {
+            put("$root/s", content)
+            let got = run_in(root, "OPTI REST 's'; REST; OPTI SAUV 't'; SAUV $names; $more")
+            if got != want { dbg("$got"); }
+            assert got == want
+            // Only the point that carries the multiplier of a matrix is now told.
+            assert read("$root/t") == content.replace("tables 0\n", "multipliers 1 $mark \ntables 0\n")
+        }
+        // A new model has to choose another name.
+        assert refused("OPTI DIME 1 ELEM SEG2; V = DROI 1 (POIN 0.) (POIN 1.); MO = MODE V DIFFUSION INCO 'RT';", "VALEUR", "RT")
+    }
+}
+
+/// A line of revolution and a species on it, as the version before the thin shells wrote it.
+priv fn old_species(primal: str, dual: str) -> str { "GIBIANE-BLOOD-SAUV-V1\nspace 2 2\npoints 2\np 4607182418800017408 0 0 0 0 0 0 \np 4611686018427387904 0 0 0 0 0 0 \ntables 0\nobjects 4\n\"A\" POINT 0 \n\"B\" POINT 1 \n\"L\" MAILLAGE \"DEFA\" 1 SEG2 2 0 1 0 \n\"MO\" MMODEL 1 SEG2 2 0 1 7 2 2 0 0 \"$primal\" \"$dual\" \nend\n" }
+
+const RESTORED: str = "OPTI REST 's'; REST; "
+/// The shell on the same line, turned at B by a moment.
+const SHELL: str = "MS = MODE L MECANIQUE COQ2; MM = MATE MS YOUN 1.E5 NU 0.3 EPAI 0.1; KS = RIGI MS MM; CL = BLOQ UR UZ RT A; F = MOME MT 1. B; U = RESO (KS ET CL) F; R = REAC CL U; "
+const SHELL_SHOWN: str = "MESS (EXTR U RT B) (EXTR U UZ B) (EXTR R MT A) (MAXI ABS (SIGM MS MM U)); "
+/// The species held at 3 at A, with a flow of 5 at B.
+priv fn spread(dual: str) -> str { "KD1 = COND MO (MATE MO KD 2.); BD = BLOQ RT A; V = RESO (KD1 ET BD) ((DEPI BD 3.) ET (MANU CHPO B 1 $dual 5.)); RD = REAC BD V; " }
+priv fn spread_shown(dual: str) -> str { "MESS (EXTR V RT A) (EXTR V RT B) (EXTR RD $dual A) (MAXI ABS (GRAD MO V)); " }
+
+test "a species of an old file named RT lives beside a COQ2 of revolution" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("homonyms")
+        let alone = numbers("OPTI DIME 2 MODE AXIS ELEM SEG2; A = 1. 0.; B = 2. 0.; L = DROI 1 A B; $SHELL $SHELL_SHOWN")
+        assert alone.len() == 4
+        for dual in ["MT", "QR"] {
+            put("$root/s", old_species("RT", dual))
+            // Conduction through `2 pi r` of 3 on the mean: 5 flows over 6 pi.
+            let far = 3.0 + 5.0 / (6.0 * PI)
+            let flows: Vec<f64> = [3.0, far, -5.0, far - 3.0]
+            assert near(numbers_in(run_in(root, "$RESTORED ${spread(dual)} ${spread_shown(dual)}")), flows, 1.0e-12, true)
+            assert run_in(root, "$RESTORED OPTI SAUV 't'; SAUV;") == "" && read("$root/t") == old_species("RT", dual)
+            // The shell, then both, whichever comes first.
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL $SHELL_SHOWN")), alone, 1.0e-13, true)
+            let both = alone.clone()
+            both.append_copy(flows)
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL ${spread(dual)} $SHELL_SHOWN ${spread_shown(dual)}")), both, 1.0e-12, true)
+            assert near(numbers_in(run_in(root, "$RESTORED ${spread(dual)} $SHELL $SHELL_SHOWN ${spread_shown(dual)}")), both, 1.0e-12, true)
+            // The same with `ROTA`, a relation, a bound, a sum of results, the whole matrix.
+            assert near(numbers_in(run_in(root, "$RESTORED ${SHELL.replace("BLOQ UR UZ RT A", "BLOQ DEPL ROTA A")} $SHELL_SHOWN")), alone, 1.0e-13, true)
+            assert near(numbers_in(run_in(root, "$RESTORED ${SHELL.replace("BLOQ UR UZ RT A", "(BLOQ DEPL A) ET (RELA 2. RT A)")} $SHELL_SHOWN")), alone, 1.0e-12, true)
+            assert near(numbers_in(run_in(root, "$RESTORED ${SHELL.replace("BLOQ UR UZ RT A", "(BLOQ DEPL A) ET (BLOQ MINI RT A) ET (BLOQ MAXI RT A)")} $SHELL_SHOWN")), alone, 1.0e-9, true)
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL R = REAC CL (U * 1.); $SHELL_SHOWN")), alone, 1.0e-9, true)
+            // One problem of both has two components of one name.
+            assert run_in(root, "$RESTORED $SHELL ${spread(dual)} W = RESO (KS ET CL ET KD1 ET BD) F;").contains("nom commun")
+            assert run_in(root, "$RESTORED $SHELL ${spread(dual)} W = RESO (KD1 ET (BLOQ ROTA A)) F;").contains("nom commun")
+            // In time, and the frequencies.
+            let time = "TAB = TABLE; TAB . MODELE = MS; TAB . CARACTERISTIQUES = MM; TAB . BLOCAGES_MECANIQUES = CL; TAB . CHARGEMENT = CHAR MECA F (EVOL MANU (PROG 0. 1.) (PROG 0. 1.)); TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; X = TAB . DEPLACEMENTS . 1; Y = TAB . REACTIONS . 1; MESS (EXTR X RT B) (EXTR Y MT A);"
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL $time")), [alone[0], alone[2]], 1.0e-9, true)
+            let hum = "T = VIBR PROCHE 1. (KS ET CL) (MASS MS (MATE MS RHO 1. EPAI 0.1)); MESS (T . MODES . 1 . FREQUENCE);"
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL $hum")), numbers("OPTI DIME 2 MODE AXIS ELEM SEG2; A = 1. 0.; B = 2. 0.; L = DROI 1 A B; $SHELL $hum"), 1.0e-12, true)
+            // Kept again: both models, their matrices and their results.
+            assert run_in(root, "$RESTORED $SHELL ${spread(dual)} OPTI SAUV 'u'; SAUV;") == ""
+            let kept = "OPTI REST 'u'; REST; U = RESO (KS ET CL) F; R = REAC (KS ET CL) U; $SHELL_SHOWN ${spread(dual)} ${spread_shown(dual)}"
+            assert near(numbers_in(run_in(root, kept)), both, 1.0e-12, true)
+            // A displacement read from a file does not tell which `RT` it is.
+            let bare = run_in(root, "OPTI REST 'u'; REST; R = REAC CL U; MESS (EXTR R MT A);")
+            if dual == "MT" { assert near(numbers_in(bare), [alone[2]], 1.0e-12, true) } else { assert bare.contains("rigidite entiere") }
+        }
+        // Names taken the other way round, on a problem of the shell alone.
+        for (primal, dual) in [("MT", "RT"), ("CO", "MT"), ("CO", "RT"), ("MT", "QM")] {
+            put("$root/s", old_species(primal, dual))
+            assert near(numbers_in(run_in(root, "$RESTORED $SHELL $SHELL_SHOWN")), alone, 1.0e-13, true)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- with POSI, EXTR, EVOL and multipliers
+
+/// A clamped end at A, a couple at B, and the two parts of the support.
+const BENT: str = "OPTI DIME 2 ELEM SEG2 MODE AXIS; A = 0.4 0.; B = 0.9 0.; L = DROI 4 A B; MS = MODE L MECANIQUE COQ2; MM = MATE MS YOUN 1.E5 NU 0.3 EPAI 0.1; CL = BLOQ UR UZ RT A; U = RESO ((RIGI MS MM) ET CL) (MOME MT 1. B); "
+const PARTS: str = "MESS (NBNO (EXTR CL 'MAIL' 'MULT')) (NBNO (EXTR CL 'MAIL' 'NOMU')) (NBNO (EXTR U 'MAIL' 'NOMU')); "
+/// The rotation along the line at B, its length, and the place of `RT` among the components.
+const PLOT: str = "C = EVOL CHPO U RT L; MESS ((EXTR (EXTR C ORDO) 5) - (EXTR U RT B)) (EXTR (EXTR C ABSC) 5) (POSI 'RT' DANS (EXTR U COMP)); "
+
+test "a COQ2 of revolution keeps its multipliers and its curves through SAUV and REST" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("listed")
+        let show = "$PARTS $PLOT"
+        let first = run_in(root, "$BENT $show OPTI SAUV 's'; SAUV L B CL U;")
+        assert near(numbers_in(first), [3.0, 1.0, 5.0, 0.0, 0.5, 3.0], 1.0e-12, false)
+        assert run_in(root, "OPTI REST 's'; REST; $show") == first
+        // A support point merged by `ELIM` says nothing of the node it became.
+        let merged = "X = NOMC 'LX' (COOR 1 L); M = EXTR CL 'MAIL' 'MULT'; ELIM (L ET M) 0.001; "
+        let count = "MESS (NBNO (EXTR X 'MAIL' 'NOMU')) (NBNO (EXTR CL 'MAIL' 'NOMU')); "
+        let before = run_in(root, "$BENT $merged $count OPTI SAUV 'e'; SAUV CL X;")
+        assert near(numbers_in(before), [5.0, 1.0], 0.0, false)
+        assert run_in(root, "OPTI REST 'e'; REST; $count") == before
+    }
+}
+
+test "EXTR COMP gives a bare RT the flux of the rotation beside a shell" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("duals")
+        put("$root/s", old_species("RT", "QR"))
+        let list = "K = (RIGI MS MM) ET CL; P = EXTR K COMP; D = EXTR K COMP DUAL; MESS (DIME P) (DIME D) (POSI 'MT' DANS D) (POSI 'QR' DANS D); "
+        let got = run_in(root, "$RESTORED $SHELL $list")
+        assert near(numbers_in(got), [4.0, 4.0, 3.0, 0.0], 0.0, false)
+        // Without elements the name is still that of the species.
+        assert run_in(root, "$RESTORED MESS (EXTR (EXTR (BLOQ RT A) COMP DUAL) 1);") == "QR"
+    }
+}

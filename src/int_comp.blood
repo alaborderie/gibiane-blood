@@ -139,7 +139,7 @@ priv fn axes_of(shape: mesh.Shape, at: Vec<mesh.Vec3>, size: f64, n: Vec<Split>,
     Vec.from_fn(shape.dim()) { k => all[k] }
 }
 
-priv fn over(p: mesh.Vec3, size: f64) -> mesh.Vec3 { v3(p.x / size, p.y / size, p.z / size) }
+fn over(p: mesh.Vec3, size: f64) -> mesh.Vec3 { v3(p.x / size, p.y / size, p.z / size) }
 
 /// A point of an element seen from a node of GEO2, in sizes of the element.
 struct Image {
