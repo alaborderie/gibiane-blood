@@ -1,0 +1,503 @@
+/// `POSI`, and the `EXTR` and `EVOL` forms added with it. Every shape, word and
+/// number here was made for these tests.
+namespace wave7gb2_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn refused(src: str, part: str) -> bool {
+    let got = play(src)
+    let typed = got.starts_with("TYPE") || got.starts_with("VALEUR") || got.starts_with("NON SUPPORTE") || got.starts_with("SYNTAXE")
+    typed && got.contains(part)
+}
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in play(src).replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        try { out.push(std.num.parse_f64(w)?) } catch { _ => return [] }
+    }
+    out
+}
+
+/// Within a few roundings of the numbers expected, at any scale.
+priv fn near(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= 1.0e-13 * want[i].abs()) { return false } }
+    true
+}
+
+/// The items of the list `name`, its length first.
+priv fn items(setup: str, name: str, count: u64) -> Vec<f64> {
+    let src = "$setup MESS (DIME $name)"
+    for i in 1..=count { src.push(" (EXTR $name $i)") }
+    src.push(";")
+    numbers(src)
+}
+
+/// Abscissas then ordinates of curve `rank` of `name`, `count` points long.
+priv fn curve_of(setup: str, name: str, rank: u64, count: u64) -> Vec<f64> {
+    let src = "$setup XA = EXTR $name 'ABSC' $rank; YA = EXTR $name 'ORDO' $rank; MESS (DIME XA)"
+    for i in 1..=count { src.push(" (EXTR XA $i)") }
+    for i in 1..=count { src.push(" (EXTR YA $i)") }
+    src.push(";")
+    numbers(src)
+}
+
+// ---------------------------------------------------------------- POSI
+
+test "POSI finds the first integer, and 0 when there is none" {
+    let l = "L = LECT 31 -4 17 -4;"
+    assert play("$l MESS (POSI -4 'DANS' L) (POSI 31 'DANS' L) (POSI 5 'DANS' L) (POSI 5 'DANS' (LECT));") == "2 1 0 0"
+    assert items("$l P = POSI -4 'DANS' L 'TOUS';", "P", 2) == [2.0, 2.0, 4.0]
+    assert play("$l MESS (DIME (POSI 8 'DANS' L 'TOUS'));") == "0"
+    assert items("$l P = POSI (LECT 17 9 -4) 'DANS' L;", "P", 3) == [3.0, 3.0, 0.0, 2.0]
+}
+
+test "POSI compares reals to the last bits at every scale, or within a tolerance" {
+    // Three tenths and a third tenth added are the same number to the last bits.
+    let l = "L = PROG 2.5E-200 0.3 7.E250 0.;"
+    assert play("$l X = 0.1 + 0.2; MESS (POSI X 'DANS' L) (POSI 2.5E-200 'DANS' L) (POSI 7.E250 'DANS' L) (POSI 0. 'DANS' L);") == "2 1 3 4"
+    assert play("$l MESS (POSI 2.5000001E-200 'DANS' L) (POSI 1.E-300 'DANS' L) (POSI 7.000001E250 'DANS' L);") == "0 0 0"
+    // The tolerance is absolute, and its bounds are in.
+    assert play("MESS (POSI 10. 'DANS' (PROG 14. 12. 9.) 2.) (POSI 10. 'DANS' (PROG 14. 12.) 1.5);") == "2 0"
+    assert items("P = POSI 4. 'DANS' (PROG 4.5 9. 3.5) 0.5 'TOUS';", "P", 2) == [2.0, 1.0, 3.0]
+    assert items("P = POSI (PROG 9. 1.) 'DANS' (PROG 4.5 9.);", "P", 2) == [2.0, 2.0, 0.0]
+    // An integer is a real here.
+    assert play("MESS (POSI 9 'DANS' (PROG 4.5 9.));") == "2"
+    assert refused("MESS (POSI 1. 'DANS' (PROG 1.) 0.);", "tolerance strictement positive")
+    assert refused("MESS (POSI 1. 'DANS' (PROG 1.) -1.);", "tolerance strictement positive")
+}
+
+test "POSI compares words with their case unless NOCA, trailing blanks aside" {
+    let l = "L = MOTS 'Ab' 'cd  ' 'AB';"
+    assert play("$l MESS (POSI 'AB' 'DANS' L) (POSI 'cd' 'DANS' L) (POSI 'ab' 'DANS' L) (POSI 'aB' 'DANS' L 'NOCA');") == "3 2 0 1"
+    assert items("$l P = POSI 'ab' 'DANS' L 'NOCA' 'TOUS';", "P", 2) == [2.0, 1.0, 3.0]
+    assert items("$l P = POSI (MOTS 'CD' 'Ab') 'DANS' L 'NOCA';", "P", 2) == [2.0, 2.0, 1.0]
+}
+
+test "POSI gives the character positions of a word in a word" {
+    assert play("MESS (POSI 'na' 'DANS' 'banana') (POSI 'x' 'DANS' 'banana') (POSI 'NA' 'DANS' 'banana' 'NOCA');") == "3 0 3"
+    // Occurrences may overlap, and an accented character counts once.
+    assert items("P = POSI 'ana' 'DANS' 'banana' 'TOUS';", "P", 2) == [2.0, 2.0, 4.0]
+    assert play("MESS (POSI 'z' 'DANS' 'ééz');") == "3"
+    assert refused("MESS (POSI '' 'DANS' 'abc');", "vide")
+}
+
+test "POSI reads points through ELIM" {
+    let s = "OPTI DIME 2; P1 = 0. 0.; P2 = 1. 0.; P3 = 2. 0.; P4 = 1. 1.E-9; G = MANU POI1 P1 P2 P3;"
+    assert play("$s MESS (POSI P4 'DANS' G);") == "0"
+    assert play("$s H = MANU POI1 P4; ELIM 1.E-6 (G ET H); MESS (POSI P4 'DANS' G);") == "2"
+    assert items("$s ELIM 1.E-6 (G ET (MANU POI1 P4)); Q = POSI (MANU POI1 P3 P4) 'DANS' G;", "Q", 2) == [2.0, 3.0, 2.0]
+    assert items("$s Q = POSI P3 'DANS' G 'TOUS';", "Q", 1) == [1.0, 3.0]
+    assert refused("$s MESS (POSI P1 'DANS' (DROI 1 P1 P2));", "POI1")
+    assert refused("$s Q = POSI (DROI 1 P1 P2) 'DANS' G;", "POI1")
+}
+
+test "POSI refuses what it cannot search" {
+    assert refused("MESS (POSI 1 (LECT 1));", "syntaxe")
+    assert refused("MESS (POSI 1. 'DANS' (LECT 1));", "FLOTTANT")
+    assert refused("MESS (POSI 'a' 'DANS' (PROG 1.));", "MOT")
+    assert refused("MESS (POSI 1 'DANS' (MOTS 'a'));", "ENTIER")
+    assert refused("MESS (POSI 1 'DANS' 2);", "apres 'DANS'")
+    assert refused("Q = POSI (LECT 1) 'DANS' (LECT 1) 'TOUS';", "'TOUS'")
+    // Arguments nobody reads stop the call.
+    assert refused("MESS (POSI 1 'DANS' (LECT 1) 0.1);", "non utilisable")
+    assert refused("MESS (POSI 1 'DANS' (LECT 1) 'NOCA');", "non utilisable")
+}
+
+test "POSI takes an integer to its last digit among reals" {
+    // 2^53 + 1 has no real of its own: it is 1 away from 2^53.
+    for sign in ["", "-"] {
+        let ask = "MESS (POSI ${sign}9007199254740993 'DANS' (PROG ${sign}9007199254740992.)"
+        assert play("$ask 0.25);") == "0"
+        assert play("$ask 1.);") == "1"
+        assert play("$ask 1.5);") == "1"
+        // Without a tolerance the last few bits do not tell.
+        assert play("$ask);") == "1"
+        assert play("MESS (POSI ${sign}9007199254740993 'DANS' (PROG ${sign}9007199254741092.));") == "0"
+    }
+    assert items("P = POSI 9007199254740993 'DANS' (PROG 9007199254740992. 9007199254740994.) 0.5 'TOUS';", "P", 0) == [0.0]
+    assert items("P = POSI 9007199254740993 'DANS' (PROG 9007199254740992. 5. 9007199254740994.) 1. 'TOUS';", "P", 2) == [2.0, 1.0, 3.0]
+    // The smallest and the largest integers; the largest is 1 under 2^63.
+    let least = "N = -9223372036854775807 - 1;"
+    assert play("$least MESS (POSI N 'DANS' (PROG -9223372036854775808.) 0.5);") == "1"
+    assert play("$least MESS (POSI (N + 1) 'DANS' (PROG -9223372036854775808.) 0.5);") == "0"
+    assert play("MESS (POSI 9223372036854775807 'DANS' (PROG 9223372036854775808.) 0.5);") == "0"
+    assert play("MESS (POSI 9223372036854775807 'DANS' (PROG 9223372036854775808.) 1.);") == "1"
+}
+
+// ---------------------------------------------------------------- EXTR
+
+test "EXTR picks a sub-list by its ranks, repeats and order kept" {
+    assert items("S = EXTR (PROG 1.5 2.5 3.5) (LECT 3 1 3);", "S", 3) == [3.0, 3.5, 1.5, 3.5]
+    assert items("S = EXTR (LECT 40 50 60) (LECT 2 2);", "S", 2) == [2.0, 50.0, 50.0]
+    assert play("S = EXTR (MOTS 'un' 'deux' 'trois') (LECT 3 2); MESS (DIME S) (EXTR S 1) (EXTR S 2);") == "2 trois deux"
+    assert play("MESS (DIME (EXTR (PROG 1. 2.) (LECT))) (DIME (EXTR (MOTS 'a') (LECT)));") == "0 0"
+    for bad in ["4", "0", "-1", "1 9"] {
+        assert refused("S = EXTR (PROG 1. 2. 3.) (LECT $bad);", "hors limites")
+        assert refused("S = EXTR (LECT 1 2 3) (LECT $bad);", "hors limites")
+        assert refused("S = EXTR (MOTS 'a' 'b' 'c') (LECT $bad);", "hors limites")
+    }
+}
+
+test "EXTR cuts characters out of a word, counted from 1" {
+    let w = "W = MOT 'gradient';"
+    assert play("$w MESS (CHAI '[' (EXTR W 2 4) ']') (EXTR W 5) (EXTR W 8 8) (EXTR W (LECT 8 1 1));") == "[rad] ient t tgg"
+    assert play("MESS (EXTR 'éàç' 2 3);") == "àç"
+    assert play("MESS (CHAI '[' (EXTR 'ab' (LECT)) ']');") == "[]"
+    assert refused("$w MESS (EXTR W 0);", "strictement positif")
+    assert refused("$w MESS (EXTR W 9);", "hors limites")
+    assert refused("$w MESS (EXTR W 3 9);", "hors limites")
+    assert refused("$w MESS (EXTR W 4 3);", "precede")
+}
+
+priv const CURVES: str = "U = PROG 1.5 2.5; V = PROG -3. -1.; W = PROG 40. 20.; Z = PROG 0.5 0.25; E = (EVOL 'VERT' 'MANU' 'cote' U 'flux' V) ET (EVOL 'JAUN' 'MANU' 'cote' U 'debit' W) ET (EVOL 'MANU' 'angle' U 'flux' Z) ET (EVOL 'TURQ' 'MANU' 'angle' U 'masse' W);"
+
+test "EXTR keeps curves by number, by list or by the name of one of their lists" {
+    assert play("$CURVES MESS (EXTR (EXTR (EXTR E 'COUR' 4) 'ORDO') 2);") == "2.00000000000000E+01"
+    assert play("$CURVES F = EXTR E 'COUR' (LECT 4 2); MESS (EXTR F 'LEGX' 1) (EXTR F 'LEGY' 1) (EXTR F 'LEGY' 2);") == "angle masse debit"
+    assert play("$CURVES F = EXTR E 'COUR' 'flux'; MESS (EXTR F 'LEGX' 1) (EXTR F 'LEGX' 2) (DIME (EXTR F 'COUL'));") == "cote angle 2"
+    assert refused("$CURVES F = EXTR E 'COUR' 5;", "hors limites")
+    assert refused("$CURVES F = EXTR E 'COUR' (LECT 2 5);", "hors limites")
+    assert refused("$CURVES F = EXTR E 'COUR' (LECT);", "vide")
+    assert refused("$CURVES F = EXTR E 'COUR' 'poids';", "poids")
+}
+
+test "EXTR reads the colours and list names of curves" {
+    assert play("$CURVES C = EXTR E 'COUL'; MESS (DIME C) (EXTR C 4) (EXTR C 2) (EXTR C 3) (EXTR C 1) (EXTR E 'COUL' 4);") == "4 TURQ JAUN DEFA VERT TURQ"
+    assert play("$CURVES MESS (EXTR E 'LEGX' 4) (EXTR E 'LEGY' 2);") == "angle debit"
+    // With one curve the number may be left out.
+    assert play("MESS (EXTR (EVOL 'MANU' 'x' (PROG 1.) 'y' (PROG 2.)) 'LEGY');") == "y"
+    assert refused("$CURVES MESS (EXTR E 'LEGX');", "numero de la courbe")
+    assert refused("$CURVES MESS (EXTR E 'COUL' 5);", "hors limites")
+    assert refused("$CURVES MESS (EXTR E 'STYL' 1);", "STYL")
+}
+
+priv const PLATE: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; L = DROI 1 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; D = MATE M YOUN 3. NU 0.;"
+
+test "EXTR reads the support of a CHPOINT and refuses what a CHPOINT does not keep" {
+    let f = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; F = FORC FX 2. (MANU POI1 A B);"
+    assert play("$f MESS (NBNO (EXTR F 'MAIL')) (NBNO (EXTR F 'MAIL' 'NOMU'));") == "2 2"
+    // The multipliers of a support are left out on request.
+    let held = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; CL = BLOQ UX A; G = DEPI CL 3.;"
+    assert play("$held MESS (NBNO (EXTR G 'MAIL')) (NBNO (EXTR G 'MAIL' 'NOMU'));") == "1 0"
+    for word in ["NATU", "TITR", "TYPE"] { assert refused("$f MESS (EXTR F '$word');", "ne sont pas conserves") }
+}
+
+test "EXTR tells a multiplier node by the node, not by the component name" {
+    let line = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.;"
+    // A physical field renamed as a multiplier keeps its nodes.
+    assert play("$line F = NOMC 'LX' (COOR 1 (MANU POI1 A B)); MESS (NBNO (EXTR F 'MAIL' 'NOMU'));") == "2"
+    assert play("$line F = NOMC 'FLX' (COOR 1 (MANU POI1 A B)); MESS (NBNO (EXTR F 'MAIL' 'NOMU'));") == "2"
+    // A multiplier field renamed as a physical one still loses its nodes.
+    let held = "$line CL = BLOQ UX A; G = NOMC 'Z' (DEPI CL 3.);"
+    assert play("$held MESS (NBNO (EXTR G 'MAIL')) (NBNO (EXTR G 'MAIL' 'NOMU'));") == "1 0"
+    let tied = "$line G = NOMC 'Z' (DEPI (RELA 1. UX A - 1. UX B) 0.);"
+    assert play("$tied MESS (NBNO (EXTR G 'MAIL')) (NBNO (EXTR G 'MAIL' 'NOMU'));") == "1 0"
+    let low = "$line G = DEPI (BLOQ UX B 'MINI') 0.;"
+    assert play("$low MESS (NBNO (EXTR G 'MAIL' 'NOMU'));") == "0"
+    // Nodes of both kinds in one field, and a matrix built on a multiplier node.
+    let both = "$held H = G ET (NOMC 'Z' (COOR 1 (MANU POI1 B)));"
+    assert play("$both MESS (NBNO (EXTR H 'MAIL')) (NBNO (EXTR H 'MAIL' 'NOMU'));") == "2 1"
+    assert play("$held K = BLOQ UX (EXTR CL 'MAIL' 'MULT'); MESS (NBNO (EXTR K 'MAIL' 'NOMU')) (NBNO (EXTR K 'MAIL' 'MULT'));") == "0 2"
+}
+
+test "EXTR reads the names, mesh and values of an MCHAML" {
+    let g = "$PLATE U = (NOMC 'UX' (COOR 1 S)) ET (NOMC 'UY' (0. * (COOR 1 S))); E = EPSI M U;"
+    assert play("$g C = EXTR E 'COMP'; MESS (EXTR C 1) (NBEL (EXTR E 'MAIL')) (NBNO (EXTR E 'MAIL'));") == "EPXX 1 4"
+    // One element with as many integration points as it has nodes, all stretched by one.
+    assert near(items("$g V = EXTR E 'VALE' EPXX;", "V", 4), [4.0, 1.0, 1.0, 1.0, 1.0])
+    assert refused("$g V = EXTR E 'VALE' NOPE;", "absente")
+}
+
+test "EXTR reads the mesh of a model and of a matrix, and the unknowns of a matrix" {
+    assert play("$PLATE MESS (NBEL (EXTR M 'MAIL')) (NBNO (EXTR M 'MAIL'));") == "1 4"
+    let k = "$PLATE K = RIGI M D; CL = BLOQ UX A;"
+    assert play("$k C = EXTR K 'COMP'; Q = EXTR K 'COMP' 'DUAL'; MESS (EXTR C 1) (EXTR C 2) (DIME C) (EXTR Q 1) (EXTR Q 2);") == "UX UY 2 FX FY"
+    assert play("$k T = K ET CL; C = EXTR T 'COMP'; Q = EXTR T 'COMP' 'DUAL'; MESS (EXTR C 3) (EXTR Q 3);") == "LX FLX"
+    assert play("$k T = K ET CL; MESS (NBNO (EXTR T 'MAIL')) (NBNO (EXTR T 'MAIL' 'NOMU')) (NBNO (EXTR T 'MAIL' 'MULT'));") == "5 4 1"
+    assert refused("$k G = EXTR K 'DIAG';", "DIAG")
+    assert refused("$k G = EXTR K 'MAIL' 'NOMU' 'MULT';", "excluent")
+}
+
+// ---------------------------------------------------------------- EVOL
+
+test "EVOL MANU takes integer lists, names, a legend and drawing styles" {
+    let e = "E = EVOL 'VERT' 'MANU' 'LEGE' 'essai' 'STYL' 'TIRR' 'MARQ' 3 'TAIL' 'XL' 'cran' (LECT 1 4 9) 'gain' (PROG 2. 3. 5.);"
+    assert near(curve_of(e, "E", 1, 3), [3.0, 1.0, 4.0, 9.0, 2.0, 3.0, 5.0])
+    assert play("$e MESS (EXTR E 'LEGX') (EXTR E 'LEGY') (EXTR E 'COUL' 1);") == "cran gain VERT"
+    assert near(curve_of("E = EVOL 'MANU' (PROG 0. 1.) (LECT 7 8) 'TITR' 'fin';", "E", 1, 2), [2.0, 0.0, 1.0, 7.0, 8.0])
+    // A word right before a list is its name, even a keyword.
+    assert play("E = EVOL 'MANU' 'TAIL' (PROG 1.) 'TYPE' (PROG 2.); MESS (EXTR E 'LEGX') (EXTR E 'LEGY');") == "TAIL TYPE"
+    assert refused("E = EVOL 'MANU' (LECT 1 2) (PROG 1.);", "longueurs differentes")
+    assert refused("E = EVOL 'MANU' (MOTS 'a') (PROG 1.);", "LISTMOTS")
+    assert refused("E = EVOL 'MANU' (PROG 1.) 3;", "LISTREEL ou LISTENTI")
+}
+
+test "EVOL COMP gives the two parts of a complex function on one abscissa" {
+    let e = "F = PROG 10. 20.; E = EVOL 'COMP' 'MOPH' 'LEGE' 'm' 'p' 'f' F (PROG 3. 4.) (PROG 45. 90.);"
+    assert near(curve_of(e, "E", 1, 2), [2.0, 10.0, 20.0, 3.0, 4.0])
+    assert near(curve_of(e, "E", 2, 2), [2.0, 10.0, 20.0, 45.0, 90.0])
+    assert play("$e MESS (EXTR E 'LEGX' 1) (EXTR E 'LEGY' 1) (EXTR E 'LEGY' 2);") == "f Amp Pha"
+    assert play("E = EVOL 'COMP' (PROG 1.) 'a' (PROG 2.) (PROG 3.); MESS (EXTR E 'LEGY' 1) (EXTR E 'LEGY' 2);") == "a Im"
+    assert refused("E = EVOL 'COMP' (PROG 1. 2.) (PROG 2. 3.) (PROG 3.);", "longueurs differentes")
+    assert refused("E = EVOL 'COMP' (PROG 1.) (PROG 2.);", "quelconque")
+}
+
+test "EVOL MANU takes only the drawing styles, marks and sizes there are" {
+    for good in ["'STYL' 1", "'STYL' 7", "'STYL' 'NOLI'", "'STYL' 'pointille'", "'MARQ' 1", "'MARQ' 13", "'MARQ' 'ETOILE'", "'TAIL' 1", "'TAIL' 5", "'TAIL' 'XS'", "'TAIL' 's'"] {
+        assert play("E = EVOL 'MANU' $good (PROG 1.) (PROG 2.); MESS (DIME (EXTR E 'ABSC'));") == "1"
+    }
+    for bad in ["'STYL' 0", "'STYL' 8", "'STYL' 'BAD'", "'MARQ' 0", "'MARQ' 14", "'MARQ' 'LIGN'", "'TAIL' -1", "'TAIL' 0", "'TAIL' 6", "'TAIL' 'XXL'", "'TAIL' 'LARGE'"] {
+        assert play("E = EVOL 'MANU' $bad (PROG 1.) (PROG 2.);").starts_with("VALEUR")
+    }
+    assert play("E = EVOL 'MANU' 'STYL' 2. (PROG 1.) (PROG 2.);").starts_with("TYPE")
+}
+
+test "EVOL COMP takes one mode, no negative modulus, and no mode as a list name" {
+    let tail = "(PROG 1.) (PROG 2.) (PROG 3.); MESS (EXTR E 'LEGX' 1) (EXTR E 'LEGY' 1) (EXTR E 'LEGY' 2);"
+    // With the abscissa unnamed, the mode still is a mode.
+    assert play("E = EVOL 'COMP' 'MOPH' (PROG 1.) (PROG 2.) (PROG 3.); MESS (EXTR E 'LEGY' 1) (EXTR E 'LEGY' 2);") == "Amp Pha"
+    assert play("E = EVOL 'COMP' 'REIM' (PROG 1.) (PROG 2.) (PROG 3.); MESS (EXTR E 'LEGY' 1) (EXTR E 'LEGY' 2);") == "Re Im"
+    assert play("E = EVOL 'COMP' 'LEGE' 'u' 'v' 'MOPH' 'w' $tail") == "w Amp Pha"
+    for two in ["'REIM' 'MOPH'", "'MOPH' 'REIM'", "'MOPH' 'LEGE' 'u' 'v' 'REIM'", "'MOPH' 'MOPH'"] {
+        assert play("E = EVOL 'COMP' $two (PROG 1.) (PROG 2.) (PROG 3.);").starts_with("VALEUR")
+    }
+    assert play("E = EVOL 'COMP' 'MOPH' 'x' (PROG 1.) (PROG -2.) (PROG 3.);").starts_with("VALEUR")
+    // A phase, a real part and an imaginary part may be negative, a modulus null.
+    assert play("E = EVOL 'COMP' 'MOPH' (PROG 1.) (PROG 0.) (PROG -3.); MESS (DIME (EXTR E 'ORDO' 2));") == "1"
+    assert play("E = EVOL 'COMP' 'REIM' (PROG 1.) (PROG -2.) (PROG -3.); MESS (DIME (EXTR E 'ORDO' 1));") == "1"
+}
+
+/// A bent SEG3 from `A` through `B` to `C`, then a straight SEG2 on to `D`.
+priv const BENT: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 3. 4.; C = 6. 0.; D = 6. -2.; Q = MANU SEG3 A B C; G = Q ET (DROI 1 C D); F = NOMC 'T' ((COOR 1 G) + (2. * (COOR 2 G)));"
+
+test "EVOL CHPO runs the length along the nodes of the line" {
+    // The mid node of the SEG3 is off its chord: 5 and 5, not 6.
+    let want: Vec<f64> = [4.0, 0.0, 5.0, 10.0, 12.0, 0.0, 11.0, 6.0, 2.0]
+    assert near(curve_of("$BENT E = EVOL 'CHPO' F 'T' G;", "E", 1, 4), want)
+    // The elements may be joined in either order, and the component left out.
+    assert near(curve_of("$BENT E = EVOL 'CHPO' F ((DROI 1 C D) ET Q);", "E", 1, 4), want)
+    assert play("$BENT E = EVOL 'ROSE' 'CHPO' F G; MESS (EXTR E 'LEGY') (EXTR E 'COUL' 1);") == "T ROSE"
+}
+
+test "EVOL CHPO makes a curve per component and counts a bare node as 0" {
+    let s = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 0. 3.; C = 4. 3.; G = DROI 1 A B; G = G ET (DROI 1 B C); F = (NOMC 'P' (COOR 2 (MANU POI1 A B C))) ET (NOMC 'R' (COOR 2 (MANU POI1 B))); E = EVOL 'CHPO' F G;"
+    assert near(curve_of(s, "E", 1, 3), [3.0, 0.0, 3.0, 7.0, 0.0, 3.0, 3.0])
+    assert near(curve_of(s, "E", 2, 3), [3.0, 0.0, 3.0, 7.0, 0.0, 3.0, 0.0])
+    assert refused("$s H = EVOL 'CHPO' F 'Z' G;", "absente du CHPOINT")
+    assert refused("$s H = EVOL 'CHPO' F 'R' (DROI 1 C A);", "absente de tous les noeuds")
+}
+
+test "EVOL CHPO comes back to the start of a closed line" {
+    let s = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 3. 0.; C = 3. 4.; G = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C A); F = NOMC 'T' (COOR 1 G); E = EVOL 'CHPO' F G;"
+    assert near(curve_of(s, "E", 1, 4), [4.0, 0.0, 3.0, 7.0, 12.0, 0.0, 3.0, 3.0, 0.0])
+}
+
+test "EVOL CHPO follows points merged by ELIM, at any scale" {
+    for scale in ["1.E-150", "1.E150"] {
+        let s = "OPTI DIME 3 ELEM SEG2; H = $scale; A = 0. 0. 0.; B = H 0. 0.; B2 = H 0. 0.; C = H H 0.; G = (DROI 1 A B) ET (DROI 1 B2 C); ELIM (H / 100.) G; F = NOMC 'T' ((COOR 1 G) / H); E = EVOL 'CHPO' F G;"
+        let h: f64 = if scale == "1.E-150" { 1.0e-150 } else { 1.0e150 }
+        assert near(curve_of(s, "E", 1, 3), [3.0, 0.0, h, 2.0 * h, 0.0, 1.0, 1.0])
+    }
+}
+
+test "EVOL CHPO keeps a length too small or too large to square" {
+    for h in ["1.E-300", "1.E300"] {
+        let s = "OPTI DIME 2; A = 0. 0.; B = $h 0.; G = MANU SEG2 A B; F = COOR 1 G; E = EVOL 'CHPO' F G;"
+        assert play("$s MESS (EXTR (EXTR E 'ABSC') 2);") == play("MESS $h;")
+    }
+}
+
+test "EVOL CHPO refuses what is not one unbranched line" {
+    let s = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 2. 0.; D = 1. 1.; P = 5. 5.; Q = 6. 5.; F = NOMC 'T' (COOR 1 (MANU POI1 A B C D P Q));"
+    assert refused("$s E = EVOL 'CHPO' F ((DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 B D));", "branchee")
+    assert refused("$s E = EVOL 'CHPO' F ((DROI 1 A B) ET (DROI 1 P Q));", "non continue")
+    // A loop beside an open piece, and two loops.
+    assert refused("$s E = EVOL 'CHPO' F ((DROI 1 A B) ET (DROI 1 B D) ET (DROI 1 D A) ET (DROI 1 P Q));", "non continue")
+    assert refused("$s E = EVOL 'CHPO' F ((DROI 1 A B) ET (DROI 1 B A));", "superposes")
+    assert refused("$s E = EVOL 'CHPO' F ((MANU SEG3 A B C) ET (DROI 1 B D));", "branchee")
+    assert refused("$s E = EVOL 'CHPO' F (MANU POI1 A);", "SEG2 ou SEG3")
+    assert refused("$s E = EVOL 'CHPO' F (VIDE 'MAILLAGE');", "vide")
+    assert refused("$s E = EVOL 'CHPO' F;", "MAILLAGE")
+    assert refused("$s E = EVOL 'CHPO' F (DROI 1 A B) 'T' 'T';", "non utilisable")
+}
+
+test "EVOL names the options it has" {
+    assert refused("E = EVOL 'TEMP' (PROG 1.);", "MANU, CHPO, COMP")
+    assert refused("E = EVOL (PROG 1.) (PROG 1.);", "MANU, CHPO ou COMP")
+}
+
+// ---------------------------------------------------------------- SAUV and REST
+
+priv fn in_dir(dir: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(dir.clone()), .Some(dir.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let dir = "build/wave7gb2/$name"
+    let made = try {
+        if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    dir
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+priv fn held_text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+const BAR: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 1 A B;"
+/// An imposed field alone, and the same under another name.
+const HELD: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; CL = BLOQ UX (A ET B); D = DEPI CL 0.5; Z = NOMC 'Z' D;"
+const SAVE: str = "OPTI 'SAUV' 's'; "
+const LOAD: str = "OPTI 'REST' 's'; REST; "
+const COUNT: str = "MESS (NBNO (EXTR X 'MAIL')) (NBNO (EXTR X 'MAIL' 'NOMU'));"
+
+test "a field saved without its matrix keeps which nodes carry multipliers" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("field")
+        for (name, want) in [("D", "2 0"), ("Z", "2 0")] {
+            assert in_dir(dir, "$HELD X = $name; $SAVE SAUV X;") == ""
+            assert held_text("$dir/s").contains("multipliers 2 0 1 \n")
+            assert in_dir(dir, "$LOAD $COUNT") == want
+        }
+        // Coordinates renamed like multipliers are physical, and the file says nothing of them.
+        assert in_dir(dir, "$BAR X = NOMC 'LX' (COOR 1 L); $SAVE SAUV X;") == ""
+        assert !held_text("$dir/s").contains("multipliers")
+        assert in_dir(dir, "$LOAD $COUNT") == "2 2"
+    }
+}
+
+test "a restored matrix and field keep their marks, and are written again alike" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("again")
+        let show = "MESS (NBNO (EXTR CL 'MAIL' 'NOMU')) (NBNO (EXTR CL 'MAIL' 'MULT')) (NBNO (EXTR D 'MAIL' 'NOMU'));"
+        assert in_dir(dir, "$HELD $SAVE SAUV CL D;") == ""
+        let first = held_text("$dir/s")
+        assert in_dir(dir, "$LOAD $show $SAVE SAUV CL D;") == "2 2 0"
+        assert held_text("$dir/s") == first
+        // A file written before the list takes the marks from its matrix.
+        let old = first.replace("multipliers 2 0 2 \n", "")
+        assert old != first
+        put("$dir/s", old)
+        assert in_dir(dir, "$LOAD $show") == "2 2 0"
+    }
+}
+
+test "each labeled section lists the multiplier points it adds" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("labels")
+        assert in_dir(dir, "$HELD $SAVE SAUV 'LABEL' 'UN' D; K = BLOQ UY B; E = DEPI K 1.; SAUV 'LABEL' 'DEUX' E D;") == ""
+        let kept = held_text("$dir/s")
+        assert kept.split("multipliers ").len() == 3
+        let load = "OPTI 'REST' 's'; REST;"
+        assert in_dir(dir, "$load MESS (NBNO (EXTR D 'MAIL' 'NOMU')) (NBNO (EXTR E 'MAIL' 'NOMU'));") == "0 0"
+        assert in_dir(dir, "OPTI 'REST' 's'; REST 'LABEL' 'UN'; MESS (NBNO (EXTR D 'MAIL' 'NOMU'));") == "0"
+    }
+}
+
+test "a multiplier point merged by ELIM is saved as what its survivor is" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("merged")
+        // The multiplier points stand where `A` and `B` do, and `ELIM` merges them into those.
+        let merged = "$HELD M = EXTR CL 'MAIL' 'MULT'; ELIM (L ET M) 0.01; X = D;"
+        let want = in_dir(dir, "$merged $COUNT")
+        assert in_dir(dir, "$merged $SAVE SAUV X;") == ""
+        assert in_dir(dir, "$LOAD $COUNT") == want
+    }
+}
+
+test "a matrix that still holds a merged multiplier point does not mark the survivor" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("aliased")
+        // `A` survives, and `CL` goes on holding the point merged into it.
+        let merged = "$BAR CL = BLOQ UX A; X = NOMC 'LX' (COOR 1 L); M = EXTR CL 'MAIL' 'MULT'; ELIM (L ET M) 0.01;"
+        let nomu = "MESS (NBNO (EXTR X 'MAIL' 'NOMU'));"
+        assert play("$merged $nomu K = CL; $nomu T = TABLE; T . 1 = CL; $nomu").replace("\n", " ") == "2  2  2"
+        // Restored by name, then from a table: no list of multiplier points to go by.
+        for (saved, show) in [("CL X", nomu.clone()), ("T X", "K = T . 1; $nomu")] {
+            assert in_dir(dir, "$merged T = TABLE; T . 1 = CL; $SAVE SAUV $saved;") == ""
+            assert !held_text("$dir/s").contains("multipliers")
+            assert in_dir(dir, "$LOAD $show") == "2"
+        }
+        // A file written before the list, with one support merged and one left apart.
+        assert in_dir(dir, "$merged BOT = BLOQ UY B; $SAVE SAUV CL BOT X;") == ""
+        let listed = held_text("$dir/s")
+        let count = "MESS (NBNO (EXTR CL 'MAIL' 'MULT')) (NBNO (EXTR BOT 'MAIL' 'MULT')); $nomu"
+        assert in_dir(dir, "$LOAD $count") == "0 1\n 2"
+        let old = listed.replace("multipliers 1 2 \n", "")
+        assert old != listed
+        put("$dir/s", old)
+        assert in_dir(dir, "$LOAD $count") == "0 1\n 2"
+        // The other way round, the older multiplier point survives and `A` becomes it.
+        let kept = "OPTI DIME 2 ELEM SEG2; P = 0. 0.; CL = BLOQ UX P; M = EXTR CL 'MAIL' 'MULT'; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; ELIM (M ET L) 0.01; X = NOMC 'LX' (COOR 1 L); K = CL;"
+        assert play("$kept $nomu") == "1"
+        assert in_dir(dir, "$kept $SAVE SAUV CL X;") == ""
+        assert in_dir(dir, "$LOAD $nomu") == "1"
+    }
+}
+
+test "REST refuses a wrong list of multiplier points and changes nothing" {
+    provide { std.sys.SystemFs } {
+        let dir = fresh("wrong")
+        assert in_dir(dir, "$HELD $SAVE SAUV D;") == ""
+        let good = held_text("$dir/s")
+        let listed = "multipliers 2 0 1 \n"
+        assert good.contains(listed)
+        let next = "OPTI DIME 2; P = 3. 4.; X = 7; OPTI 'ERRE' 'IGNORE' 'REST' 'bad'; REST; OPTI 'ERRE' 'NORMAL'; MESS X (COOR 1 P) (NBNO (EXTR D 'MAIL' 'NOMU'));"
+        let after = "OPTI DIME 2; D = 1; P = 3. 4.; X = 7; OPTI 'ERRE' 'IGNORE' 'REST' 'bad'; REST; OPTI 'ERRE' 'NORMAL'; MESS X D (COOR 1 P);"
+        for (wrong, why) in [
+            ("multipliers 2 0 2 \n", "point 2 hors limites"),
+            ("multipliers 2 1 1 \n", "multiplicateur repete"),
+            ("multipliers 0 \n", "liste de multiplicateurs vide"),
+            ("multipliers 3 0 1 \n", "nombre attendu"),
+            ("multipliers 1 0 1 \n", "'tables' attendu"),
+            ("multipliers 999999 0 1 \n", "fichier trop court"),
+            ("multipliers -1 0 1 \n", "nombre attendu"),
+        ] {
+            put("$dir/bad", good.replace(listed, wrong))
+            let got = in_dir(dir, "OPTI 'REST' 'bad'; REST;")
+            assert got.starts_with("VALEUR REST : fichier invalide") && got.contains(why)
+            let kept = in_dir(dir, after)
+            assert kept.ends_with("7 1 3.00000000000000E+00")
+        }
+        // The same script does restore the good file.
+        put("$dir/bad", good)
+        assert in_dir(dir, next) == "7 3.00000000000000E+00 0"
+    }
+}
+
+test "EXTR reads the unknowns of a DIFFUSION matrix and of its dual" {
+    let k = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; S = DALL (DROI 1 A B) (DROI 1 B C) (DROI 1 C D) (DROI 1 D A); M = MODE S 'DIFFUSION' 'FICK' 'INCO' 'HI' 'QHI'; K = COND M (MATE M 'KD' 2.); CL = BLOQ 'HI' A; T = K ET CL;"
+    assert play("$k MESS (EXTR (EXTR K 'COMP') 1) (EXTR (EXTR K 'COMP' 'DUAL') 1);") == "HI QHI"
+    assert play("$k U = EXTR T 'COMP'; V = EXTR T 'COMP' 'DUAL'; MESS (DIME U) (EXTR U 1) (EXTR U 2) (EXTR V 1) (EXTR V 2);") == "2 HI LX QHI FLX"
+    assert play("$k MESS (NBNO (EXTR T 'MAIL' 'NOMU')) (NBNO (EXTR T 'MAIL' 'MULT'));") == "4 1"
+}

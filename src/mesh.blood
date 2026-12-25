@@ -287,6 +287,8 @@ pub struct Geometry {
     blurs: Map<u64, Vec3>
     /// Where that doubt comes from, for the few points that can tell.
     origins: Map<u64, Origin>
+    /// The points made to carry a Lagrange multiplier (`BLOQ`, `RELA`).
+    multipliers: Set<u64>
     /// Tags handed out so far.
     minted: u64 = 0
     /// The flux of each species of `MODE DIFFUSION`, by the name of its unknown. Where
@@ -302,7 +304,14 @@ struct Grain { x: u16, y: u16, z: u16 }
 /// A fraction of the last digit, so that rounding up adds next to nothing.
 pub const STEP: f64 = std.f64.EPSILON / 256.0
 
-pub fn Geometry.new() -> Geometry { Geometry { coords: [], density: [], alias: [], grains: [], blurs: Map.new(), origins: Map.new() } }
+pub fn Geometry.new() -> Geometry { Geometry { coords: [], density: [], alias: [], grains: [], blurs: Map.new(), origins: Map.new(), multipliers: Set.new() } }
+
+/// A point made for a multiplier and since merged by `ELIM` marks nothing: a matrix
+/// that still holds it says nothing of the survivor.
+pub fn Geometry.mark_multiplier(mut g: Geometry, id: u64) { if g.alias[id] == id { let _ = g.multipliers.insert(id) } }
+
+/// Whether `id` carries a multiplier. Merged by `ELIM`, it is what its survivor is.
+pub fn Geometry.is_multiplier(g: Geometry, id: u64) -> bool { g.multipliers.contains(g.rep(id)) }
 
 pub fn Geometry.origin(g: Geometry, id: u64) -> Origin {
     if g.origins.is_empty() { return Origin.none() }
@@ -407,6 +416,7 @@ pub fn Geometry.forget_from(mut g: Geometry, count: u64) {
     for id in count..g.coords.len() {
         let _ = g.blurs.remove(id)
         let _ = g.origins.remove(id)
+        let _ = g.multipliers.remove(id)
     }
     g.coords.truncate(count)
     g.density.truncate(count)

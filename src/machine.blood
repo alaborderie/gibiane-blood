@@ -133,6 +133,8 @@ fn Machine.define(mut m: Machine, name: str, move v: Value) {
         .Real(n) if n.tag == 0 && !n.written && n.error != 0.0 => Value.Real(algebra.Number { x: n.x, error: n.error, written: false, tag: m.geo.mint() }),
         other => other,
     }
+    // `REST` rebuilds a matrix without going through `BLOQ` or `RELA`.
+    m.note_multipliers(held)
     m.frames[top].vars.insert(name.clone(), held)
 }
 

@@ -1,0 +1,434 @@
+/// `EXTR` and `POSI`: reading items out of objects, and finding their positions.
+namespace run
+
+priv fn upper(w: str) -> str { syntax.four(std.text.ascii_upper_str(w)) }
+
+priv fn Args.index(mut a: Args, count: u64) -> u64 fails { fault.Fault } {
+    let i = a.positive()?
+    place_of(i, count, a)?
+}
+
+/// The 0-based place of the 1-based index `i` among `count`.
+priv fn place_of(i: u64, count: u64, a: Args) -> u64 fails { fault.Fault } {
+    if i > count { fail a.error(.Value, "indice $i hors limites (1 a $count)") }
+    i - 1
+}
+
+/// The 0-based places a LISTENTI names, all checked before anything is read.
+priv fn places(wanted: Vec<i64>, count: u64, a: Args) -> Vec<u64> fails { fault.Fault } {
+    let out: Vec<u64> = []
+    for i in wanted {
+        if i < 1 { fail a.error(.Value, "indice $i hors limites (1 a $count)") }
+        out.push(place_of(i.to_u64(), count, a)?)
+    }
+    out
+}
+
+/// The byte offset of each character of `text`, and its length.
+priv fn cuts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..text.len() { if text.is_char_boundary(i) { out.push(i) } }
+    out.push(text.len())
+    out
+}
+
+/// `EXTR mot i (j)` or `EXTR mot listenti`: characters counted from 1.
+priv fn substring(text: str, mut a: Args) -> Value fails { fault.Fault } {
+    let at = cuts(text)
+    let count = at.len() - 1
+    let out = ""
+    if a.opt_ints() is .Some(wanted) {
+        for k in places(wanted, count, a)? {
+            check_room(out.len(), at[k + 1] - at[k])?
+            out.push(text[at[k]..at[k + 1]])
+        }
+    } else {
+        let first = a.index(count)?
+        let past = if a.items.is_empty() { count } else { a.index(count)? + 1 }
+        if past <= first { fail a.error(.Value, "la derniere position precede la premiere") }
+        out.push(text[at[first]..at[past]])
+    }
+    .Word(out)
+}
+
+/// `EXTR mot ...`, when the word comes first and only integers follow it.
+priv fn Args.opens_substring(a: Args) -> bool {
+    if a.items.len() < 2 || a.items.len() > 3 || !(a.items[0] is .Word(_)) { return false }
+    for i in 1..a.items.len() {
+        if !(a.items[i] is .Int(_) || (i == 1 && a.items.len() == 2 && a.items[i] is .Ints(_))) { return false }
+    }
+    true
+}
+
+fn Machine.extract(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    if a.opens_substring() {
+        let text = a.word()?
+        return substring(text, mut a)?
+    }
+    for i in 0..a.items.len() {
+        // The object to read may stand after the component name.
+        if a.items[i] is .Reals(_) | .Ints(_) | .Words(_) | .Nodal(_) | .Element(_) | .Evolution(_) | .Stiffness(_) | .Model(_) {
+            let .Some(source) = a.items.try_remove(i) else { break }
+            return m.extract_from(source, mut a)?
+        }
+    }
+    fail a.error(.Type, "LISTREEL, LISTENTI, LISTMOTS, MOT, CHPOINT, MCHAML, EVOLUTIO, RIGIDITE ou MMODEL attendu")
+}
+
+priv fn Machine.extract_from(m: Machine, source: Value, mut a: Args) -> Value fails { fault.Fault } {
+    match source {
+        .Reals(xs) => {
+            if a.opt_ints() is .Some(wanted) {
+                let out = algebra.Reals.new()
+                for k in places(wanted, xs.len(), a)? { out.push(xs.at(k)) }
+                return .Reals(out)
+            }
+            .Real(xs.at(a.index(xs.len())?))
+        },
+        .Ints(xs) => {
+            if a.opt_ints() is .Some(wanted) { return .Ints(places(wanted, xs.len(), a)?.map { k => xs[k] }) }
+            .Int(xs[a.index(xs.len())?])
+        },
+        .Words(xs) => {
+            if a.opt_ints() is .Some(wanted) { return .Words(places(wanted, xs.len(), a)?.map { k => xs[k].clone() }) }
+            .Word(xs[a.index(xs.len())?].clone())
+        },
+        .Nodal(f) => m.from_chpoint(f, mut a)?,
+        .Element(f) => from_mchaml(f, mut a)?,
+        .Evolution(e) => from_evolution(e, mut a)?,
+        .Stiffness(k) => m.from_stiffness(k, mut a)?,
+        .Model(q) => {
+            let word = a.word()?
+            if upper(word) != "MAIL" || a.flag("FROT") { fail a.error(.Unsupported, "d'un MMODEL, seul 'MAIL' sans 'FROT' s'extrait") }
+            .Mesh(union_of(q.zones.map { z => z.part.clone() }))
+        },
+        _ => fail a.error(.Type, "extraction impossible dans un ${source.type_name()}"),
+    }
+}
+
+/// The elements of several parts, each held once.
+priv fn union_of(parts: Vec<mesh.Part>) -> mesh.Mesh {
+    let out = mesh.empty("DEFA")
+    let seen: Set<str> = Set.new()
+    for p in parts {
+        let size = p.shape.size()
+        let at: Option<u64> = .None
+        for i in 0..out.parts.len() { if out.parts[i].shape == p.shape { at = .Some(i) } }
+        if at is .None { out.parts.push(mesh.Part { shape: p.shape, conn: [] }) }
+        let i = at ?? out.parts.len() - 1
+        for e in 0..p.count() {
+            let key = "${p.shape.name()}"
+            for k in 0..size { key.push(" ${p.conn[e * size + k]}") }
+            if !seen.insert(key) { continue }
+            for k in 0..size { out.parts[i].conn.push(p.conn[e * size + k]) }
+        }
+    }
+    out
+}
+
+priv fn Machine.from_chpoint(m: Machine, f: fem.NodalField, mut a: Args) -> Value fails { fault.Fault } {
+    let comp = a.word()?.trim().clone()
+    let asked = upper(comp)
+    // `'VALE' comp` is the list form; a lone `'VALE'` names a component.
+    if asked == "VALE" && (a.items.any { v => v is .Word(_) }) { return m.field_values(f, mut a)? }
+    if a.opt_point() is .Some(p) {
+        let .Some(v) = f.number(m.geo, comp, p) else { fail a.error(.Value, "composante '$comp' absente du CHPOINT au noeud ${m.geo.rep(p) + 1}") }
+        return .Real(v)
+    }
+    match asked {
+        "COMP" => {
+            let names: Vec<str> = []
+            for p in f.parts { names.push(p.comp.clone()) }
+            .Words(names)
+        },
+        "MAIL" => {
+            let physical = a.flag("NOMU")
+            let conn: Vec<u64> = []
+            // The point tells, not the component: `NOMC` renames either kind.
+            for p in f.parts {
+                for id in p.nodes { if !physical || !m.geo.is_multiplier(id) { conn.push(id) } }
+            }
+            let all = mesh.of_part(.Poi1, move conn)
+            .Mesh(mesh.of_part(.Poi1, all.nodes(m.geo)))
+        },
+        "NATU" | "TITR" | "TYPE" => fail a.error(.Unsupported, "'$comp' : la nature, le titre et le type d'un CHPOINT ne sont pas conserves"),
+        _ => fail a.error(.Type, "POINT attendu pour lire '$comp' dans un CHPOINT"),
+    }
+}
+
+/// The component names of an element field, each once.
+priv fn field_names(f: fem.ElementField) -> Vec<str> {
+    let out: Vec<str> = []
+    for z in f.zones { for c in z.comps { if !out.contains(c) { out.push(c.clone()) } } }
+    out
+}
+
+/// `comp zone element point`, `'VALE' comp`, `'COMP'` or `'MAIL'`.
+priv fn from_mchaml(f: fem.ElementField, mut a: Args) -> Value fails { fault.Fault } {
+    let comp = a.word()?.trim().clone()
+    let asked = upper(comp)
+    if a.items.is_empty() {
+        if asked == "COMP" { return .Words(field_names(f)) }
+        if asked == "MAIL" { return .Mesh(union_of(f.zones.map { z => z.part.clone() })) }
+    }
+    if asked == "VALE" && a.items.len() == 1 && a.items[0] is .Word(_) {
+        let wanted = a.word()?
+        let out = algebra.Reals.new()
+        let found = false
+        // Zones in turn, then elements, the points running fastest.
+        for z in f.zones {
+            for c in 0..z.comps.len() {
+                if z.comps[c] != wanted { continue }
+                found = true
+                for k in 0..(z.part.count() * z.points) {
+                    check_room(out.len(), 1)?
+                    out.push(z.number(k, c))
+                }
+            }
+        }
+        if !found { fail a.error(.Value, "composante '$wanted' absente du MCHAML (presentes : ${std.text.join(field_names(f), ", ")})") }
+        return .Reals(out)
+    }
+    let zone = a.index(f.zones.len())?
+    let z = f.zones[zone].clone()
+    let element = a.index(z.part.count())?
+    let point = a.index(z.points)?
+    for c in 0..z.comps.len() {
+        if z.comps[c] == comp { return .Real(z.number(element * z.points + point, c)) }
+    }
+    fail a.error(.Value, "composante '$comp' absente du MCHAML (presentes : ${std.text.join(z.comps, ", ")})")
+}
+
+/// The number of the curve an attribute is read from, optional with one curve.
+priv fn Args.curve_number(mut a: Args, count: u64) -> u64 fails { fault.Fault } {
+    if !a.items.is_empty() { return a.index(count)? }
+    if count != 1 { fail a.error(.Value, "$count courbes : donner le numero de la courbe") }
+    0
+}
+
+/// `'ABSC'`, `'ORDO'`, `'COUR'`, `'COUL'`, `'LEGX'`, `'LEGY'`, or the name of a list.
+priv fn from_evolution(e: curve.Evolution, mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    let count = e.curves.len()
+    match upper(word) {
+        "COUR" => {
+            let chosen: Vec<curve.Curve> = []
+            if a.opt_ints() is .Some(wanted) {
+                if wanted.is_empty() { fail a.error(.Value, "liste de numeros de courbes vide") }
+                for k in places(wanted, count, a)? { chosen.push(e.curves[k].clone()) }
+            } else if a.opt_word() is .Some(name) {
+                for c in e.curves { if c.x_name == name || c.y_name == name { chosen.push(c.clone()) } }
+                if chosen.is_empty() { fail a.error(.Value, "aucune courbe de nom '$name' dans l'EVOLUTIO") }
+            } else {
+                chosen.push(e.curves[a.index(count)?].clone())
+            }
+            return .Evolution(curve.Evolution { curves: chosen })
+        },
+        "ABSC" | "ORDO" => {
+            let c = e.curves[if a.items.is_empty() { 0 } else { a.index(count)? }].clone()
+            return .Reals(if upper(word) == "ABSC" { c.xs } else { c.ys })
+        },
+        "COUL" => {
+            if a.items.is_empty() { return .Words(e.curves.map { c => c.color.clone() }) }
+            return .Word(e.curves[a.index(count)?].color.clone())
+        },
+        "LEGX" => return .Word(e.curves[a.curve_number(count)?].x_name.clone()),
+        "LEGY" => return .Word(e.curves[a.curve_number(count)?].y_name.clone()),
+        _ => {},
+    }
+    for c in e.curves {
+        if c.x_name == word { return .Reals(c.xs.clone()) }
+        if c.y_name == word { return .Reals(c.ys.clone()) }
+    }
+    fail a.error(.Value, "aucune liste '$word' dans l'EVOLUTIO")
+}
+
+/// The unknowns of a matrix (or their duals), in the order it first uses them.
+priv fn unknowns(k: fem.Stiffness, dual: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let dofs: Vec<fem.Dof> = []
+    for b in k.blocks { dofs.append_copy(b.dofs) }
+    for c in k.constraints { dofs.push(c.dof) }
+    for r in k.relations { for t in r.terms { dofs.push(t.dof) } }
+    for d in dofs {
+        let name = if dual { d.dual() } else { d.primal() }
+        if !out.contains(name) { out.push(name.clone()) }
+    }
+    if !k.constraints.is_empty() || !k.relations.is_empty() { out.push(if dual { fem.IMPOSED.clone() } else { fem.MULTIPLIER.clone() }) }
+    out
+}
+
+/// `'MAIL' ('NOMU'|'MULT')` or `'COMP' ('DUAL')`.
+priv fn Machine.from_stiffness(m: Machine, k: fem.Stiffness, mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    match upper(word) {
+        "COMP" => .Words(unknowns(k, a.flag("DUAL"))),
+        "MAIL" => {
+            let physical = a.flag("NOMU")
+            let multipliers = a.flag("MULT")
+            if physical && multipliers { fail a.error(.Value, "'NOMU' et 'MULT' s'excluent") }
+            let all: Vec<u64> = []
+            for b in k.blocks { all.append_copy(b.nodes) }
+            for c in k.constraints {
+                all.push(c.node)
+                all.push(c.multiplier)
+            }
+            for r in k.relations {
+                for t in r.terms { all.push(t.node) }
+                all.push(r.multiplier)
+            }
+            let conn: Vec<u64> = []
+            for p in mesh.of_part(.Poi1, move all).nodes(m.geo) {
+                if (physical && m.geo.is_multiplier(p)) || (multipliers && !m.geo.is_multiplier(p)) { continue }
+                conn.push(p)
+            }
+            .Mesh(mesh.of_part(.Poi1, move conn))
+        },
+        _ => fail a.error(.Unsupported, "d'une RIGIDITE, seuls 'MAIL' et 'COMP' s'extraient, pas '$word'"),
+    }
+}
+
+// ---------------------------------------------------------------- POSI
+
+/// A number looked for among reals. An integer keeps in `rest` what its real `x`
+/// rounds off above 2^53.
+@derive(Copy)
+priv struct Sought { x: f64, rest: f64, whole: bool }
+
+priv fn sought(n: i64) -> Sought {
+    let x = n.to_f64()
+    // 2^63, the real of the largest integers, is not one.
+    let rest = if x >= 9223372036854775808.0 { n - 9223372036854775807 - 1 } else { n - x.to_i64() }
+    Sought { x, rest: rest.to_f64(), whole: true }
+}
+
+/// Equal to the last few bits, whatever the size of the numbers, or within `tol`.
+/// The distance of an integer is taken exactly.
+priv fn matches(a: f64, b: Sought, tol: Option<f64>) -> bool {
+    let bound = tol ?? 4.0 * std.f64.EPSILON * std.f64.max(a.abs(), b.x.abs())
+    if !b.whole { return (tol is .None && a == b.x) || (a - b.x).abs() <= bound }
+    let d = algebra.Exact.of(b.x).minus(algebra.Exact.of(a)).plus(algebra.Exact.of(b.rest))
+    let far = if d.round() < 0.0 { d.by(-1.0) } else { d }
+    far.minus(algebra.Exact.of(bound)).round() <= 0.0
+}
+
+/// A word of a LISTMOTS as it is compared: trailing blanks do not count.
+priv fn compared(w: str, any_case: bool) -> str {
+    let end = w.len()
+    while end > 0 && w.byte(end - 1) == 0x20 { end -= 1 }
+    let kept = w[0..end].clone()
+    if any_case { std.text.ascii_upper_str(kept).clone() } else { kept }
+}
+
+/// The points of a mesh of POI1, each as the point `ELIM` left of it.
+priv fn Machine.listed_points(m: Machine, q: mesh.Mesh, a: Args) -> Vec<u64> fails { fault.Fault } {
+    let out: Vec<u64> = []
+    for p in q.parts {
+        if p.shape != .Poi1 { fail a.error(.Value, "MAILLAGE de POI1 attendu, pas de ${p.shape.name()}") }
+        for id in p.conn { out.push(m.geo.rep(id)) }
+    }
+    out
+}
+
+/// The 1-based position of each of `wanted` in `pool`, 0 when absent.
+priv fn firsts(wanted: Vec<str>, pool: Vec<str>) -> Vec<i64> {
+    let at: Map<str, i64> = Map.new()
+    for i in 0..pool.len() {
+        if !at.contains(pool[i]) { at.insert(pool[i].clone(), i.to_i64() + 1) }
+    }
+    wanted.map { w => at.lookup(w) ?? 0 }
+}
+
+/// Every 1-based position that `hits` marks.
+priv fn every(hits: Vec<bool>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..hits.len() { if hits[i] { out.push(i.to_i64() + 1) } }
+    out
+}
+
+/// What `POSI` answers: one position, or a list of them.
+priv fn answered(one: bool, move found: Vec<i64>) -> Value {
+    if one { .Int(found[0]) } else { .Ints(found) }
+}
+
+/// `POSI item 'DANS' list (tolerance) ('NOCA') ('TOUS')`.
+fn Machine.position(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let written = a.items.len() >= 3 && match a.items[1] { .Word(w) => upper(w) == "DANS", _ => false }
+    if !written { fail a.error(.Type, "syntaxe attendue : POSI objet 'DANS' liste") }
+    let item = a.any()?
+    let _ = a.any()?
+    let pool = a.any()?
+    let all = a.flag("TOUS")
+    let single = item is .Int(_) | .Real(_) | .Word(_) | .Point(_)
+    if all && !single { fail a.error(.Value, "'TOUS' cherche un seul objet, pas ${item.type_name()}") }
+    match pool {
+        .Ints(xs) => {
+            let wanted: Vec<i64> = match item {
+                .Int(n) => [n],
+                .Ints(ns) => ns,
+                v => fail a.error(.Type, "ENTIER ou LISTENTI a chercher dans un LISTENTI, pas ${v.type_name()}"),
+            }
+            if all { return .Ints(every(xs.map { x => x == wanted[0] })) }
+            answered(single, firsts(wanted.map { n => "$n" }, xs.map { n => "$n" }))
+        },
+        .Reals(xs) => {
+            let wanted: Vec<Sought> = match item {
+                .Reals(ys) => ys.values.map { x => Sought { x, rest: 0.0, whole: false } },
+                .Int(n) => [sought(n)],
+                v => {
+                    let .Some(x) = v.known() else { fail a.error(.Type, "FLOTTANT ou LISTREEL a chercher dans un LISTREEL, pas ${v.type_name()}") }
+                    [Sought { x: x.x, rest: 0.0, whole: false }]
+                },
+            }
+            let tol = a.opt_real()
+            if tol is .Some(t) && !(t > 0.0 && t.is_finite()) { fail a.error(.Value, "tolerance strictement positive et finie attendue (valeur : $t)") }
+            if all { return .Ints(every(Vec.from_fn(xs.len()) { i => matches(xs.values[i], wanted[0], tol) })) }
+            let found: Vec<i64> = []
+            for x in wanted {
+                let at: i64 = 0
+                for i in 0..xs.len() {
+                    if matches(xs.values[i], x, tol) {
+                        at = i.to_i64() + 1
+                        break
+                    }
+                }
+                found.push(at)
+            }
+            answered(single, move found)
+        },
+        .Words(xs) => {
+            let any_case = a.flag("NOCA")
+            let wanted: Vec<str> = match item {
+                .Word(w) => [w],
+                .Words(ws) => ws,
+                v => fail a.error(.Type, "MOT ou LISTMOTS a chercher dans un LISTMOTS, pas ${v.type_name()}"),
+            }
+            let keys = wanted.map { w => compared(w, any_case) }
+            let held = xs.map { w => compared(w, any_case) }
+            if all { return .Ints(every(held.map { w => w == keys[0] })) }
+            answered(single, firsts(keys, held))
+        },
+        .Word(text) => {
+            let any_case = a.flag("NOCA")
+            let .Word(w) = item else { fail a.error(.Type, "MOT a chercher dans un MOT, pas ${item.type_name()}") }
+            if w.is_empty() { fail a.error(.Value, "mot a chercher vide") }
+            let (part, whole) = if any_case { (std.text.ascii_upper_str(w).clone(), std.text.ascii_upper_str(text).clone()) } else { (w.clone(), text.clone()) }
+            // Positions count characters; occurrences may overlap.
+            let at = cuts(whole)
+            let found = every(Vec.from_fn(at.len() - 1) { i => whole[at[i]..whole.len()].starts_with(part) })
+            if all { return .Ints(found) }
+            .Int(if found.is_empty() { 0 } else { found[0] })
+        },
+        .Mesh(q) => {
+            let held = m.listed_points(q, a)?
+            let wanted: Vec<u64> = match item {
+                .Point(p) => [m.geo.rep(p)],
+                .Mesh(r) => m.listed_points(r, a)?,
+                v => fail a.error(.Type, "POINT ou MAILLAGE a chercher dans un MAILLAGE, pas ${v.type_name()}"),
+            }
+            if all { return .Ints(every(held.map { p => p == wanted[0] })) }
+            answered(single, firsts(wanted.map { p => "$p" }, held.map { p => "$p" }))
+        },
+        v => fail a.error(.Type, "LISTENTI, LISTREEL, LISTMOTS, MOT ou MAILLAGE attendu apres 'DANS', pas ${v.type_name()}"),
+    }
+}

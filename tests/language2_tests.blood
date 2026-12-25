@@ -51,7 +51,7 @@ test "curves: lists back, interpolation and integral" {
     assert play("E = EVOL MANU (PROG 1. 2.) (PROG 1.);") == "VALEUR 1"
     assert play("Y = IPOL 1. (PROG 0. 2. 1.) (PROG 1. 2. 3.);") == "VALEUR 1"
     assert play("Y = IPOL 1. (PROG) (PROG);") == "VALEUR 1"
-    assert play("E = EVOL 'CHPO' (PROG 1.);") == "NON SUPPORTE 1"
+    assert play("E = EVOL 'TEMP' (PROG 1.);") == "NON SUPPORTE 1"
 }
 
 test "INSE and ENLE count from 1" {

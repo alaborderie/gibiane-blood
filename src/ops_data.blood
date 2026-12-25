@@ -1,4 +1,4 @@
-/// Directives, numbers, lists, tables, strings and field extraction.
+/// Directives, numbers, lists, tables, strings and component selection.
 namespace run
 
 fn write(text: str) needs { std.sys.Stdio } fails { fault.Fault } {
@@ -829,80 +829,4 @@ priv fn extremum(largest: bool, mut a: Args) -> Value fails { fault.Fault } {
     }
     let .Some(one) = best else { fail a.error(.Value, "aucune valeur a comparer") }
     .Real(if doubt == 0.0 { one } else { algebra.Number.within(one.x, one.gap() + doubt) })
-}
-
-priv fn Args.index(mut a: Args, count: u64) -> u64 fails { fault.Fault } {
-    let i = a.positive()?
-    if i > count { fail a.error(.Value, "indice $i hors limites (1 a $count)") }
-    i - 1
-}
-
-priv fn Machine.extract(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
-    for i in 0..a.items.len() {
-        // The object to read may stand after the component name.
-        if a.items[i] is .Reals(_) | .Ints(_) | .Words(_) | .Nodal(_) | .Element(_) | .Evolution(_) {
-            let .Some(source) = a.items.try_remove(i) else { break }
-            return m.extract_from(source, mut a)?
-        }
-    }
-    fail a.error(.Type, "LISTREEL, LISTENTI, LISTMOTS, CHPOINT, MCHAML ou EVOLUTIO attendu")
-}
-
-priv fn Machine.extract_from(m: Machine, source: Value, mut a: Args) -> Value fails { fault.Fault } {
-    match source {
-        .Reals(xs) => .Real(xs.at(a.index(xs.len())?)),
-        .Ints(xs) => .Int(xs[a.index(xs.len())?]),
-        .Words(xs) => .Word(xs[a.index(xs.len())?].clone()),
-        .Nodal(f) => {
-            let comp = a.word()?.trim().clone()
-            // `'VALE' comp` is the list form; a lone `'VALE'` names a component.
-            let listed = syntax.four(std.text.ascii_upper_str(comp)) == "VALE" && a.items.any { v => v is .Word(_) }
-            if listed { return m.field_values(f, mut a)? }
-            if a.opt_point() is .Some(p) {
-                let .Some(v) = f.number(m.geo, comp, p) else { fail a.error(.Value, "composante '$comp' absente du CHPOINT au noeud ${m.geo.rep(p) + 1}") }
-                return .Real(v)
-            }
-            match comp {
-                "COMP" => {
-                    let names: Vec<str> = []
-                    for p in f.parts { names.push(p.comp.clone()) }
-                    .Words(names)
-                },
-                "MAIL" => {
-                    let conn: Vec<u64> = []
-                    for p in f.parts { conn.append_copy(p.nodes) }
-                    let all = mesh.of_part(.Poi1, move conn)
-                    .Mesh(mesh.of_part(.Poi1, all.nodes(m.geo)))
-                },
-                _ => fail a.error(.Type, "POINT attendu pour lire '$comp' dans un CHPOINT"),
-            }
-        },
-        .Element(f) => {
-            let comp = a.word()?.trim().clone()
-            let zone = a.index(f.zones.len())?
-            let z = f.zones[zone].clone()
-            let element = a.index(z.part.count())?
-            let point = a.index(z.points)?
-            for c in 0..z.comps.len() {
-                if z.comps[c] == comp { return .Real(z.number(element * z.points + point, c)) }
-            }
-            fail a.error(.Value, "composante '$comp' absente du MCHAML (presentes : ${std.text.join(z.comps, ", ")})")
-        },
-        .Evolution(e) => {
-            // ABSC or ORDO, or the name of a list; then the number of the curve.
-            let word = a.word()?
-            let kind = syntax.four(std.text.ascii_upper_str(word))
-            if kind == "COUR" { return .Evolution(curve.Evolution { curves: [e.curves[a.index(e.curves.len())?].clone()] }) }
-            if kind is "ABSC" | "ORDO" {
-                let c = e.curves[if a.items.is_empty() { 0 } else { a.index(e.curves.len())? }].clone()
-                return .Reals(if kind == "ABSC" { c.xs } else { c.ys })
-            }
-            for c in e.curves {
-                if c.x_name == word { return .Reals(c.xs.clone()) }
-                if c.y_name == word { return .Reals(c.ys.clone()) }
-            }
-            fail a.error(.Value, "aucune liste '$word' dans l'EVOLUTIO")
-        },
-        _ => fail a.error(.Type, "extraction impossible dans un ${source.type_name()}"),
-    }
 }

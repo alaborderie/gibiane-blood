@@ -22,6 +22,11 @@
 /// the unknown and of the flux of each. A field or a loading has only one of the two:
 /// without the other, `REST` could give it to another species.
 ///
+/// When some points written carry a Lagrange multiplier, `multipliers n` and their
+/// ranks stand before `tables`, each rank once in the file. `EXTR ... 'NOMU'` tells
+/// such a point from a physical one, also in a field saved without its matrix. A
+/// file without them gets the marks from the matrices it holds.
+///
 /// Ranks run over the whole file, so a later section shares the points and
 /// tables of an earlier one. A labeled `SAUV` adds a section to the file that
 /// this run has written with labels; otherwise it starts the file afresh.
@@ -33,6 +38,8 @@ const MAGIC: str = "GIBIANE-BLOOD-SAUV-V1"
 const START: str = "start"
 /// Before the species a section names.
 const SPECIES: str = "species"
+/// Before the points of a section that carry a multiplier.
+const MULTIPLIERS: str = "multipliers"
 /// Lines around lines around a surface: `COTE` needs one level.
 const MAX_BORDERS: u64 = 8
 /// Points per element and components of a field.
@@ -432,9 +439,10 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
 
 /// One section, from `space` to `end`: the named objects with all they refer
 /// to. `known` holds the records of the points of earlier sections, which `s`
-/// already numbers; it is empty for the first. A `labeled` section also tells
-/// which of them changed, and numbers its tables.
-priv fn Machine.section(m: Machine, named: Vec<(str, Value)>, mut s: Saver, known: Vec<str>, labeled: bool) -> std.bytes.Bytes {
+/// already numbers; it is empty for the first. `marked` holds the ranks those
+/// sections list as multiplier points. A `labeled` section also tells which of
+/// the earlier points changed, and numbers its tables.
+priv fn Machine.section(m: Machine, named: Vec<(str, Value)>, mut s: Saver, known: Vec<str>, marked: Set<u64>, labeled: bool) -> std.bytes.Bytes {
     let updates = std.bytes.Bytes.new()
     let changed: u64 = 0
     for rank in 0..known.len() {
@@ -484,9 +492,23 @@ priv fn Machine.section(m: Machine, named: Vec<(str, Value)>, mut s: Saver, know
     }
     out.push_str("points ${s.point_count - known.len()}\n")
     out.push_bytes(s.geo_points.view_of())
+    let multipliers: Vec<u64> = []
+    for rank in 0..s.point_count {
+        let id = s.ids[rank]
+        // A point merged by `ELIM` is what its survivor is.
+        if !marked.contains(rank) && m.geo.rep(id) == id && m.geo.is_multiplier(id) { multipliers.push(rank) }
+    }
     if labeled {
         out.push_str("updates $changed\n")
         out.push_bytes(updates.view_of())
+    }
+    if !multipliers.is_empty() {
+        put_word(mut out, MULTIPLIERS)
+        put_count(mut out, multipliers.len())
+        for rank in multipliers { put_count(mut out, rank) }
+        out.push_byte('\n')
+    }
+    if labeled {
         out.push_str("tables ${s.table_ids.len()} ${s.used.len()}\n")
     } else {
         out.push_str("tables ${s.used.len()}\n")
@@ -519,6 +541,8 @@ struct Snapshot {
     objects: Vec<(str, Value)>
     /// The species named anywhere in it.
     fluxes: Map<str, str>
+    /// The ranks listed as points that carry a multiplier.
+    multipliers: Set<u64>
     /// The labels of the sections read, in order; none for a plain snapshot.
     labels: Vec<str>
     /// Where the last record of each point stands in the file.
@@ -1171,6 +1195,17 @@ priv fn Reader.section(mut r: Reader, mut found: Snapshot, labeled: bool) fails 
             r.merged.insert(r.point_base + i, r.point_base + of)
         }
     }
+    r.skip()
+    if r.src[r.pos..].starts_with(MULTIPLIERS) {
+        r.expect(MULTIPLIERS)?
+        let count = r.length()?
+        if count == 0 { fail r.bad("liste de multiplicateurs vide") }
+        for _ in 0..count {
+            let rank = r.below(total, "point")?
+            if !found.multipliers.insert(rank) { fail r.bad("multiplicateur repete") }
+            if found.points[rank].alias is .Some(_) { fail r.bad("multiplicateur sur un point fondu dans un autre") }
+        }
+    }
     if n + changed > 0 {
         if dim == 0 { fail r.bad("points sans dimension d'espace") }
         if found.dim != 0 && found.dim != dim { fail r.bad("dimensions d'espace differentes selon les sections") }
@@ -1235,7 +1270,7 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64, unt
     if !src.starts_with(header) { fail fault.of(.Value, "REST : en-tete '$MAGIC' attendu (les fichiers .sauv de Cast3M ne sont pas lus)") }
     if !src.ends_with("\nend\n") { fail fault.of(.Value, "REST : fichier tronque, fin 'end' absente") }
     let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new(), fluxes: Map.new() }
-    let found = Snapshot { dim: 0, plane: .Strain, points: [], tables: [], objects: [], fluxes: Map.new(), labels: [], spans: [] }
+    let found = Snapshot { dim: 0, plane: .Strain, points: [], tables: [], objects: [], fluxes: Map.new(), multipliers: Set.new(), labels: [], spans: [] }
     r.skip()
     if src[r.pos..].starts_with("sections") {
         r.expect("sections")?
@@ -1385,6 +1420,7 @@ priv fn Machine.appended(m: Machine, named: Vec<(str, Value)>, label: str) -> (s
     let body = ""
     let count: u64 = 0
     let known: Vec<str> = []
+    let marked: Set<u64> = Set.new()
     if m.environment.lookup("$key\ntext") is .Some(kept) {
         let disk = data_bytes(m.out_dir, m.sauv_file) catch {
             fault.Fault { kind, line, msg } => fail fault.at(kind, line, msg.replace("LIRE : ", "SAUV : ")),
@@ -1395,11 +1431,12 @@ priv fn Machine.appended(m: Machine, named: Vec<(str, Value)>, label: str) -> (s
         if old.labels.contains(label) { fail fault.of(.Value, "SAUV : l'etiquette '$label' est deja dans '${m.sauv_file}'") }
         count = old.labels.len()
         for (from, to) in old.spans { known.push(kept[from..to].trim().clone()) }
+        for rank in 0..known.len() { if old.multipliers.contains(rank) { let _ = marked.insert(rank) } }
         s = Saver.resume(m.environment.lookup("$key\nids") ?? "0 0 0")
         let start = "$MAGIC\nsections $count\n"
         body = kept[start.len()..].clone()
     }
-    let added = m.section(named, mut s, known, true)
+    let added = m.section(named, mut s, known, marked, true)
     let out = std.bytes.Bytes.new()
     out.push_str("$MAGIC\nsections ${count + 1}\n")
     out.push_str(body)
@@ -1429,7 +1466,7 @@ fn Machine.save(mut m: Machine, items: Vec<syntax.Expr>) -> Vec<Value> needs { s
     } else {
         let s = Saver.new()
         out.push_str("$MAGIC\n")
-        out.push_bytes(m.section(named, mut s, [], false).view_of())
+        out.push_bytes(m.section(named, mut s, [], Set.new(), false).view_of())
     }
     if out.len() > MAX_DATA_BYTES { fail fault.of(.Limit, "SAUV : plus de $MAX_DATA_BYTES octets, REST ne pourrait pas relire le fichier") }
     // What `REST` would refuse is not written.
@@ -1535,6 +1572,10 @@ pub fn Machine.restore(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails {
     // A later section may merge a point into one that comes after it.
     for i in 0..found.points.len() {
         if found.points[i].alias is .Some(of) { mesh.fuse(mut m.geo, base + of, base + i) }
+    }
+    // A point merged since it was listed is what its survivor is.
+    for i in 0..found.points.len() {
+        if found.multipliers.contains(i) && found.points[i].alias is .None { m.geo.mark_multiplier(base + i) }
     }
     for t in found.tables { m.tables.push(t.clone()) }
     for (name, v) in found.objects { m.define(name, v.clone()) }

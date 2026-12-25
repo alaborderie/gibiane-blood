@@ -53,46 +53,239 @@ fn check_curve(xs: algebra.Reals, ys: algebra.Reals, a: Args) fails { fault.Faul
 }
 
 pub fn function_of(op: Operator, mut a: Args) -> Value fails { fault.Fault } {
-    match op {
-        .Evol => .Evolution(by_lists(mut a)?),
-        .Ipol => interpolated(mut a)?,
-        _ => {
-            let .Some(e) = a.opt_evolution() else { fail a.error(.Type, "EVOLUTIO attendu") }
-            let areas = algebra.Reals.new()
-            for c in e.curves { areas.push(c.integral()) }
-            if areas.len() == 1 { .Real(areas.at(0)) } else { .Reals(areas) }
-        },
+    if op is .Ipol { return interpolated(mut a)? }
+    let .Some(e) = a.opt_evolution() else { fail a.error(.Type, "EVOLUTIO attendu") }
+    let areas = algebra.Reals.new()
+    for c in e.curves { areas.push(c.integral()) }
+    if areas.len() == 1 { .Real(areas.at(0)) } else { .Reals(areas) }
+}
+
+/// `EVOL (colour) 'MANU'`, `'CHPO'` or `'COMP'`.
+pub fn Machine.evolution(mut m: Machine, mut a: Args) -> curve.Evolution fails { fault.Fault } {
+    let color = "DEFA"
+    loop {
+        let .Some(word) = a.opt_word() else { fail a.error(.Type, "mot-cle MANU, CHPO ou COMP attendu") }
+        match syntax.four(std.text.ascii_upper_str(word)) {
+            "MANU" => return by_lists(color, mut a)?,
+            "CHPO" => return m.along_line(color, mut a)?,
+            "COMP" => return complex_pair(color, mut a)?,
+            "TEMP" | "SOLU" | "RECO" | "PJBA" => fail a.error(.Unsupported, "option '$word' (disponibles : MANU, CHPO, COMP)"),
+            other => color = other,
+        }
     }
 }
 
-/// `EVOL (colour) 'MANU' ('TYPE' word) (name) xs (name) ys`
-priv fn by_lists(mut a: Args) -> curve.Evolution fails { fault.Fault } {
-    let color = "DEFA"
+/// The next argument, reduced to four characters, when it is a word that no
+/// list follows: a word right before a list is the name of that list.
+priv fn Args.keyword(a: Args) -> str {
+    if a.items.len() < 2 || a.items[1] is .Reals(_) | .Ints(_) { return "" }
+    match a.items[0] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)).clone(), _ => "" }
+}
+
+/// `(name) list`, a LISTENTI read as reals.
+priv fn Args.series(mut a: Args) -> (str, algebra.Reals) fails { fault.Fault } {
+    let v = a.any()?
+    let name = ""
+    if v is .Word(w) {
+        name = w.clone()
+        v = a.any()?
+    }
+    match v {
+        .Reals(xs) => (name, xs),
+        .Ints(ns) => {
+            let xs = algebra.Reals.new()
+            for n in ns {
+                let .Some(x) = Value.Int(n).known() else { fail a.error(.Type, "nombre attendu") }
+                xs.push(x)
+            }
+            (name, xs)
+        },
+        .Words(_) => fail a.error(.Unsupported, "courbe de mots (LISTMOTS)"),
+        other => fail a.error(.Type, "LISTREEL ou LISTENTI attendu, pas ${other.type_name()}"),
+    }
+}
+
+priv fn same_length(x: algebra.Reals, y: algebra.Reals, a: Args) fails { fault.Fault } {
+    if x.len() != y.len() { fail a.error(.Value, "listes de longueurs differentes (${x.len()} et ${y.len()})") }
+}
+
+/// The values a drawing option takes, as words or numbered from 1.
+priv fn drawings(key: str) -> Vec<str> {
+    match key {
+        "STYL" => ["LIGN", "TIRR", "TIRC", "TIRL", "TIRM", "POIN", "NOLI"],
+        "MARQ" => ["CROI", "PLUS", "MOIN", "BARR", "ETOI", "CARR", "LOSA", "ROND", "TRID", "TRIU", "TRIL", "TRIR", "NOMA"],
+        "TAIL" => ["XS", "S", "M", "L", "XL"],
+        _ => [],
+    }
+}
+
+/// `'MANU' (options) (name) xs (name) ys`. Types, legends and drawing styles
+/// are read, checked and not kept.
+priv fn by_lists(color: str, mut a: Args) -> curve.Evolution fails { fault.Fault } {
     loop {
-        let .Some(word) = a.opt_word() else { fail a.error(.Type, "mot-cle MANU attendu") }
-        let kind = syntax.four(std.text.ascii_upper_str(word))
-        if kind == "MANU" { break }
-        if kind is "CHPO" | "TEMP" | "COMP" | "SOLU" | "RECO" { fail a.error(.Unsupported, "option '$word' (disponible : MANU)") }
-        color = kind
-    }
-    if a.next_flag("TYPE") { let _ = a.word()? }
-    if a.next_flag("TITR") { let _ = a.word()? }
-    let names: Vec<str> = []
-    let lists: Vec<algebra.Reals> = []
-    for _ in 0..2 {
-        let v = a.any()?
-        let name = ""
-        if v is .Word(w) {
-            name = w.clone()
-            v = a.any()?
+        let key = a.keyword()
+        if !(key is "TYPE" | "TITR" | "LEGE" | "STYL" | "MARQ" | "TAIL") { break }
+        let _ = a.any()?
+        let value = a.any()?
+        let allowed = drawings(key)
+        match value {
+            .Word(w) => {
+                let word = syntax.four(std.text.ascii_upper_str(w))
+                if !allowed.is_empty() && !allowed.contains(word) { fail a.error(.Value, "'$key' : '$w' inconnu (${std.text.join(allowed, ", ")})") }
+            },
+            .Int(n) if !allowed.is_empty() => {
+                if n < 1 || n > allowed.len().to_i64() { fail a.error(.Value, "'$key' : numero $n hors limites (1 a ${allowed.len()})") }
+            },
+            _ => fail a.error(.Type, "valeur de '$key' attendue, pas ${value.type_name()}"),
         }
-        let .Reals(xs) = v.clone() else { fail a.error(.Type, "LISTREEL attendu, pas ${v.type_name()}") }
-        names.push(name)
-        lists.push(xs)
     }
-    if lists[0].len() != lists[1].len() { fail a.error(.Value, "listes de longueurs differentes (${lists[0].len()} et ${lists[1].len()})") }
+    let (x_name, xs) = a.series()?
+    let (y_name, ys) = a.series()?
+    same_length(xs, ys, a)?
     if a.flag("TITR") { let _ = a.word()? }
-    curve.Evolution { curves: [curve.Curve { color, x_name: names[0].clone(), y_name: names[1].clone(), xs: lists[0].clone(), ys: lists[1].clone() }] }
+    if a.flag("LEGE") { let _ = a.word()? }
+    curve.Evolution { curves: [curve.Curve { color: color.clone(), x_name, y_name, xs, ys }] }
+}
+
+/// `'COMP' ('REIM'|'MOPH') ('LEGE' t1 t2) (name) xs (name) y1 (name) y2`: the two
+/// curves of a complex function, on one abscissa.
+priv fn complex_pair(color: str, mut a: Args) -> curve.Evolution fails { fault.Fault } {
+    // A mode word is one even right before a list: the abscissa may be unnamed.
+    let mode: Option<str> = .None
+    loop {
+        let next = if a.items.is_empty() { "" } else { match a.items[0] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)).clone(), _ => "" } }
+        if next == "REIM" || next == "MOPH" {
+            let _ = a.any()?
+            if mode is .Some(first) { fail a.error(.Value, "un seul mode attendu, pas '$first' puis '$next'") }
+            mode = .Some(next)
+        } else if a.keyword() == "LEGE" {
+            let _ = a.any()?
+            let _ = a.word()?
+            let _ = a.word()?
+        } else {
+            break
+        }
+    }
+    let polar = mode is .Some("MOPH")
+    let names = if polar { ("Amp", "Pha") } else { ("Re", "Im") }
+    let (x_name, xs) = a.series()?
+    let (first, ys) = a.series()?
+    let (second, zs) = a.series()?
+    same_length(xs, ys, a)?
+    same_length(xs, zs, a)?
+    if polar {
+        for y in ys.values { if !(y >= 0.0) { fail a.error(.Value, "module negatif ou non defini : $y") } }
+    }
+    let one = curve.Curve { color: color.clone(), x_name: x_name.clone(), y_name: if first.is_empty() { names.0 } else { first }, xs: xs.clone(), ys }
+    curve.Evolution { curves: [one, curve.Curve { color: color.clone(), x_name, y_name: if second.is_empty() { names.1 } else { second }, xs, ys: zs }] }
+}
+
+/// The nodes of a line of SEG2 and SEG3 in the order it is walked, mid nodes
+/// included, from its first end as `Mesh.ends` tells it. A closed line comes
+/// back to where it starts.
+priv fn Machine.node_path(m: Machine, q: mesh.Mesh, a: Args) -> Vec<u64> fails { fault.Fault } {
+    let lines: Vec<Vec<u64>> = []
+    for p in q.parts {
+        if !(p.shape is .Seg2 | .Seg3) { fail a.error(.Value, "ligne de SEG2 ou SEG3 attendue, pas de ${p.shape.name()}") }
+        let size = p.shape.size()
+        for e in 0..p.count() { lines.push(Vec.from_fn(size) { k => m.geo.rep(p.conn[e * size + k]) }) }
+    }
+    if lines.is_empty() { fail a.error(.Value, "ligne vide") }
+    // Each end node, and the elements that meet there.
+    let meet: Map<u64, Vec<u64>> = Map.new()
+    for e in 0..lines.len() {
+        let line = lines[e].clone()
+        let (from, to) = (line[0], line[line.len() - 1])
+        if from == to { fail a.error(.Value, "element degenere au noeud ${from + 1}") }
+        for end in [from, to] {
+            let here = meet.lookup(end) ?? []
+            here.push(e)
+            if here.len() > 2 { fail a.error(.Value, "ligne branchee au noeud ${end + 1}") }
+            meet.insert(end, here)
+        }
+    }
+    let mids: Set<u64> = Set.new()
+    for line in lines {
+        if line.len() == 3 && (meet.contains(line[1]) || !mids.insert(line[1])) { fail a.error(.Value, "ligne branchee au noeud ${line[1] + 1}") }
+    }
+    // It starts where the other operators say the line does, on the first
+    // element that leaves that node.
+    let (start, _) = q.ends(m.geo)
+    let at_start = meet.lookup(start) ?? []
+    if at_start.is_empty() { fail a.error(.Value, "ligne non continue") }
+    let element = at_start[0]
+    if at_start.len() == 2 && lines[element][0] != start && lines[at_start[1]][0] == start { element = at_start[1] }
+    let out: Vec<u64> = [start]
+    let walked: Vec<bool> = Vec.filled(lines.len(), false)
+    let at = start
+    let count: u64 = 0
+    loop {
+        walked[element] = true
+        count += 1
+        let line = lines[element].clone()
+        let forward = line[0] == at
+        if line.len() == 3 { out.push(line[1]) }
+        at = if forward { line[line.len() - 1] } else { line[0] }
+        out.push(at)
+        let here = meet.lookup(at) ?? []
+        let next: Option<u64> = .None
+        for e in here { if !walked[e] { next = .Some(e) } }
+        let .Some(e) = next else { break }
+        element = e
+    }
+    if count != lines.len() { fail a.error(.Value, "ligne non continue") }
+    if count == 2 && at == start && lines[0].len() == 2 && lines[1].len() == 2 { fail a.error(.Value, "deux elements superposes") }
+    out
+}
+
+/// The length of `d`, scaled by its largest part: its squares would vanish under
+/// 1e-154 and overflow above 1e154.
+priv fn span(d: mesh.Vec3) -> f64 {
+    let most = std.f64.max(d.x.abs(), std.f64.max(d.y.abs(), d.z.abs()))
+    if most == 0.0 || !most.is_finite() { return most }
+    let (x, y, z) = (d.x / most, d.y / most, d.z / most)
+    most * (x * x + y * y + z * z).sqrt()
+}
+
+/// `'CHPO' field (comp) line`: one curve per component, against the length run
+/// along the nodes of the line. A node without the component counts as 0.
+priv fn Machine.along_line(m: Machine, color: str, mut a: Args) -> curve.Evolution fails { fault.Fault } {
+    let f = a.nodal()?
+    let q = a.mesh()?
+    let comps: Vec<str> = []
+    if a.opt_word() is .Some(comp) {
+        if !(f.parts.any { p => p.comp == comp }) { fail a.error(.Value, "composante '$comp' absente du CHPOINT") }
+        comps.push(comp)
+    } else {
+        for p in f.parts { if !comps.contains(p.comp) { comps.push(p.comp.clone()) } }
+    }
+    if comps.is_empty() { fail a.error(.Value, "CHPOINT sans composante") }
+    let nodes = m.node_path(q, a)?
+    let xs = algebra.Reals.new()
+    xs.push(algebra.Number.of(0.0))
+    let run = 0.0
+    for i in 1..nodes.len() {
+        run += span(m.geo.at(nodes[i]).minus(m.geo.at(nodes[i - 1])))
+        if !run.is_finite() { fail a.error(.Value, "longueur de ligne non finie") }
+        xs.push(algebra.Number.computed(run))
+    }
+    let curves: Vec<curve.Curve> = []
+    for comp in comps {
+        // One pass over the field, however long the line.
+        let held: Map<u64, algebra.Number> = Map.new()
+        for p in f.parts {
+            if p.comp != comp { continue }
+            for i in 0..p.nodes.len() {
+                let node = m.geo.rep(p.nodes[i])
+                if !held.contains(node) { held.insert(node, p.number(i)) }
+            }
+        }
+        if !(nodes.any { n => held.contains(n) }) { fail a.error(.Value, "composante '$comp' absente de tous les noeuds de la ligne") }
+        let ys = algebra.Reals.new()
+        for n in nodes { ys.push(held.lookup(n) ?? algebra.Number.of(0.0)) }
+        curves.push(curve.Curve { color: color.clone(), x_name: "ABSC", y_name: comp.clone(), xs: xs.clone(), ys })
+    }
+    curve.Evolution { curves }
 }
 
 /// `IPOL` of a number, a list or a field by a function given as a curve or two lists.

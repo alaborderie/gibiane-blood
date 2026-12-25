@@ -16,6 +16,7 @@ pub enum Operator {
     Lire, Vide, Inve, Uniq, Orie, Sort, Defo, Aret, Rege, Vect, Mesu
     Sauv, Rest, Redu, IntComp, Venv, Tass, Brui
     Cer3, Cout, Bary, Pave
+    Posi
 }
 
 pub fn Operator.parse(name: str) -> Option<Operator> {
@@ -151,6 +152,7 @@ pub fn Operator.parse(name: str) -> Option<Operator> {
         "COUT" => .Cout,
         "BARY" => .Bary,
         "PAVE" => .Pave,
+        "POSI" => .Posi,
         _ => return .None,
     }
     .Some(op)
@@ -167,6 +169,11 @@ pub fn Operator.makes_mesh(op: Operator) -> bool {
 
 /// Reads `n * x` as `n` copies of `x`.
 pub fn Operator.is_list(op: Operator) -> bool { op is .Prog | .Lect }
+
+/// Marks the points that carry the multipliers of a matrix.
+pub fn Machine.note_multipliers(mut m: Machine, v: Value) {
+    if v is .Stiffness(k) { for p in k.carriers() { m.geo.mark_multiplier(p) } }
+}
 
 /// Runs one operator. Directives return nothing.
 pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
@@ -197,7 +204,9 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
         },
         .Inva => m.invariants(mut a)?,
         .Chan => [m.change(mut a)?],
-        .Evol | .Ipol | .Intg => [function_of(op, mut a)?],
+        .Evol => [.Evolution(m.evolution(mut a)?)],
+        .Posi => [m.position(mut a)?],
+        .Ipol | .Intg => [function_of(op, mut a)?],
         .Inse | .Enle | .Nomc | .Coli | .Psca | .Pvec | .Norm | .Resu | .Xty => [m.compose(op, mut a)?],
         .Ega | .Neg | .Et | .Ou => [m.compare(op, mut a)?],
         .Lire => [m.read_file(mut a)?],
@@ -221,11 +230,19 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
         .Oubl => fail a.error(.Syntax, "OUBLIER s'emploie seul, suivi d'un nom d'objet"),
         .Sauv => fail a.error(.Syntax, "SAUV s'ecrit en tete d'instruction, suivi des noms d'objets"),
         .Rest => {
+            let held = m.tables.len()
             m.restore(mut a)?
+            // Matrices kept in restored tables; the named ones are marked by `define`.
+            for i in held..m.tables.len() {
+                for k in m.tables[i].keys_view() {
+                    if m.tables[i].lookup(k.clone()) is .Some(v) { m.note_multipliers(v) }
+                }
+            }
             []
         },
     }
     a.done()?
+    for v in out { m.note_multipliers(v) }
     // Whatever built it, a CHPOINT holds each component once.
     for v in out { if v is .Nodal(f) { a.distinct(f.parts.map { p => p.comp.clone() })? } }
     out

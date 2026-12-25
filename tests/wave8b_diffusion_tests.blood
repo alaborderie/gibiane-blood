@@ -655,6 +655,7 @@ test "a file from before the species reads and is written as before" {
         // K = 5 on a length of 2, held at 3 on one end, fed by 10 at the other.
         assert parsed(run_in(root, "$start S = RESO ((COND M C) ET B) ((DEPI B 3.) ET (MANU CHPO (POIN 2) 1 Q 0.)); MESS (MAXI (EXCO S T));").replace("TYPE", "0")).len() > 0
         assert run_in(root, "$start OPTI SAUV 'new'; SAUV M C B;") == ""
-        assert read("$root/new") == HEAT
+        // Only the point that carries the multiplier of `B` is now told.
+        assert read("$root/new") == HEAT.replace("tables 0\n", "multipliers 1 2 \ntables 0\n")
     }
 }
