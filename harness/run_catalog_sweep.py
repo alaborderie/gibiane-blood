@@ -45,6 +45,9 @@ CATALOG = (str(pathlib.Path.home()) + "/.local/share/gibiane-benchmark/"
 # Sub-directory of the catalogue -> default timeout in seconds.
 SUITES = {"verification_Cast3M": 30.0, "dgibi": 10.0}
 STATUSES = ("EXECUTED_NO_ERROR", "ERROR", "TIMEOUT", "CRASH")
+# All that VENV may see: the variable naming divers/, which is mounted as the
+# data directory. The environment of the host never reaches the engine.
+ENVIRONMENT = {"CASTEM_DIVERS": "."}
 ORACLE = {"status": "BLOCKED", "reason": "NO_ORACLE_MACOS_ARM64"}
 USER_ERROR = "ERREUR UTILISATEUR"
 OUTPUT_LIMIT = 256 * 1024 * 1024  # largest file a deck may write
@@ -304,7 +307,8 @@ def scan_deck(source):
     variables = set()
     for tokens in statements(source):
         if ("punct", "=") in tokens:
-            variables.update(t for k, t in tokens[:tokens.index(("punct", "="))]
+            # `NAME*TYPE = ...` assigns NAME.
+            variables.update(t.partition("*")[0] for k, t in tokens[:tokens.index(("punct", "="))]
                              if k == "word")
         items = operands(tokens)
         if not items:
@@ -376,6 +380,8 @@ class Sandbox:
             data.mkdir()
             args = ["--version"] if deck is None else [
                 "--data-dir", "/data", "--out-dir", "/work/out",
+                *(word for name, value in ENVIRONMENT.items()
+                  for word in ("--env", f"{name}={value}")),
                 f"/deck/{deck.name}"]
             out_path, err_path = tmp / "stdout", tmp / "stderr"
             start = time.monotonic()
@@ -692,6 +698,7 @@ def main(argv=None):
             "workers": args.workers,
             "memory_mib": args.memory_mib,
             "timeouts": timeouts,
+            "environment": dict(ENVIRONMENT),
             "min_mem_available_kib": lowest,
             "hashes_verified": f"{verified}/{len(records)}",
             "mounts": "bwrap --unshare-net; read-only /usr, binary (/blood), one "

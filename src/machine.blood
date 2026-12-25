@@ -23,6 +23,10 @@ pub struct Frame {
     /// Arguments not read yet by `DEBPROC` or `ARGU`.
     pub args: Vec<Value>
     pub results: Vec<Value>
+    /// The procedure running here; empty in the main script.
+    pub name: str
+    /// Labels of the open `REPETER`, outermost first.
+    pub loops: Vec<str>
 }
 
 pub struct Machine {
@@ -49,6 +53,8 @@ pub struct Machine {
     pub echo: i64
     /// Drawings written so far.
     pub drawings: u64
+    /// All that `VENV` can see, from `--env`.
+    pub environment: Map<str, str>
 }
 
 /// How an instruction hands over to the next one.
@@ -64,7 +70,7 @@ pub fn Machine.new() -> Machine {
     Machine {
         geo: mesh.Geometry.new(),
         settings: Settings { dim: 0, plane: .Strain, shape: .None, density: 0.0, keep_going: false },
-        frames: [Frame { vars, hidden: Set.new(), args: [], results: [] }],
+        frames: [Frame { vars, hidden: Set.new(), args: [], results: [], name: "", loops: [] }],
         tables: [],
         procs: Map.new(),
         title: "",
@@ -76,6 +82,7 @@ pub fn Machine.new() -> Machine {
         tracer: "BENS",
         echo: 1,
         drawings: 0,
+        environment: Map.new(),
     }
 }
 
@@ -89,7 +96,8 @@ pub fn Machine.run(mut m: Machine, program: syntax.Program) needs { std.sys.Stdi
 }
 
 priv fn stray(word: str, label: Option<str>) -> fault.Fault {
-    fault.of(.Syntax, "$word ${label.clone() ?? ""} : aucun bloc REPETER ouvert de ce nom")
+    let .Some(name) = label else { return fault.of(.Syntax, "$word : aucun bloc REPETER ouvert") }
+    fault.of(.Syntax, "$word $name : aucun bloc ouvert de ce nom")
 }
 
 priv fn Machine.top(m: Machine) -> u64 { m.frames.len() - 1 }
@@ -126,11 +134,13 @@ priv fn Machine.forget(mut m: Machine, name: str) {
 priv fn Machine.block(mut m: Machine, program: syntax.Program, lines: Vec<syntax.Line>) -> Flow needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
     for l in lines {
         let depth = m.frames.len()
+        let loops = m.frames[depth - 1].loops.len()
         let flow = m.step(program, l.stmt) catch {
             fault.Fault { kind, line, msg } => {
                 let f = fault.Fault { kind, line, msg }.located(l.line)
                 if !m.settings.keep_going || kind is .Limit | .Io { fail f }
                 m.frames.truncate(depth)
+                m.frames[depth - 1].loops.truncate(loops)
                 write(f.render("ligne"))?
                 Flow.Next
             },
@@ -151,6 +161,10 @@ priv fn Machine.step(mut m: Machine, program: syntax.Program, stmt: syntax.Stmt)
             if results.len() != targets.len() {
                 fail fault.of(.Type, "${results.len()} resultat(s) pour ${targets.len()} nom(s) a gauche de '='")
             }
+            // All checked before any is assigned.
+            for i in 0..targets.len() {
+                if targets[i] is .Typed { name, type_name } { results[i] = typed(name, type_name, results[i])? }
+            }
             for i in 0..targets.len() { m.assign(program, targets[i], results[i].clone())? }
         },
         .If { cond, then, orelse } => {
@@ -159,7 +173,15 @@ priv fn Machine.step(mut m: Machine, program: syntax.Program, stmt: syntax.Stmt)
             return if yes { m.block(program, then)? } else { m.block(program, orelse)? }
         },
         .Repeat { label, count, body } => return m.repeat(program, label, count, body)?,
-        .Quit(label) => return .Quit(label.clone()),
+        .Quit(label) => {
+            let here = m.top()
+            let open = match label {
+                .None => !m.frames[here].loops.is_empty(),
+                .Some(l) => m.frames[here].loops.contains(l) || (!l.is_empty() && m.frames[here].name == l),
+            }
+            if !open { fail stray("QUITTER", label) }
+            return .Quit(label.clone())
+        },
         .Iterate(label) => return .Iterate(label.clone()),
         .Bind(params) => m.bind(params)?,
         .Yield(values) => {
@@ -187,7 +209,10 @@ priv fn Machine.repeat(mut m: Machine, program: syntax.Program, label: str, coun
         i += 1
         let top = m.top()
         m.frames[top].vars.insert("&$label", .Int(i))
-        match m.block(program, body)? {
+        m.frames[top].loops.push(label.clone())
+        let flow = m.block(program, body)?
+        let _ = m.frames[top].loops.try_pop()
+        match flow {
             .Next => {},
             .End => return .End,
             .Quit(which) => {
@@ -202,7 +227,7 @@ priv fn Machine.repeat(mut m: Machine, program: syntax.Program, label: str, coun
 
 priv fn Machine.assign(mut m: Machine, program: syntax.Program, target: syntax.Target, move v: Value) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
     match target {
-        .Variable(name) => m.define(name, v),
+        .Variable(name) | .Typed { name, type_name: _ } => m.define(name, v),
         .Entry { table, key } => {
             let owner = m.value(program, table)?
             let .Table(t) = owner else { fail fault.of(.Type, "affectation par '.' dans un ${owner.type_name()} : une TABLE est attendue") }
@@ -210,6 +235,34 @@ priv fn Machine.assign(mut m: Machine, program: syntax.Program, target: syntax.T
             m.tables[t].insert(k, v)
         },
     }
+}
+
+/// The type of the notice of `DEBPROC` that `word` names: its first eight
+/// characters, or fewer, three at least, when no other type starts so.
+priv fn type_called(word: str) -> Option<str> {
+    let types = [
+        "ENTIER", "MOT", "FLOTTANT", "LOGIQUE", "LISTENTI", "LISTMOTS", "LISTREEL", "LISTOBJE",
+        "LISTCHPO", "EVOLUTIO", "NUAGE", "TABLE", "MAILLAGE", "POINT", "CONFIGUR", "DEFORME",
+        "TEXTE", "PROCEDUR", "RIGIDITE", "SUPERELE", "CHPOINT", "MMODEL", "MCHAML", "CHARGEME",
+        "VECTEUR", "MATRIK", "SOLUTION", "BASEMODA", "ATTACHE", "BLOQSTRU", "ELEMSTRU", "STRUCTUR",
+    ]
+    let trimmed = word.trim()
+    let short: str = if trimmed.len() > 8 { trimmed[0..trimmed.floor_char_boundary(8)].clone() } else { trimmed.clone() }
+    let found: Vec<str> = []
+    for t in types {
+        if t == short { return .Some(short) }
+        if short.len() >= 3 && t.starts_with(short) { found.push(t.clone()) }
+    }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+/// `v` for the target `name*wanted`. As for procedure arguments, a FLOTTANT
+/// takes an ENTIER and holds the real; every other type is exact.
+priv fn typed(name: str, wanted: str, v: Value) -> Value fails { fault.Fault } {
+    let .Some(type_name) = type_called(wanted) else { fail fault.of(.Type, "$name : type '$wanted' inconnu") }
+    if v.type_name() == type_name { return v.clone() }
+    if type_name == "FLOTTANT" && v is .Int(_) && v.known() is .Some(x) { return .Real(x) }
+    fail fault.of(.Type, "$name : $type_name attendu, pas un ${v.type_name()}")
 }
 
 fn key_of(v: Value) -> Key fails { fault.Fault } {
@@ -257,7 +310,7 @@ priv fn Machine.bind(mut m: Machine, params: Vec<syntax.Param>) fails { fault.Fa
 priv fn Machine.call(mut m: Machine, program: syntax.Program, index: u64, move args: Vec<Value>) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
     let name: str = program.procs[index].name.clone()
     if m.frames.len() > MAX_CALLS { fail fault.of(.Limit, "$name : plus de $MAX_CALLS appels de procedure imbriques") }
-    m.frames.push(Frame { vars: Map.new(), hidden: Set.new(), args, results: [] })
+    m.frames.push(Frame { vars: Map.new(), hidden: Set.new(), args, results: [], name: name.clone(), loops: [] })
     match m.block(program, program.procs[index].body)? {
         .Next => {},
         .End => fail fault.of(.Unsupported, "$name : FIN a l'interieur d'une procedure"),
@@ -351,8 +404,10 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
             if o == .Exis && items.len() > 1 && m.unknown(items[1]) { return [Value.Bool(false)] }
             // No precedence: in `NON A ET B`, `NON` reads `A` and `ET` comes after.
             if o == .Non && items.len() == 2 && logical(items[1]) { return [m.value(program, on_first(items[0], items[1]))?] }
-            let args = m.arguments(program, o, items, 1, items.len())?
-            return m.apply(o, Args { op: syntax.four(name), items: args })?
+            let end = m.next_operator(items, 1, .Some(o))
+            let args = m.arguments(program, o, items, 1, end)?
+            let made = m.apply(o, Args { op: syntax.four(name), items: args })?
+            return m.chain(program, items, end, made)?
         }
         if items.len() == 1 && !instruction { return [m.value(program, items[0])?] }
         // The parser leaves such a sign in front only when more than two operands follow.
@@ -384,16 +439,60 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
     // `A D 10 B D 5 C`: each operator also reads what stands on its left.
     let left: Vec<Value> = []
     for i in 0..at { left.push(m.value(program, items[i])?) }
+    let word = m.callee(items[at]) ?? ""
+    let .Some(o) = Operator.parse(word) else { return left }
+    if o == .Exis && m.unknown(items[0]) { return [Value.Bool(false)] }
+    let end = m.next_operator(items, at + 1, .Some(o))
+    for v in m.arguments(program, o, items, at + 1, end)? { left.push(v.clone()) }
+    let made = m.apply(o, Args { op: syntax.four(word), items: left })?
+    m.chain(program, items, end, made)?
+}
+
+/// Applies to `made` the operators that chain, from item `at` on.
+priv fn Machine.chain(mut m: Machine, program: syntax.Program, items: Vec<syntax.Expr>, from: u64, made: Vec<Value>) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    let left = made.clone()
+    let at = from
     while at < items.len() {
         let word = m.callee(items[at]) ?? ""
         let .Some(o) = Operator.parse(word) else { break }
-        if o == .Exis && m.unknown(items[0]) { return [Value.Bool(false)] }
         let end = m.next_operator(items, at + 1, .Some(o))
         for v in m.arguments(program, o, items, at + 1, end)? { left.push(v.clone()) }
-        left = m.apply(o, Args { op: syntax.four(word), items: left.clone() })?
+        let args = Args { op: syntax.four(word), items: left.clone() }
+        left = if o == .Tran { [m.prolong(args)?] } else { m.apply(o, args)? }
         at = end
     }
     left
+}
+
+/// `... TRAN ... TRAN ...`: a line makes a surface. A surface is swept from its
+/// third side and keeps what it had, as the notice says. A band without area, or
+/// that comes back onto the surface, is refused and leaves no point behind.
+priv fn Machine.prolong(mut m: Machine, move a: Args) -> Value needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    let .Mesh(before) = a.items[0] else { return m.apply(.Tran, a)?[0].clone() }
+    if !(before.parts.any { p => p.shape.dim() == 2 }) { return m.apply(.Tran, a)?[0].clone() }
+    if before.borders.len() != 4 { fail a.error(.Unsupported, "surface sans troisieme cote a translater") }
+    // A side runs around the surface: turned back, it goes the way of the first line.
+    let edge = before.borders[2].clone()
+    for p in mut edge.parts { p.conn.reverse() }
+    let args = a.items.clone()
+    args[0] = .Mesh(edge)
+    let count = m.geo.coords.len()
+    let .Mesh(added) = m.apply(.Tran, Args { op: a.op.clone(), items: args })?[0] else { fail a.error(.Type, "MAILLAGE attendu") }
+    mesh.check_band(m.geo, before, added) catch {
+        mesh.BadBand.Flat { element } => {
+            m.geo.forget_from(count)
+            fail a.error(.Value, "l'element $element de la nouvelle bande n'a pas d'aire : la translation suit le cote a prolonger")
+        },
+        mesh.BadBand.Folded { element } => {
+            m.geo.forget_from(count)
+            fail a.error(.Value, "l'element $element de la nouvelle bande se replie sur la surface a prolonger")
+        },
+    }
+    let whole = before.clone().join(added)
+    if added.borders.len() == 4 {
+        whole.borders = [before.borders[0].clone(), before.borders[1].clone().join(added.borders[1]), added.borders[2].clone(), added.borders[3].clone().join(before.borders[3])]
+    }
+    .Mesh(whole)
 }
 
 /// The operator or procedure named by the MOT `held` in the variable or table
@@ -453,13 +552,15 @@ priv fn Machine.oublier(mut m: Machine, program: syntax.Program, items: Vec<synt
 }
 
 /// Index of the next item naming an operator, or the item count. When `same` is
-/// given, only an operator that chains with it counts: lines and arcs do.
+/// given, only an operator that chains with it counts: lines and arcs do, and a
+/// translation of a line, an arc or a translation.
 priv fn Machine.next_operator(m: Machine, items: Vec<syntax.Expr>, from: u64, same: Option<Operator>) -> u64 {
     for i in from..items.len() {
         if m.callee(items[i]) is .Some(name) {
             if Operator.parse(name) is .Some(o) {
                 if same is .None { return i }
                 if o is .Droi | .Cerc && same is .Some(.Droi) | .Some(.Cerc) { return i }
+                if o == .Tran && same is .Some(.Droi) | .Some(.Cerc) | .Some(.Tran) { return i }
             }
         }
     }

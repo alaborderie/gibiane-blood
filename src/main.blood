@@ -1,11 +1,12 @@
-/// `gibiane-blood [--data-dir DIR] [--out-dir DIR] SCRIPT.dgibi`: runs a Gibiane
-/// script, which may read data files under the first directory and write files
-/// under the second only. With `--parse-only`, only checks its syntax, up to the
-/// `FIN;` that ends it.
+/// `gibiane-blood [--data-dir DIR] [--out-dir DIR] [--env NAME=VALUE]...
+/// SCRIPT.dgibi`: runs a Gibiane script, which may read data files under the
+/// first directory and write files under the second only. `VENV` sees the
+/// variables of `--env` and no other. With `--parse-only`, only checks its
+/// syntax, up to the `FIN;` that ends it.
 namespace app
 
 const VERSION: str = "0.1.0"
-const USAGE: str = "usage : gibiane-blood [--parse-only | [--data-dir REPERTOIRE] [--out-dir REPERTOIRE]] SCRIPT.dgibi | --version\n"
+const USAGE: str = "usage : gibiane-blood [--parse-only | [--data-dir REPERTOIRE] [--out-dir REPERTOIRE] [--env NOM=VALEUR]...] SCRIPT.dgibi | --version\n"
 
 /// Source text of a script: UTF-8, or Windows-1252 as older files often are.
 pub fn decode(bytes: Vec<u8>) -> str {
@@ -25,14 +26,32 @@ pub fn execute_in(source: str, move data_dir: Option<str>) needs { std.sys.Stdio
 
 /// Runs a script that may read under `data_dir` and write under `out_dir`.
 pub fn execute_with(source: str, move data_dir: Option<str>, move out_dir: Option<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    execute_with_env(source, move data_dir, move out_dir, Map.new())?
+}
+
+/// The same, with the variables `VENV` may read.
+pub fn execute_with_env(source: str, move data_dir: Option<str>, move out_dir: Option<str>, move environment: Map<str, str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
     let program = syntax.parse(source)?
     let machine = run.Machine.new()
     machine.data_dir = data_dir
     machine.out_dir = out_dir
+    machine.environment = environment
     machine.run(program)?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } { provide { std.tasks.PoolTasks } { command(std.os.args()) } }
+
+/// Adds `NAME=VALUE` to `environment`. False when the name is not valid or is
+/// already there, or when the value holds a control character.
+priv fn add_variable(mut environment: Map<str, str>, given: str) -> bool {
+    let at = given.find("=") catch { std.NotFound => return false }
+    let name: str = given[0..at].clone()
+    let value: str = given[at + 1..given.len()].clone()
+    if !run.is_variable(name) || environment.contains(name) { return false }
+    for c in value.chars() { if c < 0x20 || (c >= 0x7F && c <= 0x9F) { return false } }
+    environment.insert(name, value)
+    true
+}
 
 /// Exit status: 0 done, 1 error in the script, 2 wrong usage or unreadable file.
 pub fn command(move args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
@@ -40,6 +59,7 @@ pub fn command(move args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     if parse_only { let _ = args.try_remove(0) }
     let data_dir: Option<str> = .None
     let out_dir: Option<str> = .None
+    let environment: Map<str, str> = Map.new()
     while !parse_only && args.len() > 1 {
         if args[0] == "--data-dir" && data_dir is .None {
             let _ = args.try_remove(0)
@@ -47,6 +67,12 @@ pub fn command(move args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         } else if args[0] == "--out-dir" && out_dir is .None {
             let _ = args.try_remove(0)
             out_dir = args.try_remove(0)
+        } else if args[0] == "--env" {
+            let _ = args.try_remove(0)
+            if !add_variable(mut environment, args.try_remove(0) ?? "") {
+                std.sys.Stdio.eprintln("gibiane-blood : --env attend NOM=VALEUR : NOM une seule fois, en lettres, chiffres et '_', sans chiffre en tete, VALEUR sans caractere de controle")
+                return 2
+            }
         } else {
             break
         }
@@ -66,7 +92,7 @@ pub fn command(move args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         },
     }
     try {
-        if parse_only { let _ = syntax.parse(decode(bytes))? } else { execute_with(decode(bytes), move data_dir, move out_dir)? }
+        if parse_only { let _ = syntax.parse(decode(bytes))? } else { execute_with_env(decode(bytes), move data_dir, move out_dir, move environment)? }
         0
     } catch {
         fault.Fault { kind, line, msg } => {

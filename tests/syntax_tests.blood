@@ -80,6 +80,9 @@ test "a block cannot be closed across an inner block, and both are named" {
 
 test "nested blocks still close in order, and jumps see only loops and procedures" {
     assert refusal("REPETER B 2; SI VRAI; QUITTER B; SINON; ITERER; FINSI; FIN B;\nSI VRAI; SI FAUX; FINSI; FINSI;").is_empty()
-    assert refusal("SI VRAI;\nQUITTER;\nFINSI;").contains("2: QUITTER  en dehors")
-    assert refusal("REPETER B 1; FIN B;\nQUITTER B;").contains("2: QUITTER B en dehors")
+    assert refusal("SI VRAI;\nITERER;\nFINSI;").contains("2: ITERER  en dehors")
+    assert refusal("REPETER B 1; FIN B;\nITERER B;").contains("2: ITERER B en dehors")
+    // `QUITTER` looks for its block when it runs.
+    assert refusal("SI VRAI;\nQUITTER;\nFINSI;\nREPETER B 1; FIN B;\nQUITTER B;").is_empty()
+    assert refusal("QUITTER 3;") == "1: nom de bloc attendu"
 }

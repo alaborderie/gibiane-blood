@@ -1,0 +1,283 @@
+/// `VENV`, chained `TRAN`, targets with a type, and `QUITTER` resolved when it runs.
+namespace wave7d_tests
+
+/// What a script prints, or its error, with the variables `VENV` may see.
+priv fn seen(src: str, given: Vec<(str, str)>) -> str {
+    let environment: Map<str, str> = Map.new()
+    for (name, value) in given { environment.insert(name.clone(), value.clone()) }
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with_env(src, .None, .None, move environment)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn run(src: str) -> str { seen(src, []) }
+
+/// Exit status, output and errors of the command, given options before the script.
+priv fn command(source: str, options: Vec<str>) -> str {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            std.sys.write_text("/essai.dgibi", source)?
+            std.sys.Fs.make_dir_all("/data")?
+            std.sys.write_text("/data/t.csv", "1;2\n3;4\n")?
+            let args = options.clone()
+            args.push("/essai.dgibi")
+            let status = app.command(move args)
+            "$status ${std.sys.Stdio.Capture.stdout_text()?.trim()}"
+        } catch { _ => "echec du test" }
+    }
+}
+
+test "VENV gives a variable of the table, and one space for any other" {
+    assert seen("X = 'VENV' 'RACINE'; MESS (TYPE X) X;", [("RACINE", "/a b")]) == "MOT /a b"
+    assert seen("X = VENV 'A_1'; Y = VENV '_b'; MESS X Y;", [("A_1", "un"), ("_b", "deux")]) == "un deux"
+    assert run("X = VENV 'ABSENT'; MESS (X EGA ' ') (X EGA '') ('[' ET X ET ']');") == "VRAI FAUX [ ]"
+    assert run("X = VENV 'ABSENT'; MESS (TYPE X);") == "MOT"
+    // Case counts, and a bare word is upper case.
+    assert seen("MESS (VENV 'nom') (VENV NOM) (VENV nom);", [("nom", "petit"), ("NOM", "grand")]) == "petit grand grand"
+    // An empty value is not an absent one.
+    assert seen("MESS ('[' ET (VENV 'VIDE') ET ']');", [("VIDE", "")]) == "[]"
+}
+
+test "VENV reads nothing of the host" {
+    for name in ["HOME", "PATH", "USER", "PWD", "LANG", "SHELL"] {
+        assert run("SI ((VENV '$name') EGA ' '); MESS 'rien'; FINSI;") == "rien"
+        assert command("SI ((VENV '$name') EGA ' '); MESS 'rien'; FINSI;", ["--env", "AUTRE=1"]) == "0 rien"
+    }
+}
+
+test "VENV ignores the spaces of the name, and refuses what names no variable" {
+    assert seen("MESS (VENV '  NOM ') (VENV ' N O  M');", [("NOM", "vu")]) == "vu vu"
+    for bad in ["", "   ", "1NOM", "NOM-2", "NOM=2", "$$NOM", "../x", "é", "NOM\t"] {
+        assert run("X = VENV '$bad';") == "VALEUR VENV : nom de variable invalide : '$bad'"
+    }
+    let long = std.text.repeat("A", 256)
+    assert seen("MESS (VENV '$long');", [(long.clone(), "vu")]) == "vu"
+    assert run("X = VENV '${long}B';") == "VALEUR VENV : nom de variable de plus de 256 caracteres"
+    assert run("X = VENV '$long ';") == "VALEUR VENV : nom de variable de plus de 256 caracteres"
+    assert run("X = VENV 3;") == "TYPE VENV : argument de type MOT attendu (arguments restants : ENTIER)"
+    assert run("X = VENV 'A' 'B';") == "TYPE VENV : argument non utilisable : 'B'"
+}
+
+test "--env fills the table and refuses a bad name or value" {
+    assert command("MESS (VENV 'A') (VENV 'B');", ["--env", "A=1=2", "--env", "B=é"]) == "0 1=2 é"
+    assert command("MESS ('[' ET (VENV 'A') ET ']');", ["--env", "A="]) == "0 []"
+    let bad: Vec<str> = ["A", "", "=1", "1A=2", "A-B=2", " A=2", "A =2", "é=2", "A=\0", "A=x\ny", "A=\t", "A=\u{7f}", "A=\u{85}", "${std.text.repeat("A", 257)}=1"]
+    for given in bad { assert command("MESS 'non';", ["--env", given.clone()]) == "2 " }
+    assert command("MESS 'non';", ["--env", "A=1", "--env", "A=2"]) == "2 "
+    assert command("MESS 'non';", ["--env"]) == "2 "
+}
+
+test "a path built from VENV stays under the data directory" {
+    let options: Vec<str> = ["--env", "RACINE=.", "--data-dir", "/data"]
+    assert command("F = CHAINE (VENV RACINE) '/t.csv'; T = LIRE 'CSV' F; MESS F (TYPE T);", options) == "0 ./t.csv TABLE"
+    assert command("T = LIRE 'CSV' (CHAI (VENV RACINE) '/../essai.dgibi');", options).contains("'..' refuse")
+    assert command("T = LIRE 'CSV' (CHAI (VENV RACINE) '/t.csv');", ["--env", "RACINE=/data", "--data-dir", "/data"]).contains("chemin absolu refuse")
+}
+
+const FLAT: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; V = 0. 1.; W = 0. 3.; "
+
+test "TRAN chains after a line" {
+    let two = run("$FLAT S = (DROI 2 A B) TRAN 3 V; LIST S (S COTE 2) (S COTE 3) (S COTE 4);")
+    assert two.contains("6 elements, 12 noeuds")
+    for form in ["DROI 2 A B TRAN 3 V", "DROI 2 A B 'TRANS' 3 V", "'DROIT' 2 A B 'TRANSLATION' 3 V", "A D 2 B TRAN 3 V", "D 2 A B TRAN V 3"] {
+        assert run("$FLAT S = $form; LIST S (S COTE 2) (S COTE 3) (S COTE 4);") == two
+    }
+    assert run("$FLAT L = A D 1 B D 1 (3. 0.) TRAN 1 V; M = D 1 A B D 1 (3. 0.) TRAN 1 V; MESS (NBEL L) (MESU L) (NBEL M) (MESU M);") == "2 3.00000000000000E+00 2 3.00000000000000E+00"
+    assert run("$FLAT L = C 4 (1. 0.) A V TRAN 2 V; MESS (NBEL L);") == run("$FLAT L = (C 4 (1. 0.) A V) TRAN 2 V; MESS (NBEL L);")
+}
+
+test "TRAN after TRAN extends the surface from its third side" {
+    let s = "$FLAT L = DROI 2 A B; S = L TRAN 1 V TRAN 2 W; "
+    // 1 layer of height 1, then 2 of 1.5: 2 by 4 in all.
+    assert run("$s MESS (NBEL S) (NBNO S) (MESU S) (NBEL (S ELEM QUA4));") == "6 12 8.00000000000000E+00 6"
+    assert run("$s MESS (MAXI (S COOR 2)) (MAXI ((S COTE 3) COOR 2)) (MINI ((S COTE 3) COOR 2));") == "4.00000000000000E+00 4.00000000000000E+00 4.00000000000000E+00"
+    assert run("$s MESS (NBEL (S COTE 1)) (NBEL (S COTE 2)) (NBEL (S COTE 3)) (NBEL (S COTE 4)) (MESU (S COTE 2)) (MESU (S COTE 4));") == "2 3 2 3 4.00000000000000E+00 4.00000000000000E+00"
+    // The four sides close: each starts where the one before ends.
+    assert run("$s MESS (NBEL (CONT S)) (NBNO ((S COTE 1) ET (S COTE 2) ET (S COTE 3) ET (S COTE 4)));") == "10 10"
+    assert run("$FLAT S = DROI 2 A B TRAN 1 V 'TRANS' 1 V TRAN 1 V; T = (DROI 2 A B) TRAN 3 W; MESS (NBEL S) (NBNO S) (MESU S) (NBNO T);") == "6 12 6.00000000000000E+00 12"
+    // Same direction of turn everywhere: a uniform load has one sign.
+    assert run("$s M = MODE S MECANIQUE ELASTIQUE; K = RIGI M (MATE M YOUN 1. NU 0.); U = RESO (K ET (BLOQ DEPL (S COTE 1))) (FORC (0. 1.) (S POIN PROC (2. 4.))); MESS ((MAXI (EXCO U UY)) > 0.);") == "VRAI"
+}
+
+test "TRAN after TRAN also works in space, with triangles and with mid-side nodes" {
+    let up = "A = 0. 0. 0.; S = DROI 2 A (2. 0. 0.) TRAN 1 (0. 1. 0.) TRAN 2 (0. 0. 3.); MESS (NBEL S) (NBNO S) (MESU S);"
+    assert run("OPTI DIME 3 ELEM QUA4; $up") == "6 12 8.00000000000000E+00"
+    assert run("OPTI DIME 3 ELEM TRI3; $up") == "12 12 8.00000000000000E+00"
+    assert run("OPTI DIME 3 ELEM QUA8; $up") == "6 29 8.00000000000000E+00"
+    // A point gives a line first.
+    assert run("$FLAT S = A TRAN 2 (2. 0.) TRAN 3 V; MESS (NBEL S) (MESU S);") == "6 2.00000000000000E+00"
+}
+
+const FOLDED: str = "VALEUR TRAN : l'element 1 de la nouvelle bande se replie sur la surface a prolonger"
+const NARROW: str = "VALEUR TRAN : l'element 1 de la nouvelle bande n'a pas d'aire : la translation suit le cote a prolonger"
+
+/// Elements and area of a line swept twice.
+priv fn chained(dim: u64, shape: str, chain: str) -> str { run("OPTI DIME $dim ELEM $shape; S = $chain; MESS (NBEL S) (MESU S);") }
+
+test "a chained TRAN refuses a band without area or folded back, in the plane" {
+    for shape in ["QUA4", "TRI3", "QUA8", "TRI6"] {
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. 1.) TRAN 1 (0. -1.)") == FOLDED
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. 1.) TRAN 1 (1. 0.)") == NARROW
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. -1.) TRAN 1 (3. 0.5)") == FOLDED
+        assert chained(2, shape, "CERC 4 (1. 0.) (0. 0.) (0. 1.) TRAN 2 (1. 1.) TRAN 1 (-1. -1.)") == FOLDED
+        // Rounding gives these an area of some 1e-17, and of 1e-7.
+        assert chained(2, shape, "DROI 1 (0.1 0.2) (0.4 0.8) TRAN 1 (0. 1.) TRAN 1 (0.3 0.6)") == NARROW
+        assert chained(2, shape, "DROI 1 (1.E9 0.2) (1000000000.3 0.8) TRAN 1 (0. 1.) TRAN 1 (0.3 0.6)") == NARROW
+    }
+    // The first band spans nothing: the second one has no side to be on.
+    assert chained(2, "QUA4", "DROI 1 (0. 0.) (1. 0.) TRAN 1 (1. 0.) TRAN 1 (0. 1.)") == FOLDED
+}
+
+test "a chained TRAN may turn, either way up, and be thin" {
+    for (shape, n) in [("QUA4", 1u64), ("TRI3", 2u64), ("QUA8", 1u64), ("TRI6", 2u64)] {
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. 1.) TRAN 1 (0. 1.)") == "${2 * n} 2.00000000000000E+00"
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. 1.) TRAN 1 (3. 0.5) TRAN 1 (-1. 0.5)") == "${3 * n} 2.00000000000000E+00"
+        assert chained(2, shape, "DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. -1.) TRAN 1 (3. -1.)") == "${2 * n} 2.00000000000000E+00"
+        // Thin far from the origin, then a sliver whose products rounding would merge.
+        assert chained(2, shape, "DROI 1 (1.E8 1.E8) (100000001. 1.E8) TRAN 1 (0. 1.) TRAN 1 (0. 3.E-8)").starts_with("${2 * n} 1.0000000")
+        assert chained(2, shape, "DROI 1 (0. 0.) (1.E8 1.) TRAN 1 (0. 1.) TRAN 1 (99999999. 1.)") == "${2 * n} 1.00000001000000E+08"
+    }
+}
+
+test "in space, a chained TRAN may bend by any angle but not fold back flat" {
+    for (shape, n) in [("QUA4", 1u64), ("TRI3", 2u64), ("QUA8", 1u64), ("TRI6", 2u64)] {
+        let first = "DROI 1 (0. 0. 0.) (1. 0. 0.) TRAN 1 (0. 1. 0.) TRAN 1"
+        assert chained(3, shape, "$first (0. 0. 1.)") == "${2 * n} 2.00000000000000E+00"
+        assert chained(3, shape, "$first (0. 1. 1.)") == "${2 * n} 2.41421356237310E+00"
+        assert chained(3, shape, "$first (0. -1. 1.)") == "${2 * n} 2.41421356237310E+00"
+        assert chained(3, shape, "$first (1. 1. 0.)") == "${2 * n} 2.00000000000000E+00"
+        assert chained(3, shape, "$first (0. 0. 1.) TRAN 1 (0. -1. 0.)") == "${3 * n} 3.00000000000000E+00"
+        // Not quite flat is not flat.
+        assert chained(3, shape, "$first (0. -1. 1.E-9)") == "${2 * n} 2.00000000000000E+00"
+        assert chained(3, shape, "$first (0. -1. 0.)") == FOLDED
+        assert chained(3, shape, "$first (0.7 -0.3 0.)") == FOLDED
+        assert chained(3, shape, "$first (1. 0. 0.)") == NARROW
+        let leaning = "DROI 1 (0.1 0.2 0.7) (1.1 0.5 0.8) TRAN 1 (0.1 0.7 0.3) TRAN 1"
+        assert chained(3, shape, "$leaning (-0.1 -0.7 -0.3)") == FOLDED
+        assert chained(3, shape, "$leaning (1. 0.3 0.1)") == NARROW
+        let round = "CERC 8 'ROTA' 360. (1. 0. 0.) (0. 0. 0.) (0. 0. 1.) TRAN 1 (0. 0. 1.) TRAN 1"
+        assert chained(3, shape, "$round (0. 0. 1.)").starts_with("${16 * n} ")
+        assert chained(3, shape, "$round (0. 0. -0.5)") == FOLDED
+    }
+}
+
+/// Points and next tag once `src` has run, its errors ignored, and whether `S` exists.
+priv fn left_by(src: str) -> (u64, u64, bool) {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        try {
+            let machine = run.Machine.new()
+            machine.run(syntax.parse("OPTI DIME 2 ELEM QUA8; OPTI ERRE IGNORE; A = 0. 0.; B = 1. 0.; V = 0. 1.; W = 0. -1.; X = (1. / 3.) 0.; $src")?)?
+            (machine.geo.coords.len(), machine.geo.next_tag(), machine.frames[0].vars.contains("S"))
+        } catch { _ => (0, 0, false) }
+    }
+}
+
+test "a refused band leaves no point and no object" {
+    let (points, tag, _) = left_by("T = DROI 2 A B TRAN 1 V;")
+    assert points > 13
+    for bad in ["W", "B", "X"] { assert left_by("S = DROI 2 A B TRAN 1 V TRAN 3 $bad;") == (points, tag, false) }
+    // What comes next is numbered as if nothing had been tried.
+    let good = "S = DROI 2 A B TRAN 1 V TRAN 1 V; LIST S;"
+    let start = "OPTI DIME 2 ELEM QUA8; OPTI ERRE IGNORE; A = 0. 0.; B = 1. 0.; V = 0. 1.; W = 0. -1.; T = DROI 2 A B TRAN 1 V"
+    assert run("$start TRAN 1 W; $good").ends_with(run("$start; $good"))
+}
+
+test "a chained TRAN refuses a surface without sides, and a null vector" {
+    assert run("$FLAT S = DROI 2 A B TRAN 1 V TRAN 1 A;") == "VALEUR TRAN : vecteur de translation nul"
+    assert run("$FLAT S = DROI 2 A B TRAN 1 V TRAN 1;").starts_with("TYPE TRAN : argument de type POINT attendu")
+    assert run("$FLAT L = (DROI 1 A B) ET (B D 1 (2. 1.)) ; L = (DROI 1 A B COUL ROUG);").starts_with("TYPE")
+}
+
+test "TRAN stays an option of VOLU, and ROTA of CERC" {
+    let box = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; V = 0. 0. 1.; S = DROI 2 A (2. 0. 0.) TRAN 1 (0. 1. 0.); "
+    for form in ["S VOLU 2 'TRAN' V", "VOLU S 2 'TRAN' V", "S VOLU 'TRAN' 2 V", "S VOLU 2 TRAN V"] {
+        assert run("$box W = $form; MESS (NBEL W) (NBNO W) (NBEL (W ELEM CUB8)) (MESU W);") == "4 18 4 2.00000000000000E+00"
+    }
+    assert run("$box W = S TRAN 2 V; MESS (NBEL W) (NBEL (W ELEM CUB8));") == "4 4"
+    assert run("OPTI DIME 2 ELEM SEG2; L = CERC 4 'ROTA' 90. (1. 0.) (0. 0.); MESS (NBEL L);") == "4"
+    // A variable of that name is a value.
+    assert run("$FLAT TRAN = 2; L = DROI TRAN A B; MESS (NBEL L);") == "2"
+}
+
+test "a target with a type takes a value of that type" {
+    assert run("A*ENTIER = 3; MESS A (TYPE A);") == "3 ENTIER"
+    assert run("a * entier = 7 / 2; B*'mot' = 'x'; MESS A B;") == "3 x"
+    assert run("OPTI DIME 2 ELEM SEG2; P*POINT = 0. 0.; Q*POIN = 1. 0.; L*MAILLAGE = DROI 2 P Q; F*CHPO = L COOR 1; T*TABLE = TABL; MESS (TYPE P) (TYPE Q) (TYPE L) (TYPE F) (TYPE T);") == "POINT POINT MAILLAGE CHPOINT TABLE"
+    assert run("L*LISTREEL = PROG 1. 2.; M*LISTENTI = LECT 1; N*LISTMOTS = MOTS A; E*EVOLUTION = EVOL MANU L L; B*LOGIQUE = VRAI; MESS (TYPE L) (TYPE M) (TYPE N) (TYPE E) (TYPE B);") == "LISTREEL LISTENTI LISTMOTS EVOLUTIO LOGIQUE"
+    let solid = "OPTI DIME 2 ELEM QUA4; S = DROI 1 (0. 0.) (1. 0.) TRAN 1 (0. 1.);"
+    assert run("$solid M*MMOD = MODE S MECANIQUE ELASTIQUE; C*MCHA = MATE M YOUN 1. NU 0.; K*RIGI = RIGI M C; MESS (TYPE M) (TYPE C) (TYPE K);") == "MMODEL MCHAML RIGIDITE"
+    // As for procedure arguments, an ENTIER is good for a FLOTTANT.
+    assert run("X*FLOTTANT = 3; Y*FLOT = 3.; MESS (TYPE X) X (TYPE Y);") == "FLOTTANT 3.00000000000000E+00 FLOTTANT"
+}
+
+test "several targets, each with its type or none" {
+    let two = "DEBP DEUX; FINP 3 4; "
+    assert run("$two A*ENTIER B*FLOTTANT = DEUX; MESS (TYPE A) (TYPE B);") == "ENTIER FLOTTANT"
+    assert run("$two T = TABL; A T . 1 = DEUX; C T . (1 + 1) = DEUX; B*ENTIER T . 3 = DEUX; MESS A (T . 1) C (T . 2) B (T . 3);") == "3 4 3 4 3 4"
+    assert run("$two A*ENTIER B*ENTIER = 3;") == "TYPE 1 resultat(s) pour 2 nom(s) a gauche de '='"
+    // Nothing is assigned when one of them is refused.
+    assert run("$two A = 0; OPTI ERRE IGNORE; A*ENTIER B*MOT = DEUX; MESS A (EXIS B);").contains("B : MOT attendu, pas un ENTIER\n 0 FAUX")
+}
+
+test "a target with a type refuses another type and an unknown one" {
+    assert run("A*ENTIER = 3.;") == "TYPE A : ENTIER attendu, pas un FLOTTANT"
+    assert run("A*MOT = 3;") == "TYPE A : MOT attendu, pas un ENTIER"
+    assert run("A*LISTREEL = LECT 1 2;") == "TYPE A : LISTREEL attendu, pas un LISTENTI"
+    assert run("A*FLOTTANT = 'x';") == "TYPE A : FLOTTANT attendu, pas un MOT"
+    // A known type that no operator here makes.
+    assert run("A*NUAGE = 3;") == "TYPE A : NUAGE attendu, pas un ENTIER"
+    for bad in ["REEL", "EN", "MO", "ENTIERE", "LIST", "LISTX"] { assert run("A*$bad = 3;") == "TYPE A : type '$bad' inconnu" }
+    assert run("A*'' = 3;") == "TYPE A : type '' inconnu"
+    // Only if it runs.
+    assert run("SI FAUX; A*REEL = 3; FINSI; MESS 'fin';") == "fin"
+}
+
+test "only a name takes a type" {
+    assert run("A* = 3;") == "SYNTAXE type d'argument attendu"
+    assert run("A*3 = 3;") == "SYNTAXE type d'argument attendu"
+    assert run("T = TABL; T . 1*ENTIER = 3;") == "SYNTAXE operande manquant avant '*'"
+    assert run("A/ENTIER = 3;") == "SYNTAXE operande manquant avant '/'"
+    assert run("T = TABL; T . 'a' = 3; T . 1 = T . 'a'; MESS (T . 1 * 2);") == "6"
+}
+
+test "typed arguments and targets, with an early QUITTER of the procedure" {
+    let helper = "DEBPROC PALIERS COURSE*FLOTTANT PAS*FLOTTANT CRANS*ENTIER; SI (PAS <EG 0.); RESPRO 'refus' 0; QUITTER PALIERS; MESS 'apres QUITTER'; FINSI; MESS 'calcul'; TOTAL*ENTIER = CRANS + 4; LONGUEUR*FLOTTANT = COURSE + (PAS * CRANS); RESPRO LONGUEUR TOTAL; FINPROC; "
+    // The guard: neither the rest of its block nor the computation runs.
+    assert run("$helper A B = PALIERS 10. 0. 6; MESS A B; MESS 'fin';") == "refus 0\n fin"
+    // The normal path.
+    assert run("$helper A B = PALIERS 10. 0.5 6; MESS A B (TYPE A) (TYPE B);") == "calcul\n 1.30000000000000E+01 10 FLOTTANT ENTIER"
+}
+
+test "QUITTER leaves the block or the procedure it names" {
+    assert run("REPE A 3; REPE B 3; SI (&B EGA 2); QUITTER A; FINSI; MESS &A &B; FIN B; FIN A; MESS 'fin';") == "1 1\n fin"
+    assert run("REPE A 2; REPE B 3; SI (&B EGA 2); QUITTER; FINSI; MESS &A &B; FIN B; FIN A;") == "1 1\n 2 1"
+    assert run("DEBP P N*ENTIER; REPE B 5; SI (&B EGA N); QUITTER P; FINSI; MESS &B; FIN B; MESS 'non'; FINP; P 2; P 1; MESS 'fin';") == "1\n fin"
+}
+
+test "QUITTER is accepted where it never runs" {
+    assert run("SI FAUX; QUITTER RIEN; FINSI; DEBP P; QUITTER AUTRE; FINP; MESS 'fin';") == "fin"
+    assert run("REPE B 0; QUITTER C; FIN B; SI VRAI; MESS 'fin'; SINON; QUITTER; FINSI;") == "fin"
+    assert command("DEBP P; QUITTER AUTRE; FINP;", ["--parse-only"]) == "0 "
+}
+
+test "QUITTER is refused when it runs and nothing of that name is open" {
+    assert run("QUITTER B;") == "SYNTAXE QUITTER B : aucun bloc ouvert de ce nom"
+    assert run("QUITTER;") == "SYNTAXE QUITTER : aucun bloc REPETER ouvert"
+    assert run("REPE B 1; FIN B; QUITTER B;") == "SYNTAXE QUITTER B : aucun bloc ouvert de ce nom"
+    assert run("REPE B 1; QUITTER C; FIN B;") == "SYNTAXE QUITTER C : aucun bloc ouvert de ce nom"
+    assert run("DEBP P; QUITTER; FINP; P;") == "SYNTAXE QUITTER : aucun bloc REPETER ouvert"
+    // The blocks of the caller are not those of the procedure.
+    assert run("DEBP P; QUITTER B; FINP; REPE B 2; P; FIN B;") == "SYNTAXE QUITTER B : aucun bloc ouvert de ce nom"
+    assert run("DEBP P; FINP; P; QUITTER P;") == "SYNTAXE QUITTER P : aucun bloc ouvert de ce nom"
+}
+
+test "a refused QUITTER is an error like any other" {
+    assert command("MESS 1;\nSI VRAI;\nQUITTER B;\nFINSI;", []) == "1 1\n***** ERREUR [SYNTAXE] /essai.dgibi:3 : QUITTER B : aucun bloc ouvert de ce nom"
+    assert run("OPTI ERRE IGNORE; REPE B 2; QUITTER C; MESS &B; FIN B; QUITTER B; MESS 'fin';") == "***** ERREUR [SYNTAXE] ligne:1 : QUITTER C : aucun bloc ouvert de ce nom\n 1\n***** ERREUR [SYNTAXE] ligne:1 : QUITTER C : aucun bloc ouvert de ce nom\n 2\n***** ERREUR [SYNTAXE] ligne:1 : QUITTER B : aucun bloc ouvert de ce nom\n fin"
+}

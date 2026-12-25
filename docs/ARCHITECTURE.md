@@ -51,7 +51,7 @@ Le contrat de sortie est dans `src/main.blood` :
 | Fichier | Rôle vérifié |
 |---|---|
 | `src/lexer.blood` | Découpage en jetons. Commentaire `*` en colonne 1, chaînes entre apostrophes, exposants `E` et `D`, opérateurs infixes (`Infix`), opérateurs entre guillemets (`quoted_infix`). L'espace insécable est un blanc ; les lettres et signes de U+00A1 à U+07FF peuvent entrer dans un nom. `COMM` est sauté ici jusqu'à son `;`, quels que soient ses caractères. La liste de jetons se termine toujours par `Semi` ou `Bad`. |
-| `src/ast.blood` | Arbre syntaxique : `Expr` (`Int`, `Real`, `Text`, `Name`, `Index` pour `T . clé`, `Binary`, `Negate`, `Dotted` pour un point sans indice, `Sequence`), `Target`, `Param` (`NAME*TYPE` obligatoire ou `NAME/TYPE` optionnel), `Stmt` (`Assign`, `Run`, `If`, `Repeat`, `Quit`, `Iterate`, `Bind` pour `ARGU`, `Yield` pour `RESPRO`, `Define` pour `DEBPROC`, `End`), `Line`, `Procedure`, `Program`. |
+| `src/ast.blood` | Arbre syntaxique : `Expr` (`Int`, `Real`, `Text`, `Name`, `Index` pour `T . clé`, `Binary`, `Negate`, `Dotted` pour un point sans indice, `Sequence`), `Target` (`Variable`, `Typed` pour `NAME*TYPE`, `Entry`), `Param` (`NAME*TYPE` obligatoire ou `NAME/TYPE` optionnel), `Stmt` (`Assign`, `Run`, `If`, `Repeat`, `Quit`, `Iterate`, `Bind` pour `ARGU`, `Yield` pour `RESPRO`, `Define` pour `DEBPROC`, `End`), `Line`, `Procedure`, `Program`. |
 | `src/parser.blood` | Analyseur descendant récursif. Gibiane n'a pas de priorité d'opérateur : les opérateurs infixes lient les deux opérandes voisins, de gauche à droite, et peuvent aussi précéder leurs deux opérandes (`> A B`). Les mots-clés intégrés (opérateurs, directives, contrôle) sont reconnus sur leurs quatre premiers caractères lorsque le parseur ou la table d'opérateurs le fait ; les noms de variables et d'objets définis par l'utilisateur sont conservés en entier et distingués (`ABCDONE` et `ABCDTWO` restent deux noms différents). Gère `SI/SINON/FINSI`, `REPETER/FIN`, `QUITTER`, `ITERER`, `DEBPROC/FINPROC` et `FIN`. |
 | `src/operator.blood` | Table des opérateurs intégrés (`Operator`) et reconnaissance par les quatre premiers caractères. Sépare les directives sans résultat (`OPTI`, `DENS`, `TITR`, `MESS`, `LIST`, `ERRE`, `TEMP`/`SAUT`, `TRAC`/`DESS`), les opérateurs de données, les fonctions mathématiques, la géométrie et la mécanique. `Machine.apply` aiguille chaque opérateur et refuse les arguments non lus. |
 
@@ -61,9 +61,9 @@ Le contrat de sortie est dans `src/main.blood` :
 |---|---|
 | `src/value.blood` | Objets Gibiane (`Value`) : `ENTIER`, `FLOTTANT`, `MOT`, `LOGIQUE`, `POINT`, `MAILLAGE`, listes (`LISTREEL`, `LISTENTI`, `LISTMOTS`), `TABLE`, `MMODEL`, `MCHAML`, `CHPOINT`, `RIGIDITE`. `Key` indexe les tables. `Args` lit les arguments par type attendu, dans l'ordre où ils se présentent, et `Args.done` refuse les arguments restants. |
 | `src/fault.blood` | Erreurs métier (`Syntax`, `UnknownOperator`, `Type`, `Value`, `DivByZero`, `Singular`, `Unsupported`, `Limit`, `Io`, `User`) avec numéro de ligne, libellé français et rendu `***** ERREUR [LIBELLE] fichier:ligne : message`. |
-| `src/machine.blood` | État de l'interpréteur : géométrie, `Settings` (`dim`, `plane`, `shape` issu d'`OPTI ELEM`, `density`), pile de cadres de variables, tables partagées, procédures, titre. Variables initiales `PI`, `VRAI`, `FAUX`. Exécute les blocs, les procédures (portée locale, accès aux variables appelantes, `ARGU`, `RESPRO`, récursion bornée par `MAX_CALLS = 200`), `REPETER` avec compteur `&B`, `QUITTER`, `ITERER`. |
+| `src/machine.blood` | État de l'interpréteur : géométrie, `Settings` (`dim`, `plane`, `shape` issu d'`OPTI ELEM`, `density`), pile de cadres de variables, tables partagées, procédures, titre. Variables initiales `PI`, `VRAI`, `FAUX`. Exécute les blocs, les procédures (portée locale, accès aux variables appelantes, `ARGU`, `RESPRO`, récursion bornée par `MAX_CALLS = 200`), `REPETER` avec compteur `&B`, `QUITTER` (bloc cherché à l'exécution dans `Frame.loops` et `Frame.name`), `ITERER`. `Machine.chain` enchaîne `DROI`, `CERC` et `TRAN` ; `Machine.prolong` translate le troisième côté d'une surface. `environment`, vide par défaut, est tout ce que lit `VENV`. |
 | `src/infix.blood` | Opérateurs infixes par types : arithmétique entière et réelle, comparaisons, logique, refus des résultats non finis. |
-| `src/ops_data.blood` | Directives et opérateurs de données : `OPTI`, `MESS`, erreurs, listes (`PROG`, `LECT`, `MOTS`), tables (`TABLE`, `EXTR`, `EXCO`, `DIME`, `TYPE`, `EXIS`, `INDE`), chaînes (`CHAI` avec `FORMAT`), `VALE`, `MOT`, fonctions mathématiques en degrés, `MAXI`/`MINI`/`SOMM`, extraction de champs. |
+| `src/ops_data.blood` | Directives et opérateurs de données : `OPTI`, `MESS`, erreurs, listes (`PROG`, `LECT`, `MOTS`), tables (`TABLE`, `EXTR`, `EXCO`, `DIME`, `TYPE`, `EXIS`, `INDE`), chaînes (`CHAI` avec `FORMAT`), `VALE`, `MOT`, `VENV`, fonctions mathématiques en degrés, `MAXI`/`MINI`/`SOMM`, extraction de champs. |
 | `src/format.blood` | Formatage numérique style Fortran. Sans format explicite, un réel est imprimé avec 15 chiffres significatifs (`format.real`). Gère `CHAI 'FORMAT' '(E23.15)'`, `(1PE12.5)`, `(F8.3)`, `(I6)`, justification et débordement en étoiles. |
 
 ### 2.3 Géométrie et noyau éléments finis
@@ -98,10 +98,10 @@ calcul : `ET`, `EXTR 'VALE'`, `EXCO` et `LIRE` gardent l'erreur des nombres.
 | `src/datafile.blood`, `src/ops_read.blood` | `LIRE 'CSV'`, uniquement sous `--data-dir`. Un décimal lu compte comme un décimal écrit dans le script. |
 | `src/outfile.blood`, `src/ops_write.blood` | `SORT 'VTK'`, `SORT 'CSV'` et `SORT 'NAS'`, uniquement sous `--out-dir`. |
 | `src/persist.blood` | `SAUV` et `REST`, au format texte `GIBIANE-BLOOD-SAUV-V1`, sous `--out-dir` et `--data-dir`. Une rigidité n'est pas gardée : on la recalcule après `REST`. |
-| `src/measure.blood` | Signe exact d'une aire ou d'un volume, pour refuser les éléments plats (balayages, `SORT 'NAS'`). |
+| `src/measure.blood` | Signe exact d'une aire ou d'un volume, pour refuser les éléments plats (balayages, `SORT 'NAS'`). `Facing` compare aussi, à l'arrondi des points près, les plans de deux éléments voisins. |
 | `src/ops_draw.blood` | `DEFO`, `VECT`, `TRAC` et `DESS` en SVG, après `OPTI 'TRAC' 'SVG'`. En `MODE AXIS`, les composantes sont `UR UZ` et `FR FZ`. |
 | `src/ops_select.blood`, `src/ops_orient.blood` | `UNIQ`, `ORIE`, `EXTR 'VALE'`, `POIN` sur un CHPOINT, `VIDE`, `INVE`. |
-| `src/topology.blood` | `ENVE`, `ARET` et `REGE`, points fusionnés par `ELIM` comptés une fois. |
+| `src/topology.blood` | `ENVE`, `ARET` et `REGE`, points fusionnés par `ELIM` comptés une fois. `check_band` refuse la bande plate ou repliée d'un `TRAN` enchaîné. |
 
 ### 2.5 Limites actuelles
 

@@ -520,6 +520,7 @@ pub fn Machine.data(mut m: Machine, op: Operator, mut a: Args) -> Value fails { 
         .Chai => .Word(chain(mut a)?),
         // Another name for an operator or a procedure.
         .Mot => .Word(a.word()?),
+        .Venv => .Word(m.variable(mut a)?),
         _ => match a.opt_option() ?? "" {
             "MODE" => .Word(m.mode()),
             "TRAC" => .Word(m.tracer.clone()),
@@ -538,6 +539,30 @@ pub fn Machine.data(mut m: Machine, op: Operator, mut a: Args) -> Value fails { 
             other => fail a.error(.Unsupported, "option '$other'"),
         },
     }
+}
+
+/// True for a name `VENV` and `--env` take: letters, digits and `_`, no digit
+/// first, 256 characters at most.
+pub fn is_variable(name: str) -> bool {
+    if name.is_empty() || name.len() > 256 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c == 0x5F || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+        if !letter && (i == 0 || c < 0x30 || c > 0x39) { return false }
+    }
+    true
+}
+
+/// `VENV name`, spaces ignored: a variable given by `--env`, or one space. The
+/// environment of the host is never read.
+priv fn Machine.variable(m: Machine, mut a: Args) -> str fails { fault.Fault } {
+    let given = a.word()?
+    let count: u64 = 0
+    for _ in given.chars() { count += 1 }
+    if count > 256 { fail a.error(.Value, "nom de variable de plus de 256 caracteres") }
+    let name = given.replace(" ", "")
+    if !is_variable(name) { fail a.error(.Value, "nom de variable invalide : '$given'") }
+    m.environment.lookup(name) ?? " "
 }
 
 /// `OPTI 'MODE'` in one word, as `VALE` gives it.

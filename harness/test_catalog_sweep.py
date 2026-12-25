@@ -29,7 +29,7 @@ def run_sweep(catalog, out, engine, *extra):
 # The first line of each fake deck says what the fake engine does with it.
 ENGINE = r"""#!/bin/sh
 [ "$1" = --version ] && exit 0
-deck=$5
+deck=$7
 read -r _ action < "$deck"
 fail() { echo "***** ERREUR [$1] $deck:2 : $2"; exit 1; }
 case $action in
@@ -48,6 +48,8 @@ case $action in
     ( echo x >> "$deck" ) 2>/dev/null && exit 5
     ( : > /data/x ) 2>/dev/null && exit 6
     [ "$(tail -n +3 /proc/net/dev | grep -vc ' *lo:')" = 0 ] || exit 7
+    [ "$#:$5 $6" = "7:--env CASTEM_DIVERS=." ] || exit 8
+    [ -z "$HOME$USER$CASTEM_DIVERS" ] || exit 9
     : > "$4/written" ;;
 esac
 """
@@ -86,6 +88,7 @@ class Pure(unittest.TestCase):
     def test_scan_deck(self):
         self.assertEqual(sweep.scan_deck("SI A; ERRE 5; FINSI;\nFIN;"), (True, True))
         self.assertEqual(sweep.scan_deck("'ERRE' 5;\n'FIN' ;"), (True, True))
+        self.assertEqual(sweep.scan_deck("X*ENTIER = 1; X ERRE 5; FIN;"), (True, True))
         self.assertEqual(sweep.scan_deck("X = 1; (X > 0) ERRE 5; FIN;"), (True, True))
         self.assertEqual(sweep.scan_deck(
             "DEBP P; FIN; FINP; REPE B 2; 'FIN' B; ERRE 5; FIN;"), (True, True))
@@ -247,6 +250,14 @@ class RealEngine(unittest.TestCase):
         "nested": "MESS ((ERRE 5)); FIN;\n",
         "quoted": "MESS ('ERRE'); FIN;\n",
         "operator": "'ERRE' 5; FIN;\n",
+        "divers": "D = 'VENV' 'CASTEM_DIVERS';\nF = 'CHAINE' D '/sub/table.csv';\n"
+                  "SI (F NEG './sub/table.csv'); ERRE 1; FINSI;\n"
+                  "T = LIRE 'CSV' F;\nFIN;\n",
+        "escape": "T = LIRE 'CSV' (CHAI (VENV CASTEM_DIVERS) '/../table.csv');\nFIN;\n",
+        "host": "SI ((VENV 'HOME') NEG ' '); ERRE 1; FINSI;\n"
+                "SI ((VENV 'PATH') NEG ' '); ERRE 2; FINSI;\n"
+                "SI ((VENV 'USER') NEG ' '); ERRE 3; FINSI;\n"
+                "SI ((VENV 'LANG') NEG ' '); ERRE 4; FINSI;\nFIN;\n",
     }
 
     @classmethod
@@ -256,6 +267,8 @@ class RealEngine(unittest.TestCase):
         (tmp / "catalog" / "dgibi").mkdir(parents=True)
         for name, source in cls.DECKS.items():
             (tmp / "catalog" / "dgibi" / f"{name}.dgibi").write_text(source)
+        (tmp / "catalog" / "divers" / "sub").mkdir(parents=True)
+        (tmp / "catalog" / "divers" / "sub" / "table.csv").write_text("1;2\n3;4\n")
         assert run_sweep(tmp / "catalog", tmp / "out", BLOOD,
                          "--suite", "dgibi") == 0
         cls.outputs = [(tmp / "out" / n).read_text() for n in sweep.OUTPUTS]
@@ -271,6 +284,18 @@ class RealEngine(unittest.TestCase):
         return (r["execution"]["status"], r["execution"]["exit_code"],
                 *(r["assertions"][k] for k in (
                     "has_internal_test", "erre_fired", "test_present_reached_end")))
+
+    def test_only_the_data_directory_is_named_by_the_environment(self):
+        done = ("EXECUTED_NO_ERROR", 0, True, False, True)
+        self.assertEqual(self.facts("divers"), done,
+                         self.decks["divers"]["execution"])
+        # LANG is set in the sandbox: the engine still does not read it.
+        self.assertEqual(self.facts("host"), done,
+                         self.decks["host"]["execution"])
+        self.assertEqual(self.facts("escape")[:2], ("ERROR", 1))
+        self.assertIn("'..' refuse", self.decks["escape"]["execution"]["error"])
+        self.assertEqual(json.loads(self.outputs[0])["run"]["environment"],
+                         {"CASTEM_DIVERS": "."})
 
     def test_reproducers(self):
         self.assertEqual(self.facts("ignored"), ("ERROR", 0, True, True, False))

@@ -18,6 +18,8 @@ pub enum Expr {
 
 pub enum Target {
     Variable(str)
+    /// `NAME*TYPE`: the value must be of that type.
+    Typed { name: str, type_name: str }
     Entry { table: Expr, key: Expr }
 }
 
@@ -33,7 +35,8 @@ pub enum Stmt {
     Run(Expr)
     If { cond: Expr, then: Vec<Line>, orelse: Vec<Line> }
     Repeat { label: str, count: Option<Expr>, body: Vec<Line> }
-    /// Leaves the labelled loop, or the procedure of that name.
+    /// Leaves the labelled loop, or the procedure of that name. Which ones are
+    /// open is only known when it runs.
     Quit(Option<str>)
     Iterate(Option<str>)
     /// `ARGU`: binds pending procedure arguments.

@@ -245,7 +245,14 @@ priv fn Parser.assignment(mut p: Parser) -> Stmt fails { fault.Fault } {
     let targets: Vec<Target> = []
     while !(p.token()? is .Assign) {
         match p.primary()? {
-            .Name(n) => targets.push(.Variable(n)),
+            .Name(name) => {
+                if p.token()? is .Op(.Mul) {
+                    p.pos += 1
+                    targets.push(.Typed { name, type_name: p.type_name()? })
+                } else {
+                    targets.push(.Variable(name))
+                }
+            },
             .Index { table, key } => targets.push(.Entry { table: table.get(), key: key.get() }),
             _ => fail p.error("nom d'objet attendu a gauche de '='"),
         }
@@ -256,6 +263,17 @@ priv fn Parser.assignment(mut p: Parser) -> Stmt fails { fault.Fault } {
     if !p.at_semi()? { fail p.error("parenthese fermante sans ouvrante") }
     p.pos += 1
     .Assign { targets, value }
+}
+
+/// The type after `NAME*` or `NAME/`, bare or quoted.
+priv fn Parser.type_name(mut p: Parser) -> str fails { fault.Fault } {
+    match p.token()? {
+        .Text(t) => {
+            p.pos += 1
+            std.text.ascii_upper_str(t)
+        },
+        _ => p.name("type d'argument")?,
+    }
 }
 
 /// `NAME*TYPE NAME/TYPE ... ;`
@@ -271,10 +289,7 @@ priv fn Parser.params(mut p: Parser) -> Vec<Param> fails { fault.Fault } {
         let type_name: Option<str> = .None
         if mark is .Some(_) {
             p.pos += 1
-            type_name = match p.token()? {
-                .Text(t) => { p.pos += 1; .Some(std.text.ascii_upper_str(t)) },
-                _ => .Some(p.name("type d'argument")?),
-            }
+            type_name = .Some(p.type_name()?)
         }
         out.push(Param { name, type_name, optional: mark ?? false })
     }
@@ -282,8 +297,8 @@ priv fn Parser.params(mut p: Parser) -> Vec<Param> fails { fault.Fault } {
     out
 }
 
-/// The target of `QUITTER` or `ITERER`: an enclosing block.
-priv fn Parser.jump(mut p: Parser, word: str) -> Option<str> fails { fault.Fault } {
+/// The target of `ITERER`: an enclosing block.
+priv fn Parser.iterated(mut p: Parser) -> Option<str> fails { fault.Fault } {
     let line = p.line()
     let label = p.optional_label()?
     let known = false
@@ -291,7 +306,7 @@ priv fn Parser.jump(mut p: Parser, word: str) -> Option<str> fails { fault.Fault
         let name: Option<str> = match o.closer { .Loop(n) | .Proc(n) => .Some(n.clone()), _ => .None }
         if name is .Some(n) && (label is .None || label is .Some(l) && l == n) { known = true }
     }
-    if !known { fail fault.at(.Syntax, line, "$word ${label ?? ""} en dehors du bloc REPETER vise") }
+    if !known { fail fault.at(.Syntax, line, "ITERER ${label ?? ""} en dehors du bloc REPETER vise") }
     label
 }
 
@@ -399,8 +414,8 @@ priv fn Parser.block(mut p: Parser, closer: Closer, opened: u64) -> Block fails 
                 let body = p.block(.Loop(label.clone()), line)?
                 .Repeat { label, count, body: body.lines.clone() }
             },
-            "QUIT" => .Quit(p.jump("QUITTER")?),
-            "ITER" => .Iterate(p.jump("ITERER")?),
+            "QUIT" => .Quit(p.optional_label()?),
+            "ITER" => .Iterate(p.iterated()?),
             "FIN" => {
                 match p.optional_label()? {
                     .None => {

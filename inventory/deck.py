@@ -351,7 +351,8 @@ def assigned(tokens):
         return []
     left = tokens[:kinds.index("=")]
     return [value for i, (kind, value) in enumerate(left)
-            if kind == "name" and (i == 0 or left[i - 1][0] != ".")
+            if kind == "name"
+            and (i == 0 or left[i - 1] not in ((".", "."), ("op", "*")))
             and (i + 1 == len(left) or left[i + 1][0] != ".")]
 
 
@@ -670,6 +671,11 @@ class Deck:
             targets = []
             while parser.peek()[0] != "=":
                 targets.append(parser.primary())
+                # `NAME*TYPE`: the type is no object.
+                if targets[-1][0] == "name" and parser.peek() == ("op", "*"):
+                    parser.at += 1
+                    if parser.take()[0] not in ("name", "string"):
+                        raise Refused("type expected")
             parser.at += 1
             value = parser.sequence()
             parser.end()
@@ -707,7 +713,11 @@ class Deck:
         head = self._callee(items[0])
         if head is None or head in self.procs or len(items) < 2:
             return None
-        return self._operator(head)
+        operator = self._operator(head)
+        # `V = DROI ... TRAN ...;` shows the result of the last one.
+        if operator and self._next(items, 1, operator) < len(items):
+            return None
+        return operator
 
     def _value(self, node):
         """Operators behind the value of an expression."""
@@ -758,9 +768,12 @@ class Deck:
         for i in range(start, len(items)):
             name = self._callee(items[i])
             operator = name and self._operator(name)
-            # As Machine.next_operator: only lines and arcs chain.
+            # As Machine.next_operator: only lines and arcs chain, and a
+            # translation after them or another one.
             if operator and (same is None
-                             or {operator, same} <= {"DROI", "CERC"}):
+                             or {operator, same} <= {"DROI", "CERC"}
+                             or operator == "TRAN"
+                             and same in ("DROI", "CERC", "TRAN")):
                 return i
         return len(items)
 
@@ -812,17 +825,18 @@ class Deck:
                     self.frames[-1].discard(items[1][1])
                     self._write(items[1][1])
                     return self._call(operator, [], frozenset())
-                behind = self._behind(items[1:])
+                end = self._next(items, 1, operator)
+                behind = self._behind(items[1:end])
                 outer = self.sink
                 if forward and self.in_body:
                     # A later procedure may replace it in another run of the body.
                     self.sink = []
                     outer.append(("unless", head, self.sink))
                 # Only here is every argument of the call in view.
-                self._effective(operator, items[1:])
-                behind = self._call(operator, items[1:], behind)
+                self._effective(operator, items[1:end])
+                behind = self._call(operator, items[1:end], behind)
                 self.sink = outer
-                return behind
+                return self._chain(items, end, [("result",)], behind)
         if len(items) == 1:
             if instruction and items[0][0] in ("name", "index"):
                 # A MOT it holds may name any operator or procedure.
@@ -841,8 +855,10 @@ class Deck:
                 self.opaque = True
                 self.sink.append(("set", None))
             return self._behind(items)
-        behind = self._behind(items[:at])
-        left = items[:at]
+        return self._chain(items, at, items[:at], self._behind(items[:at]))
+
+    def _chain(self, items, at, left, behind):
+        """Machine.chain: the operators from item `at` on, after `left`."""
         while at < len(items):
             name = self._callee(items[at])
             operator = name and self._operator(name)

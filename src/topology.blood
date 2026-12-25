@@ -47,6 +47,53 @@ pub fn flat(g: Geometry, shape: Shape, ids: Vec<u64>) -> bool {
     }
 }
 
+/// Why a band cannot extend a surface.
+@derive(Copy)
+pub enum BadBand {
+    /// This element of the band has no area.
+    Flat { element: u64 }
+    /// This element of the band lies on the one it continues, or that one has no area.
+    Folded { element: u64 }
+}
+
+/// Checks the band `added`, swept from a side of `surface` and numbered the same
+/// way round, before they are joined. A fold in space is a fault only when it
+/// brings the band back onto the surface.
+pub fn check_band(g: Geometry, surface: Mesh, added: Mesh) fails { BadBand } {
+    let count = g.coords.len()
+    // The elements on the common side, by that side as the surface runs along it.
+    let waiting: Map<u64, (u64, Facing)> = Map.new()
+    let start: Set<u64> = Set.new()
+    for p in added.borders[0].parts {
+        for id in p.conn { let _ = start.insert(g.rep(id)) }
+    }
+    let element: u64 = 0
+    for p in added.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            element += 1
+            let corners = corner_nodes(p.shape, p.conn.slice(e * size, (e + 1) * size)).map { id => g.rep(id) }
+            let own = facing(g, corners)
+            if own.is_flat() { fail .Flat { element } }
+            for k in 0..corners.len() {
+                let (a, b) = (corners[k], corners[(k + 1) % corners.len()])
+                if start.contains(a) && start.contains(b) { waiting.insert(b * count + a, (element, own.clone())) }
+            }
+        }
+    }
+    for p in surface.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let corners = corner_nodes(p.shape, p.conn.slice(e * size, (e + 1) * size)).map { id => g.rep(id) }
+            for k in 0..corners.len() {
+                let .Some((number, next)) = waiting.lookup(corners[k] * count + corners[(k + 1) % corners.len()]) else { continue }
+                let own = facing(g, corners)
+                if own.is_flat() || own.folds(next) { fail .Folded { element: number } }
+            }
+        }
+    }
+}
+
 /// The faces that one volume element alone holds, facing outwards. Two faces
 /// with the same corners are one, however they are numbered.
 pub fn skin(g: Geometry, m: Mesh) -> Mesh {

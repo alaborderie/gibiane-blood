@@ -116,22 +116,33 @@ priv fn WholeVec.cross(a: WholeVec, b: WholeVec) -> WholeVec {
 
 priv fn WholeVec.dot(a: WholeVec, b: WholeVec) -> Whole { a.x.times(b.x).plus(a.y.times(b.y)).plus(a.z.times(b.z)) }
 
-/// The points `ids` seen from the first one, in a unit common to all.
-priv fn whole_points(g: Geometry, ids: Vec<u64>) -> Vec<WholeVec> {
+/// The power of two that divides every coordinate.
+priv fn common_unit(points: Vec<Vec3>) -> i64 {
     let unit: i64 = 971
-    for id in ids {
-        let p = g.at(id)
+    for p in points {
         for x in [p.x, p.y, p.z] {
             let (digits, power) = split(x)
             if digits != 0 && power < unit { unit = power }
         }
     }
-    let o = g.at(ids[0])
-    let (x, y, z) = (whole(o.x, unit), whole(o.y, unit), whole(o.z, unit))
-    ids.map { id =>
-        let p = g.at(id)
-        WholeVec { x: whole(p.x, unit).minus(x), y: whole(p.y, unit).minus(y), z: whole(p.z, unit).minus(z) }
+    unit
+}
+
+priv fn whole_vec(p: Vec3, unit: i64) -> WholeVec { WholeVec { x: whole(p.x, unit), y: whole(p.y, unit), z: whole(p.z, unit) } }
+
+/// The points seen from the first one, in units of two to the power `unit`.
+priv fn from_first(points: Vec<Vec3>, unit: i64) -> Vec<WholeVec> {
+    let o = whole_vec(points[0], unit)
+    points.map { p =>
+        let at = whole_vec(p, unit)
+        WholeVec { x: at.x.minus(o.x), y: at.y.minus(o.y), z: at.z.minus(o.z) }
     }
+}
+
+/// The points `ids` seen from the first one, in a unit common to all.
+priv fn whole_points(g: Geometry, ids: Vec<u64>) -> Vec<WholeVec> {
+    let points = ids.map { id => g.at(id) }
+    from_first(points, common_unit(points))
 }
 
 /// Twice the area of the polygon through `at`, as a vector.
@@ -162,4 +173,65 @@ priv fn volume_sign(g: Geometry, shape: Shape, ids: Vec<u64>) -> i64 {
         volume = volume.plus(sum.dot(turned_area(at, corners)).times(weight))
     }
     volume.sign()
+}
+
+priv fn Whole.size(a: Whole) -> Whole { Whole { negative: false, limbs: a.limbs.clone() } }
+
+priv fn WholeVec.size(a: WholeVec) -> WholeVec { WholeVec { x: a.x.size(), y: a.y.size(), z: a.z.size() } }
+
+/// The cross product with every term counted positive.
+priv fn WholeVec.crossed(a: WholeVec, b: WholeVec) -> WholeVec {
+    WholeVec {
+        x: a.y.times(b.z).plus(a.z.times(b.y)),
+        y: a.z.times(b.x).plus(a.x.times(b.z)),
+        z: a.x.times(b.y).plus(a.y.times(b.x)),
+    }
+}
+
+/// How far `a x b` may be, `a` being off by `p` and `b` by `q`.
+priv fn WholeVec.cross_gap(a: WholeVec, p: WholeVec, b: WholeVec, q: WholeVec) -> WholeVec {
+    a.size().crossed(q).plus(p.crossed(b.size())).plus(p.crossed(q))
+}
+
+/// True when a vector off by `gap` may be null.
+priv fn WholeVec.within(a: WholeVec, gap: WholeVec) -> bool {
+    compared(a.x.limbs, gap.x.limbs) <= 0 && compared(a.y.limbs, gap.y.limbs) <= 0 && compared(a.z.limbs, gap.z.limbs) <= 0
+}
+
+/// Twice the area of a surface element as a vector, and how far that may be.
+struct Facing { area: WholeVec, gap: WholeVec }
+
+/// Doubt of a coordinate that rounding explains, for the largest coordinate of
+/// the element worth 1. A point known less than that is taken where it stands.
+const ROUNDED: f64 = 64.0 * std.f64.EPSILON
+
+/// Nothing is rounded here: the only doubt is the one the points came with.
+priv fn facing(g: Geometry, corners: Vec<u64>) -> Facing {
+    let points = corners.map { id => g.at(id) }
+    let most: f64 = 0.0
+    for p in points { most = std.f64.max(most, p.most()) }
+    let top = most * ROUNDED
+    let blurs = corners.map { id =>
+        let off = g.blur(id)
+        Vec3 { x: std.f64.min(off.x, top), y: std.f64.min(off.y, top), z: std.f64.min(off.z, top) }
+    }
+    let unit = std.num.min(common_unit(points), common_unit(blurs))
+    let at = from_first(points, unit)
+    let first = whole_vec(blurs[0], unit)
+    let off = blurs.map { b => whole_vec(b, unit).plus(first) }
+    let (area, gap) = (WholeVec.zero(), WholeVec.zero())
+    // The first point is the origin: it spans nothing with the others.
+    for k in 1..(at.len() - 1) {
+        area = area.plus(at[k].cross(at[k + 1]))
+        gap = gap.plus(at[k].cross_gap(off[k], at[k + 1], off[k + 1]))
+    }
+    Facing { area, gap }
+}
+
+fn Facing.is_flat(f: Facing) -> bool { f.area.within(f.gap) }
+
+/// True when two elements on either side of an edge, both with an area, lie in
+/// one plane and on the same side of that edge.
+fn Facing.folds(f: Facing, next: Facing) -> bool {
+    f.area.dot(next.area).sign() < 0 && f.area.cross(next.area).within(f.area.cross_gap(f.gap, next.area, next.gap))
 }

@@ -14,7 +14,7 @@ pub enum Operator {
     Evol, Ipol, Intg, Oubl, Inse, Enle, Nomc, Coli, Psca, Pvec, Norm, Resu, Xty
     Ega, Neg, Et, Ou
     Lire, Vide, Inve, Uniq, Orie, Sort, Defo, Aret, Rege, Vect, Mesu
-    Sauv, Rest, Redu, IntComp
+    Sauv, Rest, Redu, IntComp, Venv
 }
 
 pub fn Operator.parse(name: str) -> Option<Operator> {
@@ -143,6 +143,7 @@ pub fn Operator.parse(name: str) -> Option<Operator> {
         "REST" => .Rest,
         "REDU" => .Redu,
         "INT_" => .IntComp,
+        "VENV" => .Venv,
         _ => return .None,
     }
     .Some(op)
@@ -161,7 +162,7 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
             m.directive(op, mut a)?
             []
         },
-        .Prog | .Lect | .Mots | .Tabl | .Extr | .Exco | .Maxi | .Mini | .Somm | .Dime | .Type | .Exis | .Inde | .Chai | .Vale | .Mot => [m.data(op, mut a)?],
+        .Prog | .Lect | .Mots | .Tabl | .Extr | .Exco | .Maxi | .Mini | .Somm | .Dime | .Type | .Exis | .Inde | .Chai | .Vale | .Mot | .Venv => [m.data(op, mut a)?],
         .Abs | .Sin | .Cos | .Tan | .Atg | .Exp | .Log | .Enti | .Flot | .Non => [function(op, mut a)?],
         .Coor => m.all_coordinates(mut a)?,
         .Elim => m.eliminate(mut a)?,

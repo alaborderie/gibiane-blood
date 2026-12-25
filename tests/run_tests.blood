@@ -93,4 +93,7 @@ test "errors stop with their kind and line" {
     assert play("a = ABS 1. 'x';") == "TYPE 1"
     assert play("OPTI DIME 2 ELEM PYR5;") == "NON SUPPORTE 1"
     assert play("QUITTER B;") == "SYNTAXE 1"
+    assert play("REPETER B 1; FIN B;\nQUITTER B;") == "SYNTAXE 2"
+    assert play("SI VRAI;\nQUITTER;\nFINSI;") == "SYNTAXE 2"
+    assert play("SI FAUX; QUITTER B; FINSI; DEBP P; QUITTER B; FINP; MESS 1;") == "1"
 }

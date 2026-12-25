@@ -326,6 +326,18 @@ pub fn Geometry.add(mut g: Geometry, at: Vec3, density: f64) -> u64 {
     g.alias.len() - 1
 }
 
+/// Forgets the points from number `count` on, which nothing may hold any more.
+pub fn Geometry.forget_from(mut g: Geometry, count: u64) {
+    for id in count..g.coords.len() {
+        let _ = g.blurs.remove(id)
+        let _ = g.origins.remove(id)
+    }
+    g.coords.truncate(count)
+    g.density.truncate(count)
+    g.alias.truncate(count)
+    g.grains.truncate(count)
+}
+
 /// A point saved with exactly the doubt `off`, which `add_blurred` could round up
 /// by one step.
 pub fn Geometry.add_restored(mut g: Geometry, at: Vec3, density: f64, off: Vec3) -> u64 {

@@ -1201,6 +1201,39 @@ class SyntaxContextTest(unittest.TestCase):
         self.check("language/ENTI", True, "I = 'entier' 7.9;")
         self.check("language/ENTI", False, "A = 'entier';", "MESS 'entier';")
 
+    def test_typed_targets_define_their_name_and_not_their_type(self):
+        deck = self.read("A*ENTIER = 3; B*'FLOTTANT' C * MOT = P 1; T . 1 = A;")
+        self.assertFalse(deck.unparsed)
+        self.assertEqual(deck.writes, {"A": 1, "B": 1, "C": 1})
+        # The name hides an operator from then on, the type hides none.
+        self.check("meshing/DROI", False, "D*FLOTTANT = 3.; L = P1 D 4 P2;")
+        self.check("language/ENTI", True, "A*ENTIER = 3; I = ENTIER 7.9;")
+        self.check("language/FLOT", True, "A*FLOTTANT = FLOTTANT 3;")
+        for refused in ("A* = 3;", "A*3 = 3;", "A*(ENTIER) = 3;",
+                        "A/ENTIER = 3;", "T . 1*ENTIER = 3;"):
+            self.assertTrue(self.read(refused).unparsed, refused)
+
+    def test_translations_chain_after_a_line_or_another_one(self):
+        def calls(text):
+            deck = self.read(text)
+            self.assertFalse(deck.unparsed)
+            return [(name, words) for name, words, _ in deck.calls]
+        none = frozenset()
+        self.assertEqual(calls("S = DROI 2 A B TRANS 1 V 'TRAN' 1 W;")[:1],
+                         [("DROI", frozenset({"A", "B"}))])
+        names = lambda text: [name for name, _ in calls(text)]
+        self.assertEqual(names("S = DROI 2 A B TRANS 1 V 'TRAN' 1 W;"),
+                         ["DROI", "TRAN", "TRAN"])
+        self.assertEqual(names("S = A D 2 B TRAN 1 V;"), ["DROI", "TRAN"])
+        self.assertEqual(names("S = L TRAN 1 V TRAN 1 W;"), ["TRAN", "TRAN"])
+        # An option of VOLU, not an operator.
+        self.assertEqual(calls("V = 1.; V = 1. VOLU 2 'TRAN' V;"),
+                         [("VOLU", frozenset({"TRAN"}))])
+        self.assertEqual(calls("V = 1.; V = VOLU V 2 'TRAN' V;"),
+                         [("VOLU", frozenset({"TRAN"}))])
+        self.assertEqual(calls("V = 1.; TRAN = 2; V = V D TRAN;"),
+                         [("DROI", none)])
+
     def test_only_earlier_definitions_hide_an_operator(self):
         self.check("language/ENTI", True, "A=ENTIER 3.2; ENTIER=0;")
         self.check("language/ENTI", False, "ENTIER=0; A=ENTIER 3.2;")

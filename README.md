@@ -37,6 +37,7 @@ blood build -o build/gibiane-blood               # needs clang 16 or later
 build/gibiane-blood cases/analytical/poutre.dgibi
 build/gibiane-blood --parse-only essai.dgibi     # checks the syntax, runs nothing
 build/gibiane-blood --data-dir donnees essai.dgibi   # lets LIRE read files under donnees/
+build/gibiane-blood --env DIVERS=. essai.dgibi         # the only variables VENV can see
 build/gibiane-blood --out-dir sorties essai.dgibi    # lets SORT and TRAC write files under sorties/
 ```
 
@@ -50,7 +51,7 @@ Exit status is 0 when the script ends normally, 1 on an error in the script, 2 o
 
 | Area | Covered |
 |---|---|
-| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, also in front of their operands (`> A B`, `'*' A B`), `COMM`, `MOT`, `VALE`, `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
+| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, also in front of their operands (`> A B`, `'*' A B`), `COMM`, `MOT`, `VALE`, `VENV`, targets with a type (`N*ENTIER = 3`), `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
 | Lists and curves | `PROG`, `LECT`, `MOTS` up to 10,000,000 values, `ET` with one item at either end, `INSE`, `ENLE`, `EVOL 'MANU'`, `EXTR 'ABSC'` and `'ORDO'`, `IPOL`, `INTG` |
 | Data files | `LIRE 'CSV'` with `'DEBU'`, `'FIN'`, `'SEPA'` and `'LIGN'`, giving a TABLE of LISTREELs; other formats are refused. Only under `--data-dir`: relative names, no `..`, no links, no pipes or devices |
 | Meshes | `DROI` (also `A D 10 B`), `CERC` (also `C`; from the centre, `'PASS'`, `'ROTA'`), `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM` (one or two meshes, or two points), `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`, `ROTA`, `REGL`, `SURF 'PLANE'` with holes, `VOLU` (these sweeps also graded by `'DINI'` and `'DFIN'`), `FACE`, `CONT`, `ENVE`, `COTE`, `SYME`, `HOMO`, `TOUR`, `DEPL`, `DIFF`, `INTE`, `INVE` (lines and surfaces), `UNIQ` (POI1 meshes, `LISTENTI`, `LISTMOTS`), `ORIE` (surfaces in 3D, with `'POINT'` or `'DIRECTION'`), `VIDE` on SEG2, TRI3, QUA4, TET4, PRI6, CUB8 and the quadratic SEG3, TRI6, QUA8, TE10, PR15, CU20 |
@@ -99,6 +100,13 @@ These choices are assumptions, to confirm against Cast3M: what `SAUV` saves with
 - `TRAC mchaml model` takes one component (use `EXCO` first) and colours each element by the mean of its points; without a `DEFO` shape it draws the model's mesh. Several components are refused, not drawn one per file;
 - `T . 2.5` is a real key, `T.1.2` (glued) stays two integer indices; `T . 1.2` with a blank is the real 1.2.
 
+
+`VENV`, chained `TRAN`, targets with a type and `QUITTER`:
+
+- `VENV` never reads the environment of the host. It sees the variables given by `--env NAME=VALUE`, and gives `' '` for any other, as the notice does for an undefined one. Spaces anywhere in the name are ignored; a name longer than 256 characters, or not made of letters, digits and `_` with no digit first, is a `VALEUR` error. An empty value stays empty;
+- `DROI`, `CERC` and `TRAN` may be followed by `TRAN` in one instruction. After a surface, the new `TRAN` sweeps its third side and adds to it, as the notice says. This holds in a chain only: `S TRAN n V`, with a surface in `S`, still makes a volume, as before. A band without area, or that folds back flat onto the elements it continues, is a `VALEUR` error and leaves no point; in space, any other bend is kept. Points that are the same but for their rounding count as the same. A band is compared with those elements only: in space, a chain that comes round to cover an earlier band is not refused;
+- `NAME*TYPE = value` wants a value of that type, else a `TYPE` error and nothing is assigned. The notice of `DEBPROC` shows the form and lists the types, but says nothing of conversions: here a `FLOTTANT` takes an `ENTIER` and holds the real, as for a procedure argument, and any other type is exact. A type may be cut to three characters or more if one type only starts so (`LIST` is refused). Table entries take no type;
+- `QUITTER` looks for its loop or procedure when it runs, so code that never runs may name any. A procedure does not leave a loop of its caller. `ITERER` is still checked when the script is read.
 
 `VALE`, `MOT`, `COMM`, `COOR` and syntax:
 

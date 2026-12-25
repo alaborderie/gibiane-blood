@@ -56,6 +56,7 @@ require some error diagnostic, not the same error code.
 
 Runs every `.dgibi` of an external catalogue (`--catalog-dir`) in a network-less
 bwrap sandbox, without copying it, and writes `summary.json` and `report.md`
-into `--out-dir`. Execution status, the decks' own `ERRE` tests and the Cast3M
+into `--out-dir`. The engine gets `--env CASTEM_DIVERS=.`, which names the
+read-only `divers/`, and no other variable. Execution status, the decks' own `ERRE` tests and the Cast3M
 oracle (always `BLOCKED`) are reported apart. Needs `bwrap` and `prlimit`.
 Results of the Cast3M 2026 catalogue: `evidence/wave7a-catalog-sweep/`.
