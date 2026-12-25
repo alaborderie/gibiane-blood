@@ -100,11 +100,11 @@ priv fn whole(x: f64, unit: i64) -> Whole {
 
 struct WholeVec { x: Whole, y: Whole, z: Whole }
 
-priv fn WholeVec.zero() -> WholeVec {
+fn WholeVec.zero() -> WholeVec {
     WholeVec { x: Whole { negative: false, limbs: [] }, y: Whole { negative: false, limbs: [] }, z: Whole { negative: false, limbs: [] } }
 }
 
-priv fn WholeVec.plus(a: WholeVec, b: WholeVec) -> WholeVec { WholeVec { x: a.x.plus(b.x), y: a.y.plus(b.y), z: a.z.plus(b.z) } }
+fn WholeVec.plus(a: WholeVec, b: WholeVec) -> WholeVec { WholeVec { x: a.x.plus(b.x), y: a.y.plus(b.y), z: a.z.plus(b.z) } }
 
 priv fn WholeVec.cross(a: WholeVec, b: WholeVec) -> WholeVec {
     WholeVec {
@@ -241,4 +241,82 @@ fn Facing.is_flat(f: Facing) -> bool { f.area.within(f.gap) }
 /// one plane and on the same side of that edge.
 fn Facing.folds(f: Facing, next: Facing) -> bool {
     f.area.dot(next.area).sign() < 0 && f.area.cross(next.area).within(f.area.cross_gap(f.gap, next.area, next.gap))
+}
+
+/// Where the integrals over a closed boundary are taken from: the corner of the box around
+/// its points, in units of two to the power `unit`. It moves with the points, and no order
+/// of theirs changes it.
+struct Frame { low: WholeVec, unit: i64 }
+
+/// None when a coordinate is not finite.
+fn frame_of(g: Geometry, ids: Vec<u64>) -> Option<Frame> {
+    let points = ids.map { id => g.at(id) }
+    let low = points[0]
+    for p in points {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) { return .None }
+        low = Vec3 { x: std.f64.min(low.x, p.x), y: std.f64.min(low.y, p.y), z: std.f64.min(low.z, p.z) }
+    }
+    let unit = common_unit(points)
+    .Some(Frame { low: whole_vec(low, unit), unit })
+}
+
+fn Frame.seen(f: Frame, p: Vec3) -> WholeVec {
+    let at = whole_vec(p, f.unit)
+    WholeVec { x: at.x.minus(f.low.x), y: at.y.minus(f.low.y), z: at.z.minus(f.low.z) }
+}
+
+fn Whole.of(k: i64) -> Whole { Whole { negative: k < 0, limbs: if k == 0 { [] } else { [k.abs().to_u64()] } } }
+
+priv fn WholeVec.times(a: WholeVec, k: Whole) -> WholeVec { WholeVec { x: a.x.times(k), y: a.y.times(k), z: a.z.times(k) } }
+
+/// The sum of `at[i] x at[j]` for `i < j`, each with its weight, pair after pair.
+fn weighted_area(at: Vec<WholeVec>, weights: Vec<Whole>) -> WholeVec {
+    let sum = WholeVec.zero()
+    let next: u64 = 0
+    for i in 0..at.len() {
+        for j in (i + 1)..at.len() {
+            sum = sum.plus(at[i].cross(at[j]).times(weights[next]))
+            next += 1
+        }
+    }
+    sum
+}
+
+/// The sum of `at[i] . (at[j] x at[k])` for `i < j < k`, with their weights in the order
+/// of `j`, then `k`, then `i`.
+fn weighted_volume(at: Vec<WholeVec>, weights: Vec<Whole>) -> Whole {
+    let sum = Whole.of(0)
+    let next: u64 = 0
+    for j in 1..at.len() {
+        for k in (j + 1)..at.len() {
+            let arm = WholeVec.zero()
+            for i in 0..j {
+                if !weights[next].limbs.is_empty() { arm = arm.plus(at[i].times(weights[next])) }
+                next += 1
+            }
+            sum = sum.plus(arm.dot(at[j].cross(at[k])))
+        }
+    }
+    sum
+}
+
+/// What lies between the straight side from `ids[0]` to `ids[2]` and the curved one through
+/// `ids[1]`: at most two thirds of the vector given, once what is not known of the points is
+/// taken out. None when it is more than the square of the side over `share`. Only
+/// differences between the points count, without rounding: where the side stands is nothing.
+fn bend(g: Geometry, ids: Vec<u64>, share: i64) -> Option<Vec3> {
+    let points = ids.map { id => g.at(id) }
+    let blurs = ids.map { id => g.blur(id) }
+    let unit = std.num.min(common_unit(points), common_unit(blurs))
+    let at = from_first(points, unit)
+    let off = blurs.map { b => whole_vec(b, unit).plus(whole_vec(blurs[0], unit)) }
+    let (area, gap) = (at[1].cross(at[2]), at[1].cross_gap(off[1], at[2], off[2]))
+    let side = at[2].dot(at[2])
+    let left: Vec<f64> = []
+    for (n, known) in [(area.x.size(), gap.x.clone()), (area.y.size(), gap.y.clone()), (area.z.size(), gap.z.clone())] {
+        let more = if compared(n.limbs, known.limbs) <= 0 { Whole.of(0) } else { n.minus(known) }
+        if compared(more.times(Whole.of(share)).limbs, side.limbs) > 0 { return .None }
+        left.push(more.nearest(2 * unit, 1).above)
+    }
+    .Some(Vec3 { x: left[0], y: left[1], z: left[2] })
 }

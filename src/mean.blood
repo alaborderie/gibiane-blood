@@ -57,19 +57,24 @@ fn mean(values: Vec<f64>, counts: Vec<f64>, over: f64) -> Mean {
         if counts[k] == 0.0 { continue }
         sum = sum.plus(whole(values[k], unit).times(Whole { negative: counts[k] < 0.0, limbs: [counts[k].abs().to_u64()] }))
     }
-    let n = sum.limbs.len()
+    sum.nearest(unit, over.to_u64())
+}
+
+/// `a / k` in units of two to the power `unit`, rounded once, for `k` from 1 to 180.
+fn Whole.nearest(a: Whole, unit: i64, k: u64) -> Mean {
+    let n = a.limbs.len()
     if n <= 2 {
-        let digits = (if n > 1 { sum.limbs[1] * LIMB } else { 0 }) + (if n > 0 { sum.limbs[0] } else { 0 })
-        return nearest(digits, false, unit, over.to_u64(), sum.negative)
+        let digits = (if n > 1 { a.limbs[1] * LIMB } else { 0 }) + (if n > 0 { a.limbs[0] } else { 0 })
+        return nearest(digits, false, unit, k, a.negative)
     }
     // The 64 first binary digits, and whether any other is not zero.
-    let high = sum.limbs[n - 1]
+    let high = a.limbs[n - 1]
     let bits: u32 = 0
     while high >> bits != 0 { bits += 1 }
-    let digits = ((high * LIMB + sum.limbs[n - 2]) << (32 - bits)) + (sum.limbs[n - 3] >> bits)
-    let more = sum.limbs[n - 3] % (1u64 << bits) != 0
-    for i in 0..(n - 3) { if sum.limbs[i] != 0 { more = true } }
-    nearest(digits, more, unit + 32 * (n - 2).to_i64() - (32 - bits).to_i64(), over.to_u64(), sum.negative)
+    let digits = ((high * LIMB + a.limbs[n - 2]) << (32 - bits)) + (a.limbs[n - 3] >> bits)
+    let more = a.limbs[n - 3] % (1u64 << bits) != 0
+    for i in 0..(n - 3) { if a.limbs[i] != 0 { more = true } }
+    nearest(digits, more, unit + 32 * (n - 2).to_i64() - (32 - bits).to_i64(), k, a.negative)
 }
 
 /// `digits / k` in units of two to the power `unit`, rounded to the nearest real, the
@@ -77,16 +82,19 @@ fn mean(values: Vec<f64>, counts: Vec<f64>, over: f64) -> Mean {
 /// some out.
 priv fn nearest(digits: u64, more: bool, unit: i64, k: u64, negative: bool) -> Mean {
     if digits == 0 { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
-    // The quotient then has 60 digits at least, where a real holds 53.
+    // The quotient then has 56 digits at least, where a real holds 53.
     let up: u32 = 0
     while (digits << up) >> 63u32 == 0 { up += 1 }
     let from = unit - up.to_i64()
+    // Under the smallest real, whatever the digits.
+    if from < -1137 { return Mean { value: 0.0, lost: LEAST, above: LEAST } }
     let share = (digits << up) / k
     let rest = more || (digits << up) % k != 0
     let size: u32 = 64
     while share >> (size - 1) == 0 { size -= 1 }
     let power = std.num.max(size.to_i64() - 53 + from, -1074)
-    // From 7 to 63 digits go.
+    if power > 971 { return Mean { value: if negative { -std.f64.INFINITY } else { std.f64.INFINITY }, lost: std.f64.INFINITY, above: std.f64.INFINITY } }
+    // From 3 to 63 digits go.
     let drop = (power - from).to_u32()
     let kept = share >> drop
     let half = (share >> (drop - 1)) % 2 == 1

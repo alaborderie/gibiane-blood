@@ -73,15 +73,17 @@ test "ENVE: what has no volume is refused" {
     assert kind("${cube("CUB8", 1)} E = ENVE (V ET S);") == "NON"
 }
 
-test "ARET: the twelve edges of a box, SEG2 or SEG3" {
+// SEG2 only, and sharp when the angle is greater than the bound: an edge right at
+// it is not kept. Both were wrong here before wave 7F.
+test "ARET: the twelve edges of a box, in SEG2" {
     assert play("${cube("CUB8", 1)} R = ARET V; MESS (NBEL (R ELEM SEG2)) (NBNO R);") == "12 8"
-    assert play("${cube("CU20", 1)} R = ARET V; MESS (NBEL (R ELEM SEG3)) (NBNO R);") == "12 20"
+    assert play("${cube("CU20", 1)} R = ARET V; MESS (NBEL R) (NBEL (R ELEM SEG2)) (NBNO R);") == "12 12 8"
     // Cut in two along x: the four edges along x come in two pieces, and the
     // flat seam round the middle is not an edge.
     assert play("${cube("CUB8", 2)} R = ARET V; MESS (NBEL R);") == "16"
     assert play("${cube("CUB8", 2)} R = ARET (ENVE V); MESS (NBEL R);") == "16"
-    // Nothing is kept at more than a right angle; at zero the seam is.
-    assert play("${cube("CUB8", 2)} MESS (NBEL (ARET V 90.)) (NBEL (ARET V 0.));") == "16 20"
+    // A right angle is not greater than 90 degrees, nor a flat seam than 0.
+    assert play("${cube("CUB8", 2)} MESS (NBEL (ARET V 89.)) (NBEL (ARET V 90.)) (NBEL (ARET V 0.));") == "16 0 16"
     assert play("${cube("CUB8", 2)} MESS (NBEL (ARET V 91.));") == "0"
     assert kind("${cube("CUB8", 1)} R = ARET V -1.;") == "VALEUR"
     assert kind("${cube("CUB8", 1)} R = ARET V 181.;") == "VALEUR"
@@ -188,16 +190,14 @@ test "VECT: LISTMOTS components are read like explicit ones, blanks and case apa
     assert play(solid).starts_with("VECTEUR UX UY UZ : 8 vecteurs")
 }
 
-test "ARET: a shared edge keeps its mid-side node whichever face comes first" {
-    // Two faces on either side of A B, one of them made quadratic: the shared
-    // edge is interior and flat at 0 degrees, so it is listed with its middle.
-    // Every SEG3 has that middle between its ends, and both orders agree.
-    let check = "MESS (NBEL (R ELEM SEG2)) (NBEL (R ELEM SEG3)) (NBNO R); Q = R ELEM SEG3; OK = VRAI; REPETER K (NBEL Q); E = Q ELEM &K; D = (((E POIN 1) PLUS (E POIN 3)) / 2.) MOIN (E POIN 2); X Y = COOR D; OK = OK ET (((ABS X) + (ABS Y)) < 1.E-12); FIN K; MESS OK;"
+test "ARET: a shared edge is one SEG2 whichever face comes first" {
+    // Two flat faces on either side of A B, one of them quadratic: the rim is
+    // left, between corners only, and the flat seam is not.
     let tri = "OPTI DIME 2 ELEM TRI3; A = 0. 0.; B = 1. 0.; C = 0. 1.; D = 1. -1.; P = MANU 'TRI3' A B C; S = CHAN 'QUADRATIQUE' (MANU 'TRI3' B A D); "
     let quad = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; E = 1. -1.; F = 0. -1.; P = MANU 'QUA4' A B C D; S = CHAN 'QUADRATIQUE' (MANU 'QUA4' B A F E); "
-    for (setup, want) in [(tri, "2 3 7\n VRAI"), (quad, "3 4 10\n VRAI")] {
+    for (setup, want) in [(tri, "4 4 4"), (quad, "6 6 6")] {
         for both in ["(P ET S)", "(S ET P)"] {
-            assert play("$setup R = ARET $both 0.; $check") == want
+            assert play("$setup R = ARET $both 0.; MESS (NBEL R) (NBEL (R ELEM SEG2)) (NBNO R);") == want
         }
     }
 }

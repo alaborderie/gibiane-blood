@@ -225,7 +225,7 @@ pub struct Side {
 }
 
 /// The corners of each edge of a surface element or face of a volume element.
-priv fn Shape.contours(s: Shape) -> Vec<Vec<u64>> {
+fn Shape.contours(s: Shape) -> Vec<Vec<u64>> {
     match s.linear() {
         .Tri3 => [[0, 1], [1, 2], [2, 0]],
         .Qua4 => [[0, 1], [1, 2], [2, 3], [3, 0]],
@@ -650,7 +650,7 @@ pub fn Arc.nodes(c: Arc, from: Vec3, to: Vec3, layers: Layers, quadratic: bool, 
     .Some(out)
 }
 
-priv fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
 
 /// SEG2, or SEG3 when `quadratic`, on the `nodes` of an arc, from point `a` to
 /// point `b`, which hold the first and last of them. Each is off by one of `gaps`

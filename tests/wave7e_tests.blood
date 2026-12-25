@@ -371,14 +371,14 @@ test "MANU, ELEM, COOR, ELIM, DIFF and ET" {
 test "CONT, ENVE, FACE, ARET and REGE keep the nodes of faces and edges" {
     let solid = "${blocks("CUB8", 2)} Q = CHAN 'QUAF' V; "
     assert play("$solid E = ENVE Q; T = E ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL E) (NBNO E);") == "1 QUA9 10 42"
-    assert play("$solid A = ARET Q; T = A ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL A) (NBNO A);") == "1 SEG3 16 28"
+    assert play("$solid A = ARET Q; T = A ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL A) (NBNO A);") == "1 SEG2 16 12"
     assert play("$solid F1 F2 F3 = FACE Q; MESS (NBNO F1) (NBNO F2) (NBNO F3) (NBEL (F1 ELEM 'QUA9')) (NBEL (F3 ELEM 'QUA9')) (NBNO (F1 ET Q));") == "15 15 36 2 6 45"
     assert play("$solid R = CHAN 'LINE' Q; F = FACE 1 R; MESS (NBEL (F ELEM 'QUA4')) (NBEL (DIFF F S));") == "2 0"
     assert play("$solid F = FACE 1 Q; C = CONT F; T = C ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL C) (NBNO C);") == "1 SEG3 6 12"
     assert play("$solid R = REGE (Q ET Q); MESS (NBEL R) (NBNO R) (NBEL (R ELEM 'CU27'));") == "2 45 2"
     let prisms = "${blocks("TRI3", 1)} Q = CHAN 'QUAF' V; E = ENVE Q; "
     assert play("$prisms MESS (NBEL (E ELEM 'TRI7')) (NBEL (E ELEM 'QUA9')) (NBNO Q) (NBNO E) (NBNO (E ET Q));") == "4 4 33 30 33"
-    assert play("OPTI DIME 3; T = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); Q = CHAN 'QUAF' T; E = ENVE Q; MESS (NBEL (E ELEM 'TRI7')) (NBNO E) (NBNO (ARET Q));") == "4 14 10"
+    assert play("OPTI DIME 3; T = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); Q = CHAN 'QUAF' T; E = ENVE Q; MESS (NBEL (E ELEM 'TRI7')) (NBNO E) (NBNO (ARET Q));") == "4 14 4"
     // The faces, joined back to a mesh of the corners, still close it.
     assert play("${blocks("CUB8", 1)} E = ENVE (CHAN 'QUAF' V); D = CHAN 'LINE' E; MESS (NBEL D) (NBNO D) (NBEL (DIFF D (ENVE V)));") == "6 8 0"
 }

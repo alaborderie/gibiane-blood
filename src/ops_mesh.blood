@@ -4,11 +4,28 @@ namespace run
 const AXIS_Z: mesh.Vec3 = mesh.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
 const RADIANS: f64 = 0.017_453_292_519_943_295
 
-/// `MESU mesh`: the length, area or volume of its elements.
+/// `MESU mesh`: the length, area or volume of its elements. `'LONG'`, `'SURF'` and
+/// `'VOLU'` say which one is meant: a closed line then has the area it bounds, and a
+/// closed surface the volume it encloses. `'DENS'` gives the mean length of the edges
+/// that meet at each point, in the component `SCAL`.
 fn Machine.measure(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let wanted: u64 = 0
+    for (word, dim) in [("LONG", 1u64), ("SURF", 2), ("VOLU", 3)] { if wanted == 0 && a.flag(word) { wanted = dim } }
+    if wanted == 0 && a.flag("DENS") {
+        let q = a.mesh()?
+        return .Nodal(fem.NodalField { parts: [fem.edge_sizes(m.geo, q)?] })
+    }
     let q = a.mesh()?
     for p in q.parts { if p.shape.is_complete() { fail a.error(.Unsupported, "mesure d'elements complets ${p.shape.name()} (passer d'abord par LINEAIRE)") } }
-    .Real(fem.measure(m.geo, q)?)
+    if wanted == 0 || q.count() == 0 { return .Real(fem.measure(m.geo, q)?) }
+    let dim = q.parts[0].shape.dim()
+    for p in q.parts {
+        if p.shape.dim() != dim || !(dim == wanted || (wanted > 1 && dim + 1 == wanted)) {
+            let what: str = match wanted { 1 => "de lignes", 2 => "de surface, ou ligne fermee,", _ => "de volume, ou surface fermee," }
+            fail a.error(.Type, "maillage $what attendu, pas des elements ${p.shape.name()}")
+        }
+    }
+    .Real(if dim == wanted { fem.measure(m.geo, q)? } else if wanted == 2 { fem.bounded_area(m.geo, q)? } else { fem.enclosed_volume(m.geo, q)? })
 }
 
 /// Sweeps `source` through `layers`, with the shapes `OPTI ELEM` asks for.
@@ -99,7 +116,7 @@ priv fn Args.mesh_of(mut a: Args, dim: u64, what: str) -> mesh.Mesh fails { faul
     q
 }
 
-/// Angle, in degrees, from which `ARET` keeps an edge when none is given.
+/// Angle, in degrees, above which `ARET` keeps an edge when none is given.
 const SHARP: f64 = 20.0
 
 /// A non-empty mesh of volumes, or also of surfaces when `least` is 2; the two
@@ -116,7 +133,7 @@ priv fn Args.volume_or_surface(mut a: Args, least: u64) -> mesh.Mesh fails { fau
     q
 }
 
-pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh needs { std.sys.Stdio } fails { fault.Fault } {
     match op {
         .Volu => {
             if m.dimension()? != 3 { fail a.error(.Value, "un volume demande la dimension 3") }
@@ -167,9 +184,12 @@ pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh
             found
         },
         .Enve => {
+            let (inward, optional) = (a.flag("ORIE"), a.flag("NOID"))
+            if optional && a.items.len() == 1 && a.items[0] is .Mesh(q) && q.count() == 0 { return a.mesh()? }
             let found = mesh.skin(m.geo, a.volume_or_surface(3)?)
-            if found.count() == 0 { fail a.error(.Value, "cet objet n'a pas de bord") }
-            found
+            if found.count() == 0 && !optional { fail a.error(.Value, "cet objet n'a pas de bord") }
+            // The skin faces outwards, `'ORIE'` asks for faces turned to the inside.
+            if inward { mesh.inverted(found) } else { found }
         },
         .Aret => {
             let q = a.volume_or_surface(2)?
@@ -180,7 +200,13 @@ pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh
                 mesh.Flattened { element } => fail a.error(.Value, "face $element d'aire nulle"),
             }
         },
-        .Rege => mesh.regenerated(m.geo, a.mesh()?),
+        .Rege => {
+            let check = a.flag("VERI")
+            let made = mesh.regenerated(m.geo, a.mesh()?)
+            let left = if check { mesh.doubled(m.geo, made) } else { 0 }
+            if left > 0 { std.sys.Stdio.eprintln("*** AVERTISSEMENT : REGE : $left element(s) du maillage regenere ont encore des noeuds doubles") }
+            made
+        },
         _ => {
             let first = a.mesh()?
             let second = a.mesh()?
@@ -258,7 +284,7 @@ priv fn Machine.mapping(m: Machine, kind: str, mut a: Args) -> mesh.Affine fails
 
 /// `FACE (n) volume`: the faces of a volume made by `VOLU`, `TRAN` or `ROTA`:
 /// 1 is the surface it started from, 2 where that surface ended, 3 the rest of
-/// its boundary. Without `n`, the three of them.
+/// its boundary. Any other volume has the faces of its elements. Without `n`, all.
 pub fn Machine.faces(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
     let which = a.opt_int()
     let q = a.mesh()?
@@ -266,8 +292,29 @@ pub fn Machine.faces(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fa
     for p in q.parts {
         if p.shape.dim() != 3 { fail a.error(.Type, "maillage de volume attendu, pas des elements ${p.shape.name()}") }
     }
-    if which is .Some(i) && (i < 1 || i > 3) { fail a.error(.Value, "face $i hors limites (1 a 3)") }
-    if q.borders.len() != 2 { fail a.error(.Unsupported, "volume sans faces numerotees (FACE s'applique aux volumes de VOLU, TRAN ou ROTA et a leurs reunions)") }
+    let faces = if q.borders.len() == 2 { m.swept_faces(q) } else { m.element_faces(q) }
+    for f in mut faces { f.color = q.color.clone() }
+    let .Some(i) = which else { return faces.map { f => Value.Mesh(f.clone()) } }
+    if i < 1 || i.to_u64() > faces.len() { fail a.error(.Value, "face $i hors limites (1 a ${faces.len()})") }
+    let one = faces[i.to_u64() - 1].clone()
+    if one.count() == 0 { fail a.error(.Value, "la face $i de ce volume est vide") }
+    [Value.Mesh(one)]
+}
+
+/// Face `n` gathers the outer faces that are side `n` of their element: the bottom
+/// of a cube or a prism is 1, its top 2, then the sides around it.
+priv fn Machine.element_faces(m: Machine, q: mesh.Mesh) -> Vec<mesh.Mesh> {
+    let count: u64 = 0
+    for p in q.parts { count = std.num.max(count, p.shape.sides().len()) }
+    let outer = mesh.outer_faces(m.geo, q)
+    Vec.from_fn(count) { k =>
+        let kept = mesh.empty(q.color)
+        for f in outer { if f.side == k { kept = mesh.Mesh.join(move kept, mesh.of_part(f.face.shape, f.face.conn.clone())) } }
+        kept
+    }
+}
+
+priv fn Machine.swept_faces(m: Machine, q: mesh.Mesh) -> Vec<mesh.Mesh> {
     // An end that another part of the volume covers is inside it, not a face.
     let outside = mesh.skin(m.geo, q)
     let open: Set<str> = Set.new()
@@ -297,11 +344,7 @@ pub fn Machine.faces(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fa
         if !conn.is_empty() { rest = mesh.Mesh.join(move rest, mesh.of_part(p.shape, move conn)) }
     }
     faces.push(move rest)
-    for f in mut faces { f.color = q.color.clone() }
-    let .Some(i) = which else { return faces.map { f => Value.Mesh(f.clone()) } }
-    let one = faces[i.to_u64() - 1].clone()
-    if one.count() == 0 { fail a.error(.Value, "la face $i de ce volume est vide") }
-    [Value.Mesh(one)]
+    faces
 }
 
 /// A face, known by its corners.

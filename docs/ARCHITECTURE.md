@@ -100,9 +100,10 @@ calcul : `ET`, `EXTR 'VALE'`, `EXCO` et `LIRE` gardent l'erreur des nombres.
 | `src/persist.blood` | `SAUV` et `REST`, au format texte `GIBIANE-BLOOD-SAUV-V1`, sous `--out-dir` et `--data-dir`. Une rigidité n'est pas gardée : on la recalcule après `REST`. |
 | `src/measure.blood` | Signe exact d'une aire ou d'un volume, pour refuser les éléments plats (balayages, `SORT 'NAS'`). `Facing` compare aussi, à l'arrondi des points près, les plans de deux éléments voisins. |
 | `src/mean.blood` | Moyenne pondérée de coordonnées, exacte puis arrondie une seule fois : le même réel au dernier bit quel que soit l'ordre des nœuds, sans dépassement ni disparition en chemin. Sert aux milieux et aux centres de `CHAN 'QUAD'` et `'QUAF'`, à leur doute et à l'origine de ce doute. |
+| `src/enclosed.blood` | `MESU` d'une ligne fermée (`'SURF'`), d'une surface fermée (`'VOLU'`) et `'DENS'` : intégrales sur le bord, en entiers exacts et arrondies une seule fois, avec leur erreur. Refuse ce qui est ouvert, ramifié ou en plusieurs morceaux. |
 | `src/ops_draw.blood` | `DEFO`, `VECT`, `TRAC` et `DESS` en SVG, après `OPTI 'TRAC' 'SVG'`. En `MODE AXIS`, les composantes sont `UR UZ` et `FR FZ`. |
 | `src/ops_select.blood`, `src/ops_orient.blood` | `UNIQ`, `ORIE`, `EXTR 'VALE'`, `POIN` sur un CHPOINT, `VIDE`, `INVE`. |
-| `src/topology.blood` | `ENVE`, `ARET` et `REGE`, points fusionnés par `ELIM` comptés une fois. `check_band` refuse la bande plate ou repliée d'un `TRAN` enchaîné. |
+| `src/topology.blood` | `ENVE`, `ARET` et `REGE`, points fusionnés par `ELIM` comptés une fois. `outer_faces` donne aussi à `FACE` le numéro de chaque face dans son élément ; `shrunk` choisit la forme qui reste d'un élément aux nœuds fusionnés. `check_band` refuse la bande plate ou repliée d'un `TRAN` enchaîné. |
 
 ### 2.5 Limites actuelles
 

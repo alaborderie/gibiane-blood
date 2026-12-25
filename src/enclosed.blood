@@ -1,0 +1,357 @@
+/// `MESU` beyond the size of the elements themselves: the area a closed line bounds,
+/// the volume a closed surface encloses, and the size of the edges at each point.
+/// Integrals over the boundary give the first two, exact for quadratic elements too.
+namespace fem
+
+/// The box around some points, for what is not known of a result: lengths there are
+/// counted over its longest side. The results themselves are whole numbers, never rounded
+/// before the end: neither unequal extents nor the place of the mesh nor its numbering
+/// tell in them.
+@derive(Copy)
+struct Box { low: mesh.Vec3, size: mesh.Vec3 }
+
+priv fn box_of(g: mesh.Geometry, ids: Vec<u64>) -> Box {
+    let low = g.at(ids[0])
+    let high = low
+    for id in ids {
+        let p = g.at(id)
+        low = v3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
+        high = v3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z))
+    }
+    Box { low, size: high.minus(low) }
+}
+
+priv fn Box.even(b: Box, p: mesh.Vec3) -> mesh.Vec3 {
+    let (d, unit) = (p.minus(b.low), b.size.most())
+    v3(part_of(d.x, unit), part_of(d.y, unit), part_of(d.z, unit))
+}
+
+/// How far a point inside an element may be, for nodes off by `gaps`.
+priv fn blended(gaps: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> mesh.Vec3 {
+    let out = v3(0.0, 0.0, 0.0)
+    for k in 0..gaps.len() { out = out.plus(gaps[k].times(nodes[k].v.abs())) }
+    out
+}
+
+/// What is not known of the points `ids`, over the longest side of the box; none when all are exact.
+priv fn doubts(g: mesh.Geometry, b: Box, ids: Vec<u64>) -> Vec<mesh.Vec3> {
+    let unit = b.size.most()
+    let out = ids.map { id => g.blur(id) }
+    if !(out.any { p => p.most() > 0.0 }) { return [] }
+    out.map { p => v3(part_of(p.x, unit), part_of(p.y, unit), part_of(p.z, unit)) }
+}
+
+/// Six times the area that `r x dr` gives along a line is a sum of `x[i] x x[j]`, for nodes
+/// `i < j`, with these weights: whole numbers.
+priv fn line_weights(rule: Rule) -> Vec<mesh.Whole> {
+    let out: Vec<mesh.Whole> = []
+    let size = rule.shape.size()
+    for i in 0..size {
+        for j in (i + 1)..size {
+            let sum = 0.0
+            for p in 0..rule.points.len() {
+                let (a, b) = (rule.nodes[p][i], rule.nodes[p][j])
+                sum += rule.points[p].w * (a.v * b.d.x - b.v * a.d.x)
+            }
+            out.push(mesh.Whole.of((AREAS * 0.5 * sum).round().to_i64()))
+        }
+    }
+    out
+}
+
+/// The same for 180 times the flux of the position over three through a face, the sum of
+/// `x[i] . (x[j] x x[k])` for `i < j < k`, in the order `mesh.weighted_volume` takes.
+priv fn face_weights(rule: Rule) -> Vec<mesh.Whole> {
+    let out: Vec<mesh.Whole> = []
+    let size = rule.shape.size()
+    for j in 1..size {
+        for k in (j + 1)..size {
+            for i in 0..j {
+                let sum = 0.0
+                for p in 0..rule.points.len() {
+                    let (a, b, c) = (rule.nodes[p][i], rule.nodes[p][j], rule.nodes[p][k])
+                    sum += rule.points[p].w * v3(a.v, b.v, c.v).dot(v3(a.d.x, b.d.x, c.d.x).cross(v3(a.d.y, b.d.y, c.d.y)))
+                }
+                out.push(mesh.Whole.of((VOLUMES / 3.0 * sum).round().to_i64()))
+            }
+        }
+    }
+    out
+}
+
+const AREAS: f64 = 6.0
+const VOLUMES: f64 = 180.0
+
+/// The area inside one closed line, wherever it starts and however its elements are
+/// numbered. In space it is that of the projection on the mean plane, whose normal is
+/// the vector area. A line that crosses itself has the areas it turns around either
+/// way taken from each other.
+pub fn bounded_area(g: mesh.Geometry, q: mesh.Mesh) -> algebra.Number fails { fault.Fault } {
+    // An element whose ends are merged goes nowhere.
+    let edges: Vec<Vec<u64>> = []
+    for e in mesh.segments(q) ?? [] { if g.rep(e[0]) != g.rep(e[e.len() - 1]) { edges.push(e.clone()) } }
+    let met: Map<u64, u64> = Map.new()
+    for e in edges { for id in [g.rep(e[0]), g.rep(e[e.len() - 1])] { met.insert(id, (met.get(id) ?? 0) + 1) } }
+    let most: u64 = 0
+    for n in met.values() {
+        if n % 2 == 1 { fail fault.of(.Value, "MESU : ligne non fermee, elle ne limite aucune surface") }
+        most = std.num.max(most, n)
+    }
+    if most == 0 { fail fault.of(.Value, "MESU : ligne non fermee, elle ne limite aucune surface") }
+    if most > 2 { fail fault.of(.Value, "MESU : ligne qui repasse par un meme point") }
+    let runs = mesh.runs(g, edges)
+    if runs.len() > 1 { fail fault.of(.Value, "MESU : ${runs.len()} lignes fermees distinctes, a mesurer une par une") }
+    let ids: Vec<u64> = []
+    for e in edges { ids.append_copy(e) }
+    let .Some(frame) = mesh.frame_of(g, ids) else { fail endless() }
+    let around = box_of(g, ids)
+    let (straight, curved) = (load_rule(.Seg2), load_rule(.Seg3))
+    let (plain, bent) = (line_weights(straight), line_weights(curved))
+    let sum = mesh.WholeVec.zero()
+    let off = v3(0.0, 0.0, 0.0)
+    for e in runs[0] {
+        sum = sum.plus(mesh.weighted_area(e.map { id => frame.seen(g.at(id)) }, if e.len() == 3 { bent } else { plain }))
+        let gaps = doubts(g, around, e)
+        if gaps.is_empty() { continue }
+        let rule = if e.len() == 3 { curved } else { straight }
+        let x = e.map { id => around.even(g.at(id)) }
+        for i in 0..rule.points.len() {
+            // Moving a closed line by `gap` changes the area by its integral of `gap x dr`.
+            off = off.plus(v3(0.0, 0.0, 0.0).cross_gap(blended(gaps, rule.nodes[i]), tangents(x, rule.nodes[i]).0, tangent_gaps(gaps, rule.nodes[i])[0]).times(rule.points[i].w))
+        }
+    }
+    let parts = [sum.x.nearest(2 * frame.unit, AREAS.to_u64()), sum.y.nearest(2 * frame.unit, AREAS.to_u64()), sum.z.nearest(2 * frame.unit, AREAS.to_u64())]
+    let area = v3(parts[0].value, parts[1].value, parts[2].value)
+    let unit = around.size.most()
+    let moved = v3(product(mut [unit, unit, off.x]), product(mut [unit, unit, off.y]), product(mut [unit, unit, off.z]))
+    let size = length(area)
+    // The length of a vector along an axis is not rounded.
+    let rounded = parts[0].lost + parts[1].lost + parts[2].lost + (if size == area.most() { 0.0 } else { 8.0 * std.f64.EPSILON * size })
+    settled(size, leaned(area, moved) + rounded)?
+}
+
+priv fn endless() -> fault.Fault { fault.of(.Value, "MESU : mesure non finie") }
+
+priv fn settled(size: f64, off: f64) -> algebra.Number fails { fault.Fault } {
+    if !size.is_finite() { fail endless() }
+    algebra.Number.within(size, if off.is_nan() { std.f64.INFINITY } else { off })
+}
+
+/// A side of a face of a closed surface: its nodes from the smaller corner on, and
+/// whether the face runs along it that way.
+struct Rim { face: u64, nodes: Vec<u64>, forward: bool }
+
+priv fn open_surface() -> fault.Fault { fault.of(.Value, "MESU : surface non fermee, elle n'enclot aucun volume") }
+
+/// A middle point may stand this many times nearer to a straight side than that side is
+/// long, and all that such sides leave open be this many times less than the volume.
+const STRAIGHT: i64 = 1_000_000_000
+
+/// What two sides between the same corners leave open between them, as `mesh.bend` counts
+/// it. None when they are not the same line.
+priv fn left_open(g: mesh.Geometry, a: Vec<u64>, b: Vec<u64>) -> Option<mesh.Vec3> {
+    let none = v3(0.0, 0.0, 0.0)
+    if a.len() == 2 && b.len() == 2 { return .Some(none) }
+    if a.len() == 3 && b.len() == 3 {
+        let (p, q) = (g.at(a[1]), g.at(b[1]))
+        return if g.rep(a[1]) == g.rep(b[1]) || (p.x == q.x && p.y == q.y && p.z == q.z) { .Some(none) } else { .None }
+    }
+    // A linear side fits a quadratic one that is straight.
+    mesh.bend(g, if a.len() == 3 { a } else { b }, STRAIGHT)
+}
+
+/// 1 for each face that the surface must be read along as it is numbered, -1 for the
+/// others: neighbours then run along their common side in opposite directions. Then what
+/// all sides leave open.
+priv fn sides_of(g: mesh.Geometry, faces: Vec<mesh.Part>) -> (Vec<i64>, mesh.Vec3) fails { fault.Fault } {
+    let rims: Map<str, Vec<Rim>> = Map.new()
+    let keys: Vec<Vec<str>> = []
+    let open = v3(0.0, 0.0, 0.0)
+    for f in 0..faces.len() {
+        let own: Vec<(str, Rim)> = []
+        for side in faces[f].shape.sides() {
+            let nodes = side.nodes.map { k => g.rep(faces[f].conn[k]) }
+            let (from, to) = (nodes[0], nodes[nodes.len() - 1])
+            if from == to { continue }
+            if from > to { nodes.reverse() }
+            let key = mesh.signature(g, .Seg2, [from, to])
+            // A face closed onto a line runs along it both ways: it has no side there.
+            let back: Option<u64> = .None
+            for i in 0..own.len() {
+                if own[i].0 != key || own[i].1.forward == (from < to) { continue }
+                if left_open(g, own[i].1.nodes, nodes) is .Some(gap) {
+                    back = .Some(i)
+                    open = open.plus(gap)
+                }
+            }
+            if back is .Some(i) { let _ = own.try_remove(i) } else { own.push((key, Rim { face: f, nodes, forward: from < to })) }
+        }
+        let mine: Vec<str> = []
+        for (key, rim) in own {
+            let list = rims.lookup(key) ?? []
+            list.push(rim.clone())
+            rims.insert(key.clone(), list)
+            mine.push(key.clone())
+        }
+        keys.push(mine)
+    }
+    if rims.is_empty() { fail open_surface() }
+    for pair in rims.values() {
+        if pair.len() == 1 { fail open_surface() }
+        if pair.len() > 2 { fail fault.of(.Value, "MESU : ${pair.len()} faces de la surface ont une arete commune") }
+        let .Some(gap) = left_open(g, pair[0].nodes, pair[1].nodes) else { fail open_surface() }
+        open = open.plus(gap)
+    }
+    let out = Vec.filled(faces.len(), 0i64)
+    let shells: u64 = 0
+    for first in 0..faces.len() {
+        if out[first] != 0 { continue }
+        out[first] = 1
+        if keys[first].is_empty() { continue }
+        shells += 1
+        if shells > 1 { fail fault.of(.Value, "MESU : plusieurs surfaces fermees distinctes, a mesurer une par une") }
+        let waiting: Vec<u64> = [first]
+        while waiting.try_pop() is .Some(f) {
+            for key in keys[f] {
+                let pair = rims.lookup(key) ?? []
+                let want = if pair[0].forward == pair[1].forward { -out[f] } else { out[f] }
+                let next = if pair[0].face == f { pair[1].face } else { pair[0].face }
+                if out[next] == 0 {
+                    out[next] = want
+                    waiting.push(next)
+                } else if out[next] != want { fail fault.of(.Value, "MESU : surface qui n'a pas deux cotes") }
+            }
+        }
+    }
+    (out, open)
+}
+
+/// The volume inside one closed surface, however its faces are numbered, by the flux
+/// of the position through it.
+pub fn enclosed_volume(g: mesh.Geometry, q: mesh.Mesh) -> algebra.Number fails { fault.Fault } {
+    let faces: Vec<mesh.Part> = []
+    let rules: Vec<Rule> = []
+    let weights: Vec<Vec<mesh.Whole>> = []
+    let kinds: Vec<u64> = []
+    let ids: Vec<u64> = []
+    for p in q.parts {
+        let rule = load_rule(p.shape)
+        weights.push(face_weights(rule))
+        rules.push(rule)
+        ids.append_copy(p.conn)
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            faces.push(mesh.Part { shape: p.shape, conn: p.conn.slice(e * size, (e + 1) * size) })
+            kinds.push(rules.len() - 1)
+        }
+    }
+    let (ways, open) = sides_of(g, faces)?
+    let .Some(frame) = mesh.frame_of(g, ids) else { fail endless() }
+    let around = box_of(g, ids)
+    let sum = mesh.Whole.of(0)
+    let off = 0.0
+    for f in 0..faces.len() {
+        let own = mesh.weighted_volume(faces[f].conn.map { id => frame.seen(g.at(id)) }, weights[kinds[f]])
+        sum = sum.plus(if ways[f] < 0 { own.times(mesh.Whole.of(-1)) } else { own })
+        let gaps = doubts(g, around, faces[f].conn)
+        if gaps.is_empty() { continue }
+        let rule = rules[kinds[f]]
+        let x = faces[f].conn.map { id => around.even(g.at(id)) }
+        for i in 0..rule.points.len() {
+            // Moving a closed surface by `gap` changes the volume by the flux of `gap`.
+            let (a, b, _) = tangents(x, rule.nodes[i])
+            let t = tangent_gaps(gaps, rule.nodes[i])
+            off += rule.points[i].w * blended(gaps, rule.nodes[i]).dot(a.cross(b).abs().plus(a.cross_gap(t[0], b, t[1])))
+        }
+    }
+    let volume = sum.nearest(3 * frame.unit, VOLUMES.to_u64())
+    let size = volume.value.abs()
+    // The flux through what is left open, from anywhere in the box, over three.
+    let (s, unit) = (around.size, around.size.most())
+    let missed = 2.0 / 9.0 * (product(mut [s.x, open.x]) + product(mut [s.y, open.y]) + product(mut [s.z, open.z]))
+    if !(missed == 0.0 || missed * STRAIGHT.to_f64() <= size) { fail open_surface() }
+    settled(size, product(mut [unit, unit, unit, off]) + missed + volume.lost)?
+}
+
+/// Sums of lengths are also kept in this unit, which none of them overflows.
+const FAR: f64 = 18_446_744_073_709_551_616.0
+
+/// The distance between two points, wherever they are in the range of numbers.
+priv fn apart(a: mesh.Vec3, b: mesh.Vec3) -> f64 {
+    let d = b.minus(a)
+    if d.most().is_finite() { length(d) } else { 2.0 * length(b.times(0.5).minus(a.times(0.5))) }
+}
+
+/// The mean length of the edges that meet at each point, each edge of the mesh
+/// counting once whatever elements share it, from corner to corner. A mid-side node
+/// has the length of its edge; a node inside a face or a volume has the mean of the
+/// edges around it.
+pub fn edge_sizes(g: mesh.Geometry, q: mesh.Mesh) -> NodalPart fails { fault.Fault } {
+    if q.count() == 0 { fail fault.of(.Value, "MESU : maillage vide") }
+    let nodes = q.nodes(g)
+    let rank: Map<u64, u64> = Map.new()
+    for i in 0..nodes.len() { rank.insert(nodes[i], i) }
+    let known: Map<str, u64> = Map.new()
+    let lengths: Vec<f64> = []
+    let errors: Vec<f64> = []
+    let seen: Set<str> = Set.new()
+    let counts = Vec.filled(nodes.len(), 0.0f64)
+    let sums = Vec.filled(nodes.len(), 0.0f64)
+    let far = Vec.filled(nodes.len(), 0.0f64)
+    let off = Vec.filled(nodes.len(), 0.0f64)
+    for p in q.parts {
+        if p.shape.dim() == 0 { fail fault.of(.Unsupported, "MESU : des elements POI1 n'ont pas d'arete") }
+        let size = p.shape.size()
+        let roles = p.shape.roles()
+        let pairs: Vec<(u64, u64)> = []
+        for (i, j) in p.shape.linear().quadratic().layout() { if i != j { pairs.push((i, j)) } }
+        // The edges that count at each node.
+        let near = roles.map { role =>
+            let own: Vec<u64> = []
+            for k in 0..pairs.len() {
+                let (i, j) = pairs[k]
+                let hit = if role.len() == 1 { role[0] == i || role[0] == j } else { role.contains(i) && role.contains(j) }
+                if hit { own.push(k) }
+            }
+            own
+        }
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            let corners = mesh.corner_nodes(p.shape, ids)
+            // An edge whose ends are merged is none.
+            let edges: Vec<Option<u64>> = []
+            for (i, j) in pairs {
+                let (a, b) = (corners[i], corners[j])
+                if a == b {
+                    edges.push(.None)
+                    continue
+                }
+                let key = if a < b { "$a $b" } else { "$b $a" }
+                if known.lookup(key) is .None {
+                    let l = apart(g.at(a), g.at(b))
+                    if !l.is_finite() { fail fault.of(.Value, "MESU : mesure non finie") }
+                    known.insert(key.clone(), lengths.len())
+                    lengths.push(l)
+                    errors.push(8.0 * std.f64.EPSILON * l + length(g.blur(a).plus(g.blur(b))))
+                }
+                edges.push(known.lookup(key))
+            }
+            for k in 0..size {
+                for i in near[k] {
+                    let .Some(edge) = edges[i] else { continue }
+                    if !seen.insert("${ids[k]} $edge") { continue }
+                    let at = rank.lookup(ids[k]) ?? 0
+                    counts[at] += 1.0
+                    sums[at] += lengths[edge]
+                    far[at] += lengths[edge] / FAR
+                    off[at] += errors[edge] / FAR
+                }
+            }
+        }
+    }
+    let values = Vec.from_fn(nodes.len()) { i =>
+        if counts[i] == 0.0 { 0.0 } else if sums[i].is_finite() { sums[i] / counts[i] } else { far[i] / counts[i] * FAR }
+    }
+    let slips = Vec.from_fn(nodes.len()) { i => if counts[i] == 0.0 { 0.0 } else { off[i] / counts[i] * FAR + std.f64.EPSILON * counts[i] * values[i] } }
+    NodalPart { comp: "SCAL", nodes, values, slips }
+}

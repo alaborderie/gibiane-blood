@@ -1,0 +1,503 @@
+/// `REGE`, `MESU`, `ENVE`, `ARET` and `FACE`. Every mesh here is made for these
+/// tests.
+namespace wave7fa_tests
+
+/// What a script prints on its output and, apart, on its error output.
+priv fn both(src: str) -> (str, str) {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            (std.sys.Stdio.Capture.stdout_text()?.trim(), std.sys.Stdio.Capture.stderr_text()?.trim())
+        } catch {
+            fault.Fault { kind, msg, .. } => ("${kind.label()} $msg", ""),
+            _ => ("sortie illisible", ""),
+        }
+    }
+}
+
+priv fn play(src: str) -> str { both(src).0 }
+
+priv fn kind(src: str) -> str {
+    let said = play(src)
+    for label in ["NON SUPPORTE", "VALEUR", "TYPE"] { if said.starts_with("$label ") { return label.clone() } }
+    "autre : $said"
+}
+
+/// The reals a script prints, each within `tol` of what is wanted, relative to it.
+priv fn gives(src: str, want: Vec<f64>, tol: f64) -> bool {
+    let got: Vec<f64> = []
+    for w in play(src).replace("\n", " ").split(" ") {
+        if !w.is_empty() { got.push(std.num.parse_f64(w) catch { _ => return false }) }
+    }
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * want[i].abs()) { return false } }
+    true
+}
+
+priv fn v(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+/// Corners of an element of each shape. Every edge has an even length along the axes,
+/// so that all other nodes stand at whole numbers.
+priv fn corners_of(s: mesh.Shape) -> Vec<mesh.Vec3> {
+    match s.linear() {
+        .Seg2 => [v(0.0, 0.0, 0.0), v(6.0, 0.0, 0.0)],
+        .Tri3 => [v(0.0, 0.0, 0.0), v(6.0, 0.0, 0.0), v(0.0, 6.0, 0.0)],
+        .Qua4 => [v(0.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 6.0, 0.0), v(0.0, 6.0, 0.0)],
+        .Tet4 => [v(0.0, 0.0, 0.0), v(6.0, 0.0, 0.0), v(0.0, 6.0, 0.0), v(0.0, 0.0, 6.0)],
+        .Pri6 => [v(0.0, 0.0, 0.0), v(6.0, 0.0, 0.0), v(0.0, 6.0, 0.0), v(0.0, 0.0, 2.0), v(6.0, 0.0, 2.0), v(0.0, 6.0, 2.0)],
+        _ => [v(0.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 6.0, 0.0), v(0.0, 6.0, 0.0), v(0.0, 0.0, 2.0), v(4.0, 0.0, 2.0), v(4.0, 6.0, 2.0), v(0.0, 6.0, 2.0)],
+    }
+}
+
+/// The nodes of an element on `corners`, each at the mean of the corners it stands amid.
+priv fn filled(s: mesh.Shape, corners: Vec<mesh.Vec3>) -> Vec<mesh.Vec3> {
+    s.roles().map { role =>
+        let sum = v(0.0, 0.0, 0.0)
+        for k in role { sum = sum.plus(corners[k]) }
+        sum.times(1.0 / role.len().to_f64())
+    }
+}
+
+/// `NAME = MANU 'SHAPE'` at these places.
+priv fn manu(name: str, s: mesh.Shape, places: Vec<mesh.Vec3>) -> str {
+    let out = "$name = MANU '${s.name()}'"
+    for p in places { out.push(" (${p.x} ${p.y} ${p.z})") }
+    out.push("; ")
+    out
+}
+
+priv fn alone(s: mesh.Shape) -> str { "OPTI DIME 3; ${manu("V", s, filled(s, corners_of(s)))}" }
+
+const SOLIDS: [mesh.Shape; 9] = [.Tet4, .Pri6, .Cub8, .Te10, .Pr15, .Cu20, .Te15, .Pr21, .Cu27]
+
+priv fn volume_of(s: mesh.Shape) -> f64 { match s.linear() { .Tet4 => 36.0, .Pri6 => 36.0, _ => 48.0 } }
+
+// ---------------------------------------------------------------- REGE
+
+/// One element whose corner `k` was merged into corner `into[k]`, regenerated. Nodes
+/// that stand at one place are one, as `ELIM` leaves them.
+priv fn squeezed(mut g: mesh.Geometry, s: mesh.Shape, into: Vec<u64>) -> (mesh.Mesh, mesh.Mesh) {
+    let corners = corners_of(s)
+    let places = filled(s, Vec.from_fn(corners.len()) { k => corners[into[k]] })
+    let conn = places.map { p => g.add(p, 0.0) }
+    let whole = mesh.of_part(s, conn)
+    mesh.merge(mut g, whole, 1.0e-9)
+    (whole, mesh.regenerated(g, whole))
+}
+
+/// True when `made` is one element of shape `s` through the corners `at`, its other
+/// nodes halfway between them.
+priv fn is_one(g: mesh.Geometry, made: mesh.Mesh, s: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
+    if made.parts.len() != 1 || made.parts[0].shape != s || made.count() != 1 { return false }
+    let want = filled(s, at)
+    let conn = made.parts[0].conn.clone()
+    for k in 0..want.len() { if g.at(conn[k]).minus(want[k]).norm() > 1.0e-12 || g.rep(conn[k]) != conn[k] { return false } }
+    true
+}
+
+test "REGE turns each collapsed element into the shape that is left of it" {
+    let plans: Vec<(mesh.Shape, Vec<u64>, mesh.Shape, Vec<u64>)> = [
+        (.Seg2, [0, 0], .Poi1, [0]), (.Seg3, [0, 0], .Poi1, [0]),
+        (.Tri3, [0, 0, 2], .Seg2, [0, 2]), (.Tri3, [0, 1, 1], .Seg2, [0, 1]), (.Tri3, [0, 1, 0], .Seg2, [0, 1]), (.Tri3, [0, 0, 0], .Poi1, [0]),
+        (.Qua4, [0, 0, 2, 3], .Tri3, [0, 2, 3]), (.Qua4, [0, 1, 1, 3], .Tri3, [0, 1, 3]), (.Qua4, [0, 1, 2, 2], .Tri3, [0, 1, 2]), (.Qua4, [0, 1, 2, 0], .Tri3, [0, 1, 2]),
+        (.Qua4, [0, 0, 2, 2], .Seg2, [0, 2]), (.Qua4, [0, 0, 0, 3], .Seg2, [0, 3]), (.Qua4, [0, 1, 0, 1], .Seg2, [0, 1]), (.Qua4, [0, 0, 0, 0], .Poi1, [0]),
+        (.Tri6, [0, 0, 2], .Seg3, [0, 2]), (.Tri6, [0, 1, 1], .Seg3, [0, 1]), (.Tri7, [0, 1, 0], .Seg3, [0, 1]), (.Tri7, [0, 0, 0], .Poi1, [0]),
+        (.Qua8, [0, 0, 2, 3], .Tri6, [0, 2, 3]), (.Qua8, [0, 1, 1, 3], .Tri6, [0, 1, 3]), (.Qua9, [0, 1, 2, 2], .Tri6, [0, 1, 2]), (.Qua9, [0, 1, 2, 0], .Tri6, [0, 1, 2]),
+        (.Qua8, [0, 0, 2, 2], .Seg3, [0, 2]), (.Qua9, [0, 0, 0, 0], .Poi1, [0]),
+    ]
+    for (s, into, to, left) in plans {
+        let g = mesh.Geometry.new()
+        let corners = corners_of(s)
+        let (_, made) = squeezed(mut g, s, into)
+        assert is_one(g, made, to, left.map { k => corners[k] })
+        assert mesh.doubled(g, made) == 0
+    }
+}
+
+test "REGE: a SEG3 whose middle met one end, or whose ends met" {
+    let line = "OPTI DIME 3; A = 0. 0. 0.; B = 4. 0. 0.; M = 2. 1. 0.; N = 0. 0. 0.; "
+    for ends in ["A N B", "B N A"] {
+        assert gives("$line S = MANU 'SEG3' $ends; ELIM 1.E-9 S; R = REGE S 'VERI'; MESS (NBEL (R ELEM 'SEG2')) (NBNO R) (MESU R);", [1.0, 2.0, 4.0], 1.0e-15)
+    }
+    // Ends together, the middle apart: what is left goes from one to the other.
+    assert play("$line S = MANU 'SEG3' A M N; ELIM 1.E-9 S; R = REGE S 'VERI'; MESS (NBEL (R ELEM 'SEG2')) (NBNO R) (MAXI (COOR 2 R));") == "1 2 1.00000000000000E+00"
+}
+
+/// The sides of a cube in fours, all parallel. Merging two of a four that share a face
+/// closes that face.
+const PARALLEL: [[(u64, u64); 4]; 3] = [[(0, 1), (3, 2), (7, 6), (4, 5)], [(0, 3), (1, 2), (5, 6), (4, 7)], [(0, 4), (1, 5), (2, 6), (3, 7)]]
+
+test "REGE: a cube with any face closed onto a line is a prism, the same way round" {
+    for (cube, prism) in [(mesh.Shape.Cub8, mesh.Shape.Pri6), (mesh.Shape.Cu20, mesh.Shape.Pr15)] {
+        for four in PARALLEL {
+            for k in 0..4 {
+                let into: Vec<u64> = Vec.from_fn(8) { c => c }
+                for (keep, drop) in [four[k], four[(k + 1) % 4]] { into[drop] = keep }
+                let g = mesh.Geometry.new()
+                let (_, made) = squeezed(mut g, cube, into)
+                assert made.parts.len() == 1 && made.parts[0].shape == prism && made.count() == 1 && mesh.doubled(g, made) == 0
+                // Half the cube, and not turned inside out. Middles are where they should be.
+                let conn = made.parts[0].conn.clone()
+                assert !mesh.inside_out(g, prism, conn) && !mesh.flat(g, prism, conn)
+                assert is_one(g, made, prism, mesh.corner_nodes(prism, conn).map { id => g.at(id) })
+                let size = fem.measure(g, made) catch { _ => algebra.Number.of(0.0) }
+                assert (size.x - 24.0).abs() < 1.0e-12
+            }
+        }
+    }
+}
+
+test "REGE keeps the places of the middles of curved sides" {
+    // Corners 1 and 2 of the square are one; the side 0 1 is bent, and so is 3 0.
+    let g = mesh.Geometry.new()
+    let at: Vec<mesh.Vec3> = [v(0.0, 0.0, 0.0), v(2.0, -1.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(2.0, 3.0, 0.0), v(0.0, 4.0, 0.0), v(-1.0, 2.0, 0.0), v(1.0, 1.0, 0.0)]
+    for (s, size) in [(mesh.Shape.Qua8, 8u64), (mesh.Shape.Qua9, 9u64)] {
+        let whole = mesh.of_part(s, at.slice(0, size).map { p => g.add(p, 0.0) })
+        mesh.merge(mut g, whole, 1.0e-9)
+        let made = mesh.regenerated(g, whole)
+        assert made.parts.len() == 1 && made.parts[0].shape == .Tri6
+        let want = [at[0], at[1], at[2], at[5], at[6], at[7]]
+        for k in 0..6 { assert g.at(made.parts[0].conn[k]).minus(want[k]).norm() == 0.0 }
+    }
+}
+
+test "REGE leaves what no shape can replace, and VERI tells" {
+    let warn = "AVERTISSEMENT : REGE : 1 element(s)"
+    let g = mesh.Geometry.new()
+    // A quadrangle folded onto its diagonal, a cube with one side merged, or two
+    // opposite ones, a flat cube, a tetrahedron with two corners merged.
+    let kept: Vec<(mesh.Shape, Vec<u64>)> = [(.Qua4, [0, 1, 0, 3]), (.Cub8, [0, 0, 2, 3, 4, 5, 6, 7]), (.Cub8, [0, 0, 2, 3, 4, 5, 6, 6]), (.Cub8, [0, 0, 3, 3, 4, 4, 7, 7]), (.Tet4, [0, 0, 2, 3]), (.Cu27, [0, 0, 2, 3, 4, 4, 6, 7])]
+    for (s, into) in kept {
+        let (whole, made) = squeezed(mut g, s, into)
+        assert made.parts[0].shape == s && made.count() == 1 && mesh.doubled(g, made) == 1
+        assert made.parts[0].conn == whole.parts[0].conn.map { id => g.rep(id) }
+    }
+    let script = "OPTI DIME 3; A = 0. 0. 0.; B = 2. 0. 0.; C = 0. 0. 0.; D = 0. 3. 0.; S = MANU 'QUA4' A B C D; ELIM 1.E-9 S; "
+    let (said, noted) = both("$script R = REGE S 'VERI'; MESS (NBEL R);")
+    assert said == "1" && noted.contains(warn)
+    // Without the word nothing is said, and a clean mesh has nothing to tell.
+    assert both("$script R = REGE S; MESS (NBEL R);") == ("1", "")
+    assert both("${alone(.Cu27)} R = REGE 'VERI' V; MESS (NBEL R) (NBNO R);") == ("1 27", "")
+    // Points at one place that nobody merged are double too.
+    assert both("OPTI DIME 3; S = MANU 'TRI3' (0. 0. 0.) (1. 0. 0.) (0. 0. 0.); R = REGE S 'VERI'; MESS (NBEL R);").1.contains(warn)
+    assert kind("${alone(.Cub8)} R = REGE V 'VERIF' 'AUTRE';") == "TYPE"
+}
+
+test "REGE of a tapered channel pinched at one end" {
+    // Four cells across, three along: the inlet is thinner than what ELIM merges.
+    let channel = "OPTI DIME 2 ELEM QUA4; A = 0. 1.2; B = 0. 1.204; C = 3.2 0.; D = 3.2 2.4; IN = DROI 4 A B; OUT = DROI 4 C D; S = REGL 3 IN OUT; "
+    let (said, noted) = both("$channel ELIM 0.02 IN; R = REGE S 'VERI'; MESS (NBEL R) (NBEL (R ELEM 'TRI3')) (NBEL (R ELEM 'QUA4')) (NBNO R);")
+    assert said == "12 4 8 16" && noted == ""
+    // Two collapsed neighbours that become one line count once.
+    let pair = "OPTI DIME 2; A = 0. 0.; B = 4. 0.; C = 4. 0.; D = 4. 0.; S = (MANU 'TRI3' A B C) ET (MANU 'TRI3' A C D); ELIM 1.E-9 S; "
+    assert play("$pair R = REGE (S COUL 'ROUG'); MESS (NBEL R) (NBEL (R ELEM 'SEG2'));") == "1 1"
+}
+
+// ---------------------------------------------------------------- MESU
+
+test "MESU: each word takes the mesh it is for" {
+    let box = "OPTI DIME 3 ELEM CUB8; L = DROI 2 (0. 0. 0.) (3. 0. 0.); S = L TRAN 2 (0. 5. 0.); V = S VOLU 2 'TRAN' (0. 0. 7.); E = ENVE V; "
+    assert gives("$box MESS (MESU L) (MESU L 'LONG') (MESU 'SURF' S) (MESU S) (MESU V 'VOLUME') (MESU V) (MESU (CONT S) 'LONG') (MESU (CONT S));", [3.0, 3.0, 15.0, 15.0, 105.0, 105.0, 16.0, 16.0], 1.0e-14)
+    assert gives("$box MESS (MESU (CONT S) 'SURF') (MESU E 'VOLU') (MESU E 'SURF') (MESU (ENVE V 'ORIE') 'VOLU');", [15.0, 105.0, 142.0, 105.0], 1.0e-14)
+    for bad in ["S 'LONG'", "V 'LONG'", "V 'SURF'", "L 'VOLU'", "(L ET S) 'SURF'", "(S ET V) 'VOLU'", "(MANU 'POI1' (0. 0. 0.)) 'LONG'", "L 'LONG' 'SURF'", "L 'AUTRE'"] { assert kind("$box X = MESU $bad;") == "TYPE" }
+    for bad in ["L 'SURF'", "S 'VOLU'", "(E ELEM 1) 'VOLU'", "(DIFF E (E ELEM 1)) 'VOLU'", "(VIDE 'MAILLAGE') 'SURF'", "(VIDE 'MAILLAGE') 'VOLU'", "(VIDE 'MAILLAGE') 'DENS'"] { assert kind("$box X = MESU $bad;") == "VALEUR" }
+    // Nothing integrates over complete elements.
+    for bad in ["Q", "Q 'VOLU'", "(ENVE Q) 'VOLU'", "(ENVE Q) 'SURF'"] { assert kind("$box Q = CHAN 'QUAF' V; X = MESU $bad;") == "NON SUPPORTE" }
+}
+
+test "MESU 'SURF' of a closed line in the plane" {
+    // An L of area 7, its lines given in any order and any direction.
+    let points = "OPTI DIME 2; A = 1. 1.; B = 5. 1.; C = 5. 2.; D = 2. 2.; E = 2. 5.; F = 1. 5.; "
+    assert gives("$points S = (MANU 'SEG2' A B) ET (MANU 'SEG2' B C) ET (MANU 'SEG2' C D) ET (MANU 'SEG2' D E) ET (MANU 'SEG2' E F) ET (MANU 'SEG2' F A); MESS (MESU S 'SURF') (MESU (INVE S) 'SURF');", [7.0, 7.0], 1.0e-14)
+    assert gives("$points S = (MANU 'SEG2' E F) ET (MANU 'SEG2' B A) ET (MANU 'SEG2' C D) ET (MANU 'SEG2' F A) ET (MANU 'SEG2' C B) ET (MANU 'SEG2' E D); MESS (MESU S 'SURF');", [7.0], 1.0e-14)
+    // A parabola over a chord of 6 and 2 high holds two thirds of the box around it.
+    let bow = "OPTI DIME 2; A = 0. 0.; B = 6. 0.; S = (MANU 'SEG3' A (3. 2.) B) ET (MANU 'SEG2' B A); "
+    assert gives("$bow MESS (MESU S 'SURF');", [8.0], 1.0e-14)
+    // The boundary says what its surface does, curved sides included.
+    let ring = "OPTI DIME 2 ELEM QUA8; S = (DROI 2 (2. 0.) (3. 0.)) ROTA 5 70. (0. 0.); X = MESU S; Y = MESU (CONT S) 'SURF'; MESS ((ABS (X - Y)) < 1.E-13);"
+    assert play(ring) == "VRAI"
+}
+
+test "MESU 'SURF' of a closed line in space is seen along its mean plane" {
+    // A rectangle of 5 by 3 leaning with slope 3/4.
+    let tilted = "OPTI DIME 3; A = 1. 1. 1.; B = 5. 1. 4.; C = 5. 4. 4.; D = 1. 4. 1.; "
+    assert gives("$tilted S = (DROI 2 A B) ET (DROI 1 B C) ET (DROI 3 C D) ET (DROI 1 D A); MESS (MESU S 'SURF');", [15.0], 1.0e-14)
+    // Corners of a square raised and lowered in turn: the square itself.
+    let warped = "OPTI DIME 3; A = 0. 0. 1.; B = 4. 0. -1.; C = 4. 4. 1.; D = 0. 4. -1.; S = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C D) ET (DROI 1 D A); MESS (MESU S 'SURF');"
+    assert gives(warped, [16.0], 1.0e-14)
+}
+
+test "MESU 'SURF' refuses what bounds no single surface" {
+    let points = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; C = 2. 2.; D = 0. 2.; E = 4. 2.; F = 4. 4.; G = 2. 4.; T = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C A); "
+    for bad in ["(DROI 1 A B)", "((DROI 1 A B) ET (DROI 1 B C))", "(T ET (DROI 1 D G))", "(T ET (T PLUS (9. 0.)))", "(T ET (DROI 1 C E) ET (DROI 1 E F) ET (DROI 1 F C))"] { assert kind("$points X = MESU $bad 'SURF';") == "VALEUR" }
+    // Ends at one place close the line only once they are merged.
+    let gap = "$points S = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C (0. 0.)); "
+    assert kind("$gap X = MESU S 'SURF';") == "VALEUR"
+    assert gives("$gap ELIM 1.E-9 S; MESS (MESU S 'SURF');", [2.0], 1.0e-14)
+}
+
+test "MESU 'VOLU' of the skin of every solid, however its faces are numbered" {
+    for s in [mesh.Shape.Tet4, .Pri6, .Cub8, .Te10, .Pr15, .Cu20] {
+        let want = volume_of(s)
+        assert gives("${alone(s)} E = ENVE V; F = (INVE (E ELEM 2)) ET (DIFF E (E ELEM 2)); MESS (MESU E 'VOLU') (MESU (INVE E) 'VOLU') (MESU F 'VOLU') (MESU (E PLUS (100. -70. 30.)) 'VOLU');", [want, want, want, want], 1.0e-12)
+    }
+    // A curved solid and its skin agree.
+    let ring = "OPTI DIME 3 ELEM CU20; S = (DROI 1 (2. 0. 0.) (3. 0. 0.)) TRAN 1 (0. 0. 1.); V = S VOLU 3 'ROTA' 80. (0. 0. 0.) (0. 0. 1.); X = MESU V; Y = MESU (ENVE V) 'VOLU'; MESS ((ABS (X - Y)) < 1.E-12);"
+    assert play(ring) == "VRAI"
+}
+
+test "MESU 'VOLU' refuses a surface that is open, branches or comes in pieces" {
+    let two = "${alone(.Cub8)} E = ENVE V; "
+    assert kind("$two X = MESU (DIFF E (E ELEM 3)) 'VOLU';") == "VALEUR"
+    assert kind("$two X = MESU (E ET (E PLUS (9. 0. 0.))) 'VOLU';") == "VALEUR"
+    // Two cubes that only touch along an edge.
+    assert kind("$two F = E PLUS (4. 6. 0.); G = E ET F; ELIM 1.E-9 G; X = MESU G 'VOLU';") == "VALEUR"
+    // A linear lid does not close a bulging box: the sides bend away from it.
+    let tent = "OPTI DIME 3; A = 0. 0. 0.; B = 4. 0. 0.; C = 0. 4. 0.; D = 0. 0. 4.; "
+    let lid = "$tent S = (MANU 'TRI3' A C B) ET (MANU 'TRI3' A B D) ET (MANU 'TRI3' A D C) ET (MANU 'TRI6' B"
+    assert kind("$lid (2. 2. 1.) C (0. 2. 2.) D (2. 0. 2.)); X = MESU S 'VOLU';") == "VALEUR"
+    assert gives("$lid (2. 2. 0.) C (0. 2. 2.) D (2. 0. 2.)); MESS (MESU S 'VOLU');", [32.0 / 3.0], 1.0e-13)
+}
+
+/// The tetrahedron 0 4 4 4 whose slanted side is a TRI6 that bulges where a middle is raised by `up`.
+priv fn lidded(up: str) -> str {
+    let lid = "(MANU 'TRI6' B (2. 2. $up) C (0. 2. 2.) D (2. 0. 2.))"
+    "OPTI DIME 3; A = 0. 0. 0.; B = 4. 0. 0.; C = 0. 4. 0.; D = 0. 0. 4.; S = (MANU 'TRI3' A C B) ET (MANU 'TRI3' A B D) ET (MANU 'TRI3' A D C) ET $lid; "
+}
+
+test "MESU 'VOLU' refuses an open lid wherever it stands" {
+    // The gaps of 1 and 1/8 are reals at both places: 1/8 is the last digit there.
+    for up in ["1.", "0.125"] {
+        for by in ["(0. 0. 0.)", "(1.E15 0. 0.)", "(-1.E15 0. 0.)", "(0. 1.E15 0.)", "(1.E15 -1.E15 1.E12)"] { assert kind("${lidded(up)} X = MESU (S PLUS $by) 'VOLU';") == "VALEUR" }
+    }
+    // The flat lid closes it there too, and where the move rounds the corners.
+    for by in ["(1.E15 0. 0.)", "(-1.E15 0. 0.)", "(1.E15 -1.E15 1.E12)", "(0.1 0.7 1234567.3)"] { assert gives("${lidded("0.")} MESS (MESU (S PLUS $by) 'VOLU');", [32.0 / 3.0], 1.0e-9) }
+    // Half a unit is nothing next to a side of 1.E9, but it is a lot next to this volume.
+    let thin = "OPTI DIME 3; A = 0. 0. 0.; B = 1.E9 1.E9 0.; C = 0. 1.E-9 0.; D = 0. 0. 6.; "
+    let skin = "$thin S = (MANU 'TRI3' A C B) ET (MANU 'TRI3' A D C) ET (MANU 'TRI3' B C D) ET (MANU 'TRI6' A"
+    assert gives("$skin (5.E8 5.E8 0.) B (5.E8 5.E8 3.) D (0. 0. 3.)); MESS (MESU S 'VOLU');", [1.0], 1.0e-14)
+    assert kind("$skin (5.E8 500000000.5 0.) B (5.E8 5.E8 3.) D (0. 0. 3.)); X = MESU S 'VOLU';") == "VALEUR"
+}
+
+test "MESU 'SURF' and 'VOLU' of thin slanted shapes, from any corner" {
+    let threes = ["A B C", "A C B", "B A C", "B C A", "C A B", "C B A"]
+    let fours = ["A B C D", "B A C D", "B C D A", "C B A D", "D C B A", "C D A B"]
+    for (long, short) in [("1.E9", "1.E-9"), ("1.E100", "1.E-100"), ("-1.E100", "-1.E-100"), ("1.E150", "1.E-150")] {
+        let points = "OPTI DIME 3; A = 0. 0. 0.; B = $long $long 0.; C = 0. $short 0.; D = 0. 0. 6.; "
+        for k in 0..6 {
+            assert gives("$points S = MANU 'TRI3' ${threes[k]}; V = MANU 'TET4' ${fours[k]}; MESS (MESU (CONT S) 'SURF') (MESU (ENVE V) 'VOLU');", [0.5, 1.0], 1.0e-14)
+        }
+        if !long.starts_with("-") { assert gives("$points S = MANU 'TRI3' A B C; V = MANU 'TET4' A B C D; MESS (MESU S) (MESU (CONT S) 'SURF') (MESU V) (MESU (ENVE V) 'VOLU');", [0.5, 0.5, 1.0, 1.0], 1.0e-14) }
+        // The short side bent out by three quarters of the long one: a parabola of area 1/2.
+        let bent = if long == "1.E9" { "-7.5E8 0.5E-9" } else if long == "1.E150" { "-7.5E149 0.5E-150" } else if long == "1.E100" { "-7.5E99 0.5E-100" } else { "7.5E99 -0.5E-100" }
+        for line in ["(MANU 'SEG2' A B) ET (MANU 'SEG2' B C) ET (MANU 'SEG3' C M A)", "(MANU 'SEG2' B C) ET (MANU 'SEG3' A M C) ET (MANU 'SEG2' B A)"] {
+            assert gives("$points M = $bent 0.; S = $line; MESS (MESU S 'SURF');", [1.0], 1.0e-14)
+        }
+    }
+    // Far along the slant, where the thin side keeps all its digits.
+    let far = "OPTI DIME 3; A = 0. 0. 0.; B = 1.E9 1.E9 0.; C = 0. 1.E-9 0.; D = 0. 0. 6.; S = MANU 'TRI3' B C A; V = MANU 'TET4' B C D A; "
+    for by in ["(1.E15 0. 0.)", "(-1.E15 0. 0.)", "(1.E15 0. 1.E15)"] { assert gives("$far MESS (MESU (CONT (S PLUS $by)) 'SURF') (MESU (ENVE (V PLUS $by)) 'VOLU');", [0.5, 1.0], 1.0e-14) }
+}
+
+/// Keeps every area of the plane and every volume. The power of two leaves every node a real.
+priv fn slanted(p: mesh.Vec3) -> mesh.Vec3 {
+    let long: f64 = 1_048_576.0
+    v(long * p.x, long * p.x + p.y / long, p.z)
+}
+
+test "MESU 'SURF' and 'VOLU' of curved shapes made thin and slanted" {
+    for (s, sides) in [(mesh.Shape.Tri6, 3u64), (.Qua8, 4)] {
+        let at = filled(s, corners_of(s))
+        // The first side sinks and the last one swells: both parabolas are known.
+        let (first, last) = (at[1], at[2 * sides - 1])
+        at[1] = v(first.x, first.y - 1.5, 0.0)
+        at[2 * sides - 1] = v(last.x + 0.75, last.y, 0.0)
+        let want = (if sides == 3 { 18.0 } else { 24.0 }) + 2.0 / 3.0 * (at[2].x * 1.5 - 6.0 * 0.75)
+        for places in [at, at.map(slanted)] {
+            // From every corner in turn.
+            for turn in 0..sides {
+                let from = Vec.from_fn(places.len()) { k => places[(k + 2 * turn) % places.len()] }
+                assert gives("OPTI DIME 3; ${manu("S", s, from)} MESS (MESU (CONT S) 'SURF') (MESU ((CONT S) PLUS (1.E9 0. 0.)) 'SURF');", [want, want], 1.0e-14)
+            }
+        }
+    }
+    for s in [mesh.Shape.Te10, .Cu20] {
+        let at = filled(s, corners_of(s))
+        // One side of the base bulges, and so do its two faces.
+        at[1] = v(at[1].x, at[1].y - 1.0, at[1].z - 0.5)
+        let round = "OPTI DIME 3; ${manu("V", s, at)} "
+        let want = std.num.parse_f64(play("$round MESS (MESU V);")) catch { _ => 0.0 }
+        assert want > volume_of(s) + 0.5
+        assert gives("$round MESS (MESU (ENVE V) 'VOLU');", [want], 1.0e-13)
+        assert gives("OPTI DIME 3; ${manu("V", s, at.map(slanted))} E = ENVE V; MESS (MESU E 'VOLU') (MESU (INVE E) 'VOLU') (MESU (E PLUS (1.E9 0. 0.)) 'VOLU');", [want, want, want], 1.0e-13)
+    }
+}
+
+test "MESU at both ends of the range of numbers" {
+    for (side, unit) in [("1.E100", 1.0e100f64), ("1.E-100", 1.0e-100)] {
+        let cube = "OPTI DIME 3; A = 0. 0. 0.; B = $side 0. 0.; C = $side $side 0.; D = 0. $side 0.; E = 0. 0. $side; F = $side 0. $side; G = $side $side $side; H = 0. $side $side; V = MANU 'CUB8' A B C D E F G H; S = MANU 'QUA4' A B C D; "
+        assert gives("$cube MESS (MESU (ENVE V) 'VOLU') (MESU (CONT S) 'SURF') (MINI (MESU V 'DENS')) (MAXI (MESU V 'DENS'));", [unit * unit * unit, unit * unit, unit, unit], 1.0e-13)
+    }
+    // Sides so unequal that no product of two of them stays in range on its own.
+    let slab = "OPTI DIME 3; V = MANU 'CUB8' (0. 0. 0.) (1.E300 0. 0.) (1.E300 1.E-300 0.) (0. 1.E-300 0.) (0. 0. 5.) (1.E300 0. 5.) (1.E300 1.E-300 5.) (0. 1.E-300 5.); "
+    assert gives("$slab MESS (MESU (ENVE V) 'VOLU');", [5.0], 1.0e-13)
+    let strip = "OPTI DIME 2; A = 0. 0.; B = 1.E300 0.; C = 1.E300 1.E-300; D = 0. 1.E-300; S = (MANU 'SEG2' A B) ET (MANU 'SEG2' B C) ET (MANU 'SEG2' C D) ET (MANU 'SEG2' D A); MESS (MESU S 'SURF');"
+    assert gives(strip, [1.0], 1.0e-13)
+    // Lengths whose sum leaves the range have a mean all the same; an infinite size has none.
+    assert gives("OPTI DIME 2; O = 0. 0.; L = (MANU 'SEG2' (-1.E308 0.) O) ET (MANU 'SEG2' O (1.E308 0.)); D = MESU L 'DENS'; MESS (MINI D) (MAXI D);", [1.0e308, 1.0e308], 1.0e-13)
+    assert kind("OPTI DIME 2; A = 0. 0.; B = 1.E200 0.; C = 0. 1.E200; S = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C A); X = MESU S 'SURF';") == "VALEUR"
+}
+
+test "MESU 'DENS' on lines and surfaces" {
+    // Lengths 2, 4 and 5 end to end.
+    let line = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; C = 2. 4.; D = 5. 8.; "
+    let row = "$line L = (MANU 'SEG2' A B) ET (MANU 'SEG2' C B) ET (MANU 'SEG2' C D); X = MESU L 'DENS'; "
+    assert gives("$row MESS (EXTR X 'SCAL' A) (EXTR X 'SCAL' B) (EXTR X 'SCAL' C) (EXTR X 'SCAL' D);", [2.0, 3.0, 4.5, 5.0], 1.0e-15)
+    assert play("$row MESS (TYPE X) (DIME (EXTR X 'COMP')) (EXTR (EXTR X 'COMP') 1) (NBNO (EXTR X 'MAIL'));") == "CHPOINT 1 SCAL 4"
+    // Two 3 4 5 triangles in a rectangle: the diagonal is one edge, shared.
+    let flat = "OPTI DIME 2; A = 0. 0.; B = 4. 0.; C = 4. 3.; D = 0. 3.; S = (MANU 'TRI3' A B C) ET (MANU 'TRI3' A C D); X = MESU 'DENS' S; "
+    assert gives("$flat MESS (EXTR X 'SCAL' A) (EXTR X 'SCAL' B) (EXTR X 'SCAL' C) (EXTR X 'SCAL' D);", [4.0, 3.5, 4.0, 3.5], 1.0e-15)
+    assert kind("OPTI DIME 2; X = MESU (MANU 'POI1' (0. 0.)) 'DENS';") == "NON SUPPORTE"
+    // Listed twice, the same edges.
+    assert gives("$flat Y = MESU (S ET S ET (CONT S)) 'DENS'; MESS (MAXI (ABS (X - Y)));", [0.0], 0.0)
+}
+
+test "MESU 'DENS' gives every node of every shape the edges it stands on" {
+    for s in [mesh.Shape.Seg2, .Seg3, .Tri3, .Tri6, .Tri7, .Qua4, .Qua8, .Qua9, .Tet4, .Te10, .Te15, .Pri6, .Pr15, .Pr21, .Cub8, .Cu20, .Cu27] {
+        let g = mesh.Geometry.new()
+        let corners = corners_of(s)
+        let q = mesh.of_part(s, filled(s, corners).map { p => g.add(p, 0.0) })
+        let got = fem.edge_sizes(g, q) catch { _ => fem.NodalPart { comp: "", nodes: [], values: [] } }
+        assert got.comp == "SCAL" && got.nodes == q.parts[0].conn
+        let pairs: Vec<(u64, u64)> = []
+        for (i, j) in s.linear().quadratic().layout() { if i != j { pairs.push((i, j)) } }
+        let roles = s.roles()
+        for k in 0..roles.len() {
+            let (sum, count) = (0.0f64, 0.0f64)
+            for (i, j) in pairs {
+                if (if roles[k].len() == 1 { roles[k][0] == i || roles[k][0] == j } else { roles[k].contains(i) && roles[k].contains(j) }) {
+                    sum += corners[j].minus(corners[i]).norm()
+                    count += 1.0
+                }
+            }
+            assert count > 0.0 && (got.values[k] - sum / count).abs() < 1.0e-14
+        }
+    }
+    // By hand: a cube of 4 by 6 by 2 has 4 at each corner, and so inside.
+    let solid = "${alone(.Cu27)} X = MESU V 'DENS'; "
+    assert gives("$solid MESS (EXTR X 'SCAL' (V POIN 1)) (EXTR X 'SCAL' (V POIN 2)) (EXTR X 'SCAL' (V POIN 4)) (EXTR X 'SCAL' (V POIN 27));", [4.0, 4.0, 6.0, 4.0], 1.0e-15)
+}
+
+// ---------------------------------------------------------------- ENVE
+
+/// Six times the signed volume the faces of `E` turn around: positive when they face
+/// outwards. Whole numbers in, whole number out.
+priv fn turned(shape: mesh.Shape) -> str {
+    let out = "W = 0.; "
+    let types: Vec<str> = []
+    for side in shape.sides() { if !types.contains(side.shape.name()) { types.push(side.shape.name()) } }
+    for name in types {
+        let s = mesh.Shape.parse(name) ?? .Tri3
+        let step: u64 = if s.is_quadratic() { 2 } else { 1 }
+        out.push("G = E ELEM '$name'; REPETER F (NBEL G); Q = G ELEM &F; ")
+        for k in 1..(s.corners() - 1) {
+            for (n, node) in [("1", 1u64), ("2", 1 + k * step), ("3", 1 + (k + 1) * step)] { out.push("X$n Y$n Z$n = COOR (Q POIN $node); ") }
+            out.push("W = W + (X1 * ((Y2 * Z3) - (Z2 * Y3))) + (Y1 * ((Z2 * X3) - (X2 * Z3))) + (Z1 * ((X2 * Y3) - (Y2 * X3))); ")
+        }
+        out.push("FIN F; ")
+    }
+    out.push("MESS W; ")
+    out
+}
+
+test "ENVE 'ORIE' turns the faces of every solid to its inside" {
+    for s in SOLIDS {
+        let six = 6.0 * volume_of(s)
+        // Each solid as it is, and numbered inside out by swapping two corners of its base.
+        let corners = corners_of(s)
+        let mirror = corners.map { p => v(p.x, p.y, -p.z) }
+        for at in [corners, mirror] {
+            let solid = "OPTI DIME 3; ${manu("V", s, filled(s, at))}"
+            assert gives("$solid E = ENVE V; ${turned(s)} E = ENVE V 'ORIE'; ${turned(s)} E = ENVE 'NOID' 'ORIE' V; ${turned(s)}", [six, -six, -six], 0.0)
+            // The same faces, on the same nodes.
+            assert play("$solid MESS (NBEL (DIFF (ENVE V) (ENVE V 'ORIE'))) (NBNO (ENVE V 'ORIE')) (NBEL (ENVE V 'ORIE'));") == "0 ${s.size() - (if s.is_complete() { 1u64 } else { 0u64 })} ${s.sides().len()}"
+        }
+    }
+}
+
+test "ENVE 'NOID' gives an empty mesh when there is no skin" {
+    let twice = "${alone(.Pri6)} D = V ET V; "
+    assert kind("$twice E = ENVE D;") == "VALEUR"
+    assert kind("$twice E = ENVE D 'ORIE';") == "VALEUR"
+    for ask in ["D 'NOID'", "'NOID' D", "'ORIE' D 'NOID'", "D 'NOID' 'ORIE'", "(VIDE 'MAILLAGE') 'NOID'"] { assert play("$twice E = ENVE $ask; MESS (NBEL E) (VIDE E);") == "0 VRAI" }
+    // The word changes nothing where there is one, and excuses no other mesh.
+    assert play("$twice MESS (NBEL (ENVE V 'NOID'));") == "5"
+    assert kind("$twice E = ENVE (ENVE V) 'NOID';") == "NON SUPPORTE"
+    assert kind("$twice E = ENVE V 'AUTRE';") == "TYPE"
+}
+
+// ---------------------------------------------------------------- ARET
+
+test "ARET keeps the edges sharper than the bound, never those right at it" {
+    for shape in ["CUB8", "CU20"] {
+        for wrap in ["V", "(CHAN 'QUAF' V)", "(ENVE V)"] {
+            let box = "OPTI DIME 3 ELEM $shape; L = DROI 3 (0. 0. 0.) (3. 0. 0.); S = L TRAN 1 (0. 2. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); W = $wrap; "
+            // Four lines of three pieces and eight of one; the flat seams are not there at 0.
+            assert play("$box MESS (NBEL (ARET W)) (NBEL (ARET W 0.)) (NBEL (ARET W 89.9)) (NBEL (ARET W 90.)) (NBEL (ARET W 90)) (NBEL (ARET W 90.1));") == "20 20 20 0 0 0"
+            assert play("$box R = ARET W; MESS (NBEL (R ELEM 'SEG2')) (NBNO R); T = R ELEM 'TYPE'; MESS (DIME T) (EXTR T 1);") == "20 16\n 1 SEG2"
+        }
+    }
+    // Turned anyhow, right angles stay right and flat seams flat.
+    let turned = "${alone(.Cub8)} W = V ET (V PLUS (4. 0. 0.)); ELIM 1.E-9 W; W = TOUR W 37. (1. 2. 3.) (2. 5. -1.); "
+    assert play("$turned MESS (NBEL (ARET W 90.)) (NBEL (ARET W 0.)) (NBEL (ARET W 89.9));") == "0 16 16"
+}
+
+test "ARET compares any angle: a roof of 60 degrees" {
+    // A right prism on an equilateral triangle turns by 120 degrees at its long edges.
+    let h = "((3. ** 0.5) / 2.)"
+    let roof = "OPTI DIME 3; H = $h; V = MANU 'PRI6' (0. 0. 0.) (1. 0. 0.) (0.5 H 0.) (0. 0. 4.) (1. 0. 4.) (0.5 H 4.); "
+    for wrap in ["V", "(CHAN 'QUAD' V)", "(CHAN 'QUAF' V)"] { assert play("$roof W = $wrap; MESS (NBEL (ARET W 89.)) (NBEL (ARET W 90.)) (NBEL (ARET W 119.9)) (NBEL (ARET W 120.)) (NBNO (ARET W));") == "9 3 3 0 6" }
+}
+
+// ---------------------------------------------------------------- FACE
+
+test "FACE of one element gives its sides, bottom and top first" {
+    for s in SOLIDS {
+        let n = s.sides().len()
+        let names = Vec.from_fn(n) { k => "F${k + 1}" }
+        let all = "MESS"
+        let sum = "F1"
+        for k in 0..n { all.push(" (NBNO F${k + 1})") }
+        for k in 1..n { sum = "($sum ET F${k + 1})" }
+        let want: Vec<str> = s.sides().map { side => "${side.nodes.len()}" }
+        assert play("${alone(s)} ${std.text.join(names, " ")} = FACE V; $all; MESS (NBEL $sum) (NBEL (DIFF $sum (ENVE V)));") == "${std.text.join(want, " ")}\n $n 0"
+        for k in 1..=n { assert play("${alone(s)} F = FACE V $k; T = F ELEM 'TYPE'; MESS (NBEL F) (EXTR T 1);") == "1 ${s.sides()[k - 1].shape.name()}" }
+        for bad in ["0", "-1", "${n + 1}"] { assert kind("${alone(s)} F = FACE V $bad;") == "VALEUR" }
+        // The base is at height 0 and what is opposite to it at 2.
+        if s.linear() != .Tet4 { assert gives("${alone(s)} MESS (MAXI (COOR 3 (FACE 1 V))) (MINI (COOR 3 (FACE 2 V)));", [0.0, 2.0], 0.0) }
+    }
+}
+
+test "FACE of a volume without its sweep gathers the sides that point the same way" {
+    let box = "OPTI DIME 3 ELEM CUB8; L = DROI 2 (0. 0. 0.) (2. 0. 0.); S = L TRAN 3 (0. 3. 0.); V = S VOLU 4 'TRAN' (0. 0. 4.); "
+    // `REGE` and `DIFF` forget how a volume was made.
+    for lost in ["(REGE V)", "(DIFF V (VIDE 'MAILLAGE'))", "(CHAN 'QUAF' (REGE V))"] {
+        assert play("$box W = $lost; F1 F2 F3 F4 F5 F6 = FACE W; MESS (NBEL F1) (NBEL F2) (NBEL F3) (NBEL F4) (NBEL F5) (NBEL F6) (NBEL (DIFF ((((F1 ET F2) ET F3) ET F4) ET (F5 ET F6)) (ENVE W)));") == "6 6 8 12 8 12 0"
+        assert gives("$box W = $lost; MESS (MAXI (COOR 3 (FACE W 1))) (MINI (COOR 3 (FACE W 2)));", [0.0, 4.0], 0.0)
+    }
+    // With its sweep it has three faces, complete elements or not.
+    for wrap in ["V", "(CHAN 'QUAF' V)"] {
+        assert play("$box W = $wrap; F1 F2 F3 = FACE W; MESS (NBEL F1) (NBEL F2) (NBEL F3);") == "6 6 40"
+        assert kind("$box F = FACE $wrap 4;") == "VALEUR"
+    }
+}
+
+test "FACE keeps colours, drops inner faces and takes no other word" {
+    let two = "${alone(.Cub8)} W = V ET (V PLUS (4. 0. 0.)); ELIM 1.E-9 W; W = W COUL 'ROUG'; "
+    // Side 4 of the first cube is side 6 of the second one: neither is outside.
+    assert play("$two F1 F2 F3 F4 F5 F6 = FACE W; MESS (NBEL F1) (NBEL F2) (NBEL F3) (NBEL F4) (NBEL F5) (NBEL F6);") == "2 2 2 1 2 1"
+    assert kind("$two D = W ET W; F = FACE D 1;") == "VALEUR"
+    // `FACE` takes no colour option: colour the face itself.
+    assert kind("$two F = FACE W 1 'COUL' 'BLEU';") == "TYPE"
+    assert play("$two F = (FACE W 1) COUL 'BLEU'; MESS (NBEL F);") == "2"
+}

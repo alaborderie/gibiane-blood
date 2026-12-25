@@ -94,36 +94,47 @@ pub fn check_band(g: Geometry, surface: Mesh, added: Mesh) fails { BadBand } {
     }
 }
 
+/// A face of a volume, with its number among the `sides` of its element.
+pub struct Outer { pub side: u64, pub face: Part }
+
 /// The faces that one volume element alone holds, facing outwards. Two faces with
 /// the same corners are one, however they are numbered and even if their other nodes
 /// were left double at one place, unless they bend apart.
-pub fn skin(g: Geometry, m: Mesh) -> Mesh {
+pub fn outer_faces(g: Geometry, m: Mesh) -> Vec<Outer> {
     let faces: Vec<Part> = []
+    let ranks: Vec<u64> = []
     for p in m.parts {
         let size = p.shape.size()
         let sides = p.shape.sides()
         for e in 0..p.count() {
             let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
             let mirrored = inside_out(g, p.shape, ids)
-            for side in sides {
-                let conn = side.nodes.map { k => ids[k] }
-                if mirrored { conn = inverted(of_part(side.shape, conn.clone())).parts[0].conn.clone() }
-                faces.push(Part { shape: side.shape, conn })
+            for i in 0..sides.len() {
+                let conn = sides[i].nodes.map { k => ids[k] }
+                if mirrored { conn = inverted(of_part(sides[i].shape, conn.clone())).parts[0].conn.clone() }
+                faces.push(Part { shape: sides[i].shape, conn })
+                ranks.push(i)
             }
         }
     }
-    let out = empty(m.color)
     let single = alone(g, faces, true)
+    let out: Vec<Outer> = []
     for i in 0..faces.len() {
-        if single[i] { out = Mesh.join(move out, of_part(faces[i].shape, faces[i].conn.clone())) }
+        if single[i] { out.push(Outer { side: ranks[i], face: faces[i].clone() }) }
     }
+    out
+}
+
+/// The same as one mesh.
+pub fn skin(g: Geometry, m: Mesh) -> Mesh {
+    let out = empty(m.color)
+    for f in outer_faces(g, m) { out = Mesh.join(move out, of_part(f.face.shape, f.face.conn.clone())) }
     out
 }
 
 /// One side of a surface mesh, with what its first face says about it.
 struct Edge {
-    shape: Shape
-    conn: Vec<u64>
+    ends: Vec<u64>
     normal: Vec3
     forward: bool
     faces: u64
@@ -148,8 +159,8 @@ priv fn normal_of(g: Geometry, corners: Vec<u64>) -> Option<Vec3> {
 }
 
 /// The edges of a surface mesh that bound it, or whose two faces make an angle
-/// of at least `degrees`. An edge of three faces or more is always kept.
-/// An edge keeps its mid-side node if any of its faces has one.
+/// greater than `degrees`, as SEG2 between corners. An edge of three faces or more
+/// is always kept.
 pub fn feature_edges(g: Geometry, surface: Mesh, degrees: f64) -> Mesh fails { Flattened } {
     let known: Map<str, u64> = Map.new()
     let edges: Vec<Edge> = []
@@ -171,22 +182,16 @@ pub fn feature_edges(g: Geometry, surface: Mesh, degrees: f64) -> Mesh fails { F
                 match known.lookup(key) {
                     .Some(i) => {
                         let edge = edges[i].clone()
-                        // The first face was linear, this one is quadratic:
-                        // take its mid-side node, in the edge's direction.
-                        if edge.conn.len() < conn.len() {
-                            edges[i].shape = side.shape
-                            edges[i].conn = if forward == edge.forward { conn } else { [conn[2], conn[1], conn[0]] }
-                        }
                         // Two faces that agree on which side is out run along
                         // their common edge in opposite directions.
                         let other = if forward == edge.forward { normal.times(-1.0) } else { normal }
                         let angle = std.f64.atan2(edge.normal.cross(other).norm(), edge.normal.dot(other)) * 57.295_779_513_082_32
                         edges[i].faces += 1
-                        edges[i].sharp = angle >= degrees - ANGLE_SLACK
+                        edges[i].sharp = angle > degrees + ANGLE_SLACK
                     },
                     .None => {
                         known.insert(key, edges.len())
-                        edges.push(Edge { shape: side.shape, conn, normal, forward, faces: 1, sharp: false })
+                        edges.push(Edge { ends: [first, last], normal, forward, faces: 1, sharp: false })
                     },
                 }
             }
@@ -194,23 +199,113 @@ pub fn feature_edges(g: Geometry, surface: Mesh, degrees: f64) -> Mesh fails { F
     }
     let out = empty(surface.color)
     for edge in edges {
-        if edge.faces != 2 || edge.sharp { out = Mesh.join(move out, of_part(edge.shape, edge.conn.clone())) }
+        if edge.faces != 2 || edge.sharp { out = Mesh.join(move out, of_part(.Seg2, edge.ends.clone())) }
     }
     out
 }
 
-/// `m` numbered by surviving points, each element (same shape, same points) once.
+/// The node amid the first side of the element that joins the points `a` and `b`.
+priv fn middle_of(shape: Shape, ids: Vec<u64>, a: u64, b: u64) -> u64 {
+    let corners = corner_nodes(shape, ids)
+    let layout = shape.layout()
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        if i != j && ((corners[i] == a && corners[j] == b) || (corners[i] == b && corners[j] == a)) { return ids[k] }
+    }
+    a
+}
+
+/// The element of shape `linear`, or quadratic as `from` is, on the points `corners`
+/// of `from`, with the middles of the sides that are left.
+priv fn rebuilt(from: Shape, ids: Vec<u64>, linear: Shape, corners: Vec<u64>) -> Part {
+    let shape = if from.is_quadratic() { linear.quadratic() } else { linear }
+    Part { shape, conn: shape.layout().map { pair => if pair.0 == pair.1 { corners[pair.0] } else { middle_of(from, ids, corners[pair.0], corners[pair.1]) } } }
+}
+
+/// The corner of a cube joined to `corner` by a side that leaves `face`.
+priv fn beside(corner: u64, face: Vec<u64>) -> u64 {
+    for (i, j) in Shape.Cu20.layout() {
+        if i == corner && !face.contains(j) { return j }
+        if j == corner && !face.contains(i) { return i }
+    }
+    corner
+}
+
+/// The prism a cube becomes when one of its faces closes into a line: two opposite
+/// sides of that face are then a point each, and no other corners are merged.
+priv fn wedge(shape: Shape, ids: Vec<u64>) -> Option<Part> {
+    let at = corner_nodes(shape, ids)
+    for face in shape.contours() {
+        for first in 0..2 {
+            let f = Vec.from_fn(4) { k => face[(first + k) % 4] }
+            if at[f[0]] != at[f[1]] || at[f[2]] != at[f[3]] { continue }
+            let corners: Vec<u64> = [at[f[0]], at[beside(f[1], face)], at[beside(f[0], face)], at[f[3]], at[beside(f[2], face)], at[beside(f[3], face)]]
+            let apart: Set<u64> = Set.new()
+            for id in corners { let _ = apart.insert(id) }
+            if apart.len() == 6 { return .Some(rebuilt(shape, ids, .Pri6, corners)) }
+        }
+    }
+    .None
+}
+
+/// What is left of an element, given by surviving points, once each is listed only
+/// once. Where no shape does (a cube with one side merged, a tetrahedron, a
+/// quadrangle folded onto its diagonal), the element stays.
+priv fn shrunk(shape: Shape, ids: Vec<u64>) -> Part {
+    let whole = Part { shape, conn: ids.clone() }
+    if shape.dim() == 3 {
+        return if shape is .Cub8 | .Cu20 { wedge(shape, ids) ?? whole } else { whole }
+    }
+    if (ids.all { id => id == ids[0] }) { return Part { shape: .Poi1, conn: [ids[0]] } }
+    if shape.dim() == 1 {
+        // Ends that meet leave the way to the middle.
+        if ids.len() == 2 || (ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]) { return whole }
+        return Part { shape: .Seg2, conn: [ids[0], if ids[0] == ids[2] { ids[1] } else { ids[2] }] }
+    }
+    // The corners met going round, each once in a row.
+    let corners = corner_nodes(shape, ids)
+    let round: Vec<u64> = []
+    for k in 0..corners.len() { if corners[k] != corners[(k + 1) % corners.len()] { round.push(corners[k]) } }
+    if round.is_empty() { return whole }
+    if round.len() == 2 || (round.len() == 4 && round[0] == round[2] && round[1] == round[3]) {
+        let line = rebuilt(shape, ids, .Seg2, [round[0], round[1]])
+        return shrunk(line.shape, line.conn)
+    }
+    if round.len() == corners.len() { whole } else { rebuilt(shape, ids, .Tri3, round) }
+}
+
+/// `m` numbered by surviving points, elements with merged nodes replaced by the
+/// shape that is left of them, and each element (same shape, same points) once.
 pub fn regenerated(g: Geometry, m: Mesh) -> Mesh {
     let seen: Set<str> = Set.new()
     let out = empty(m.color)
     for p in m.parts {
         let size = p.shape.size()
-        let conn: Vec<u64> = []
         for e in 0..p.count() {
-            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
-            if seen.insert(signature(g, p.shape, ids)) { conn.append_copy(ids) }
+            let made = shrunk(p.shape, p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) })
+            if !seen.insert(signature(g, made.shape, made.conn)) { continue }
+            let host: Option<u64> = .None
+            for i in 0..out.parts.len() { if out.parts[i].shape == made.shape { host = .Some(i) } }
+            match host {
+                .Some(i) => out.parts[i].conn.append_copy(made.conn),
+                .None => out.parts.push(made),
+            }
         }
-        if !conn.is_empty() { out = Mesh.join(move out, of_part(p.shape, move conn)) }
     }
     out
+}
+
+/// How many elements list a point twice, or two points at the same place.
+pub fn doubled(g: Geometry, m: Mesh) -> u64 {
+    let count: u64 = 0
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let at = p.conn.slice(e * size, (e + 1) * size).map { id => g.at(id) }
+            let twice = false
+            for i in 0..size { for j in (i + 1)..size { if at[i].same(at[j]) { twice = true } } }
+            if twice { count += 1 }
+        }
+    }
+    count
 }
