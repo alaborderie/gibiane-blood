@@ -50,9 +50,9 @@ pub fn Vec3.axis(a: Vec3, i: u64) -> f64 {
 }
 
 @derive(Copy, Eq)
-pub enum Shape { Poi1, Seg2, Tri3, Qua4, Tet4, Pri6, Cub8, Seg3, Tri6, Qua8, Te10, Pr15, Cu20 }
+pub enum Shape { Poi1, Seg2, Tri3, Qua4, Tet4, Pri6, Cub8, Seg3, Tri6, Qua8, Te10, Pr15, Cu20, Tri7, Qua9, Te15, Pr21, Cu27 }
 
-const SHAPES: [Shape; 13] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20]
+const SHAPES: [Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
 
 /// Shape from the first four characters of its name.
 pub fn Shape.parse(name: str) -> Option<Shape> {
@@ -78,23 +78,29 @@ pub fn Shape.name(s: Shape) -> str {
         .Te10 => "TE10",
         .Pr15 => "PR15",
         .Cu20 => "CU20",
+        .Tri7 => "TRI7",
+        .Qua9 => "QUA9",
+        .Te15 => "TE15",
+        .Pr21 => "PR21",
+        .Cu27 => "CU27",
     }
 }
 
-/// The shape with the same corners and no mid-side node.
+/// The shape with the same corners and no other node.
 pub fn Shape.linear(s: Shape) -> Shape {
     match s {
         .Seg3 => .Seg2,
-        .Tri6 => .Tri3,
-        .Qua8 => .Qua4,
-        .Te10 => .Tet4,
-        .Pr15 => .Pri6,
-        .Cu20 => .Cub8,
+        .Tri6 | .Tri7 => .Tri3,
+        .Qua8 | .Qua9 => .Qua4,
+        .Te10 | .Te15 => .Tet4,
+        .Pr15 | .Pr21 => .Pri6,
+        .Cu20 | .Cu27 => .Cub8,
         _ => s,
     }
 }
 
-/// The shape with the same corners and one node on each side.
+/// The shape with the same corners and one node on each side. A complete shape
+/// has these already, and stays.
 pub fn Shape.quadratic(s: Shape) -> Shape {
     match s {
         .Seg2 => .Seg3,
@@ -109,15 +115,38 @@ pub fn Shape.quadratic(s: Shape) -> Shape {
 
 pub fn Shape.is_quadratic(s: Shape) -> bool { s.linear() != s }
 
+/// The complete quadratic shape (`QUAF`) with the same corners: one more node
+/// inside each face, and one inside a volume. A line has none to add.
+pub fn Shape.complete(s: Shape) -> Shape {
+    match s.linear() {
+        .Poi1 => .Poi1,
+        .Seg2 => .Seg3,
+        .Tri3 => .Tri7,
+        .Qua4 => .Qua9,
+        .Tet4 => .Te15,
+        .Pri6 => .Pr21,
+        _ => .Cu27,
+    }
+}
+
+/// True for a shape with a node inside its faces. No finite element rests on one:
+/// what integrates or interpolates refuses it.
+pub fn Shape.is_complete(s: Shape) -> bool { s is .Tri7 | .Qua9 | .Te15 | .Pr21 | .Cu27 }
+
+/// The shape without the nodes inside faces and volume. They are listed last, so
+/// its nodes are the first `outline().size()` ones. Those of a surface go round it.
+pub fn Shape.outline(s: Shape) -> Shape { if s.is_complete() { s.linear().quadratic() } else { s } }
+
 pub fn Shape.corners(s: Shape) -> u64 {
     match s.linear() { .Poi1 => 1, .Seg2 => 2, .Tri3 => 3, .Qua4 | .Tet4 => 4, .Pri6 => 6, _ => 8 }
 }
 
-/// Node order of the element: each node stands midway between two corners, a
-/// corner between itself and itself. Quadratic shapes list the nodes of a face
-/// in turn around it, bottom face first.
+/// Corners and mid-side nodes of the element, in order: each stands midway between
+/// two corners, a corner between itself and itself. Quadratic shapes list the nodes
+/// of a face in turn around it, bottom face first. A complete shape has more nodes
+/// after these: `roles` tells them all.
 pub fn Shape.layout(s: Shape) -> Vec<(u64, u64)> {
-    match s {
+    match s.outline() {
         .Seg3 => [(0, 0), (0, 1), (1, 1)],
         .Tri6 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0)],
         .Qua8 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0)],
@@ -126,6 +155,34 @@ pub fn Shape.layout(s: Shape) -> Vec<(u64, u64)> {
         .Cu20 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0), (0, 4), (1, 5), (2, 6), (3, 7), (4, 4), (4, 5), (5, 5), (5, 6), (6, 6), (6, 7), (7, 7), (7, 4)],
         _ => Vec.from_fn(s.corners()) { k => (k, k) },
     }
+}
+
+/// Node order of the element, each node by the corners it stands amid: one for a
+/// corner, two for a mid-side node, those of a face for its centre and all of them
+/// for the centre of a volume. No two nodes stand amid the same ones.
+pub fn Shape.roles(s: Shape) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for (i, j) in s.layout() { out.push(if i == j { [i] } else { [i, j] }) }
+    if s.is_complete() {
+        if s.dim() == 3 { for face in s.contours() { out.push(face.clone()) } }
+        out.push(Vec.from_fn(s.corners()) { k => k })
+    }
+    out
+}
+
+/// Local number of the node that stands amid these corners, in any order.
+priv fn rank_of(roles: Vec<Vec<u64>>, corners: Vec<u64>) -> u64 {
+    for k in 0..roles.len() {
+        if roles[k].len() == corners.len() && (roles[k].all { c => corners.contains(c) }) { return k }
+    }
+    0
+}
+
+/// The node numbers that list the element again when corner `corners[k]` comes in
+/// place of corner `k`: every other node follows the corners it stands amid.
+pub fn Shape.renumbering(s: Shape, corners: Vec<u64>) -> Vec<u64> {
+    let roles = s.roles()
+    roles.map { role => rank_of(roles, role.map { k => corners[k] }) }
 }
 
 /// Local number of the node between corners `a` and `b`.
@@ -146,6 +203,11 @@ pub fn Shape.size(s: Shape) -> u64 {
         .Te10 => 10,
         .Pr15 => 15,
         .Cu20 => 20,
+        .Tri7 => 7,
+        .Qua9 => 9,
+        .Te15 => 15,
+        .Pr21 => 21,
+        .Cu27 => 27,
         _ => s.corners(),
     }
 }
@@ -162,9 +224,9 @@ pub struct Side {
     pub nodes: Vec<u64>
 }
 
-/// The edges of a surface element or the faces of a volume element.
-pub fn Shape.sides(s: Shape) -> Vec<Side> {
-    let corners: Vec<Vec<u64>> = match s.linear() {
+/// The corners of each edge of a surface element or face of a volume element.
+priv fn Shape.contours(s: Shape) -> Vec<Vec<u64>> {
+    match s.linear() {
         .Tri3 => [[0, 1], [1, 2], [2, 0]],
         .Qua4 => [[0, 1], [1, 2], [2, 3], [3, 0]],
         .Tet4 => [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
@@ -172,12 +234,17 @@ pub fn Shape.sides(s: Shape) -> Vec<Side> {
         .Cub8 => [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]],
         _ => [],
     }
+}
+
+/// The edges of a surface element or the faces of a volume element, with every
+/// node they hold.
+pub fn Shape.sides(s: Shape) -> Vec<Side> {
     let out: Vec<Side> = []
-    for c in corners {
+    let roles = s.roles()
+    for c in s.contours() {
         let plain: Shape = match c.len() { 2 => .Seg2, 3 => .Tri3, _ => .Qua4 }
-        let shape = if s.is_quadratic() { plain.quadratic() } else { plain }
-        let nodes: Vec<u64> = []
-        for (i, j) in shape.layout() { nodes.push(s.between(c[i], c[j])) }
+        let shape = if s.is_complete() { plain.complete() } else if s.is_quadratic() { plain.quadratic() } else { plain }
+        let nodes = shape.roles().map { role => rank_of(roles, role.map { k => c[k] }) }
         out.push(Side { shape, nodes })
     }
     out
@@ -943,6 +1010,8 @@ priv fn Trail.moves(t: Trail, g: Geometry, m: Mesh, step: u64) -> bool {
 struct Swept { shape: Shape, corners: Vec<(u64, u64)> }
 
 priv fn swept(shape: Shape, triangles: bool) -> Vec<Swept> fails { SweepRefusal } {
+    // The nodes inside its faces would be lost.
+    if shape.is_complete() { fail .NoExtrusion { shape } }
     let flat: Vec<Swept> = match shape.linear() {
         .Poi1 => [Swept { shape: .Seg2, corners: [(0, 0), (0, 1)] }],
         .Seg2 => if triangles {
@@ -1240,13 +1309,63 @@ pub fn facets(g: Geometry, parts: Vec<Part>, dim: u64) -> Map<str, Facet> {
 
 pub fn facet_of(g: Geometry, known: Map<str, Facet>, shape: Shape, conn: Vec<u64>) -> Option<Facet> { known.lookup(signature(g, shape, conn)) }
 
+/// For each of `sides`, whether no other of them is the same one. Two sides are
+/// compared by themselves, whatever else the mesh holds:
+/// - a linear side is any side on its corners, as its element knows no other node;
+/// - two sides with nodes amid their corners have all of these in common, but for
+///   the node inside a face when only one of them has it.
+/// `placed` takes two such nodes at the same place for one, merged or not.
+pub fn alone(g: Geometry, sides: Vec<Part>, placed: bool) -> Vec<bool> {
+    let groups: Map<str, Vec<u64>> = Map.new()
+    let corners: Vec<str> = []
+    let around: Vec<str> = []
+    let whole: Vec<str> = []
+    for i in 0..sides.len() {
+        let s = sides[i].shape
+        let ids = sides[i].conn.clone()
+        let key = signature(g, s.linear(), corner_nodes(s, ids))
+        let outline = s.outline()
+        let ring = ids.slice(0, outline.size())
+        let edge = if placed { contour(g, outline, ring) } else { signature(g, outline, ring) }
+        let full = edge.clone()
+        if s.is_complete() {
+            let centre = ids[ids.len() - 1]
+            let p = g.at(centre).plus(ZERO)
+            full.push(if placed { " ${p.x} ${p.y} ${p.z}" } else { " ${g.rep(centre)}" })
+        }
+        let same = groups.lookup(key) ?? []
+        same.push(i)
+        groups.insert(key.clone(), same)
+        corners.push(key)
+        around.push(edge)
+        whole.push(full)
+    }
+    Vec.from_fn(sides.len()) { i =>
+        let s = sides[i].shape
+        !(groups.lookup(corners[i]) ?? []).any { k =>
+            let t = sides[k].shape
+            k != i && (!s.is_quadratic() || !t.is_quadratic() || (if s.is_complete() && t.is_complete() { whole[k] == whole[i] } else { around[k] == around[i] }))
+        }
+    }
+}
+
+/// The facets of one element only.
+priv fn lone(g: Geometry, all: Map<str, Facet>) -> Vec<Facet> {
+    let known = all.values().map { f => f.clone() }
+    // Between sides of one kind, `twice` says it all.
+    let mixed = known.any { f => f.shape.is_quadratic() != known[0].shape.is_quadratic() || f.shape.is_complete() != known[0].shape.is_complete() }
+    let single = if mixed { alone(g, known.map { f => Part { shape: f.shape, conn: f.conn.clone() } }, false) } else { Vec.filled(known.len(), true) }
+    let out: Vec<Facet> = []
+    for i in 0..known.len() { if single[i] && !known[i].twice { out.push(known[i].clone()) } }
+    out
+}
+
 /// The sides that belong to a single element of dimension `dim`; lines are put
 /// end to end. The first direction met is kept along each closed line.
 pub fn boundary(g: Geometry, m: Mesh, dim: u64) -> Mesh {
     let out = empty(m.color)
     let edges: Vec<Vec<u64>> = []
-    for f in facets(g, m.parts, dim).values() {
-        if f.twice { continue }
+    for f in lone(g, facets(g, m.parts, dim)) {
         if dim == 2 { edges.push(f.conn.clone()) } else { out = Mesh.join(move out, of_part(f.shape, f.conn.clone())) }
     }
     for run in runs(g, edges) {
@@ -1311,16 +1430,11 @@ pub fn inverted(m: Mesh) -> Mesh {
         let size = p.shape.size()
         let corners = p.shape.corners()
         let line = p.shape.dim() == 1
-        let nodes = p.shape.layout()
+        let order = p.shape.renumbering(Vec.from_fn(corners) { k => if line { 1 - k } else { (corners - k) % corners } })
         let conn: Vec<u64> = []
         for n in 0..p.count() {
             let e = if line { p.count() - 1 - n } else { n }
-            for (i, j) in nodes {
-                let a = if line { 1 - i } else { (corners - i) % corners }
-                let b = if line { 1 - j } else { (corners - j) % corners }
-                let from = if p.shape.dim() == 0 { i } else { p.shape.between(a, b) }
-                conn.push(p.conn[e * size + from])
-            }
+            for from in order { conn.push(p.conn[e * size + from]) }
         }
         out.parts.push(Part { shape: p.shape, conn })
     }
@@ -1338,43 +1452,165 @@ pub fn segments(m: Mesh) -> Option<Vec<Vec<u64>>> {
     .Some(out)
 }
 
-/// Mid-side points by pair of corners, so that neighbours share them.
-pub struct Middles { known: Map<str, u64> }
+/// The points that elements share beside their corners: mid-side points by pair of
+/// corners, and centres of faces and volumes by `contour`.
+pub struct Middles { known: Map<str, u64>, centres: Map<str, u64> }
 
-pub fn Middles.new() -> Middles { Middles { known: Map.new() } }
+/// The corners of a quadratic face or volume and where its mid-side nodes stand:
+/// two that share their corners but bend apart are not one. Nodes that were left
+/// double at one place are.
+priv fn contour(g: Geometry, shape: Shape, ids: Vec<u64>) -> str {
+    let places: Vec<str> = []
+    let layout = shape.layout()
+    for k in 0..layout.len() {
+        if layout[k].0 == layout[k].1 { continue }
+        // Zero has one sign.
+        let p = g.at(ids[k]).plus(ZERO)
+        places.push(" ${p.x} ${p.y} ${p.z}")
+    }
+    places.sort()
+    let out = signature(g, shape.linear(), corner_nodes(shape, ids))
+    for at in places { out.push(at) }
+    out
+}
 
-pub fn Middles.learn(mut m: Middles, g: Geometry, a: u64, b: u64, middle: u64) { m.known.insert(signature(g, .Seg2, [a, b]), middle) }
+pub fn Middles.new() -> Middles { Middles { known: Map.new(), centres: Map.new() } }
+
+pub fn Middles.learn(mut m: Middles, g: Geometry, a: u64, b: u64, middle: u64) {
+    let key = signature(g, .Seg2, [a, b])
+    if !m.known.contains(key) { m.known.insert(key, middle) }
+}
+
+/// Takes the nodes that the quadratic elements of `q` and of its borders hold
+/// already. The first one met on a side or a face is the one new elements get.
+priv fn Middles.learn_all(mut m: Middles, g: Geometry, q: Mesh) {
+    for p in q.parts {
+        if !p.shape.is_quadratic() { continue }
+        let size = p.shape.size()
+        let layout = p.shape.layout()
+        let sides: Vec<Side> = if p.shape.is_complete() && p.shape.dim() == 3 { p.shape.sides() } else { [] }
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size)
+            for k in 0..layout.len() {
+                let (i, j) = layout[k]
+                if i != j { m.learn(g, ids[p.shape.between(i, i)], ids[p.shape.between(j, j)], ids[k]) }
+            }
+            for side in sides { m.learn_centre(g, side.shape, side.nodes.map { k => ids[k] }) }
+            if p.shape.is_complete() { m.learn_centre(g, p.shape, ids) }
+        }
+    }
+    for side in q.borders { m.learn_all(g, side) }
+}
+
+/// Takes the last node of a complete face or volume.
+priv fn Middles.learn_centre(mut m: Middles, g: Geometry, shape: Shape, ids: Vec<u64>) {
+    let key = contour(g, shape.outline(), ids)
+    if !m.centres.contains(key) { m.centres.insert(key, ids[ids.len() - 1]) }
+}
 
 priv fn Middles.find(mut m: Middles, mut g: Geometry, a: u64, b: u64) -> u64 {
     let key = signature(g, .Seg2, [a, b])
     if m.known.lookup(key) is .Some(id) { return id }
-    let (p, q) = (g.at(a), g.at(b))
-    let off = g.blur(a).plus(g.blur(b)).plus(p.slip(q)).times(0.5)
-    let id = g.add_blurred(p.plus(q).times(0.5), 0.5 * (g.size_at(a) + g.size_at(b)), off)
-    g.blend(id, [(a, 0.5), (b, 0.5)])
+    let id = g.add_mean([a, b], [1.0, 1.0], 2.0, [a, b])
     m.known.insert(key, id)
     id
 }
 
-/// Adds a node on every side of the linear elements.
+/// The centre of the face or volume of quadratic shape `shape` through `ids`.
+priv fn Middles.centre(mut m: Middles, mut g: Geometry, shape: Shape, ids: Vec<u64>) -> u64 {
+    let key = contour(g, shape, ids)
+    if m.centres.lookup(key) is .Some(id) { return id }
+    let layout = shape.layout()
+    // Straight sides give the mean of the corners, with fewer roundings.
+    let straight = true
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        let (a, b) = (ids[shape.between(i, i)], ids[shape.between(j, j)])
+        if i != j && !g.at(ids[k]).same(mean_point([g.at(a), g.at(b)], [1.0, 1.0], 2.0).0) { straight = false }
+    }
+    let (counts, whole) = shape.centre_shares()
+    if straight {
+        counts = Vec.from_fn(layout.len()) { k => if layout[k].0 == layout[k].1 { 1.0 } else { 0.0 } }
+        whole = shape.corners().to_f64()
+    }
+    let id = g.add_mean(ids, counts, whole, corner_nodes(shape, ids))
+    m.centres.insert(key, id)
+    id
+}
+
+/// The shape functions of the nodes of a quadratic shape at its centre, as whole
+/// numbers over a common one.
+pub fn Shape.centre_shares(s: Shape) -> (Vec<f64>, f64) {
+    // A corner, a side of the base or of the top, a side along the height.
+    let shares: (f64, f64, f64, f64) = match s.linear() {
+        .Tri3 => (-1.0, 4.0, 4.0, 9.0),
+        .Qua4 => (-1.0, 2.0, 2.0, 4.0),
+        .Tet4 => (-1.0, 2.0, 2.0, 8.0),
+        .Pri6 => (-2.0, 2.0, 3.0, 9.0),
+        .Cub8 => (-1.0, 1.0, 1.0, 4.0),
+        _ => (0.0, 1.0, 1.0, 1.0),
+    }
+    let (corner, side, height, whole) = shares
+    (s.layout().map { pair => if pair.0 == pair.1 { corner } else if s.linear() == .Pri6 && pair.0 % 3 == pair.1 % 3 { height } else { side } }, whole)
+}
+
+/// Gives the linear elements of `m` a node on every side; the others stay.
 pub fn enrich(mut g: Geometry, m: Mesh, mut middles: Middles) -> Mesh {
+    middles.learn_all(g, m)
+    promoted(mut g, m, mut middles, false)
+}
+
+/// `CHAN 'QUAF'`: gives every element of `m` a node on each side, inside each face
+/// and inside the volume. Those it lacks are placed where the shape functions of
+/// its quadratic shape put them, so that a curved element stays curved. `None`,
+/// with nothing added, when one of them is out of the range of numbers.
+pub fn completed(mut g: Geometry, m: Mesh) -> Option<Mesh> {
+    let count = g.coords.len()
+    let middles = Middles.new()
+    middles.learn_all(g, m)
+    let out = promoted(mut g, m, mut middles, true)
+    for id in count..g.coords.len() {
+        let p = g.coords[id]
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            g.forget_from(count)
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+/// `m` and its borders with their linear elements made quadratic or, when `full`,
+/// all of them complete.
+priv fn promoted(mut g: Geometry, m: Mesh, mut middles: Middles, full: bool) -> Mesh {
     let out = empty(m.color)
     for p in m.parts {
-        let made = p.shape.quadratic()
+        let made = if full { p.shape.complete() } else { p.shape.quadratic() }
         let size = p.shape.size()
         let conn: Vec<u64> = []
         if made == p.shape { conn = p.conn.clone() } else {
-            let nodes = made.layout()
+            let layout = made.layout()
+            let faces: Vec<Side> = if made.is_complete() && made.dim() == 3 { made.sides() } else { [] }
             for e in 0..p.count() {
-                for (i, j) in nodes {
-                    let a = p.conn[e * size + i]
-                    conn.push(if i == j { a } else { middles.find(mut g, a, p.conn[e * size + j]) })
+                let ids = p.conn.slice(e * size, (e + 1) * size)
+                if !p.shape.is_quadratic() {
+                    let corners = move ids
+                    ids = []
+                    for (i, j) in layout { ids.push(if i == j { corners[i] } else { middles.find(mut g, corners[i], corners[j]) }) }
                 }
+                conn.append_copy(ids)
+                for face in faces {
+                    conn.push(middles.centre(mut g, face.shape.outline(), face.nodes.slice(0, face.nodes.len() - 1).map { k => ids[k] }))
+                }
+                if made.is_complete() { conn.push(middles.centre(mut g, made.outline(), ids)) }
             }
         }
         out = Mesh.join(move out, of_part(made, move conn))
     }
+    out.color = m.color.clone()
     out.start = m.start
+    let borders: Vec<Mesh> = []
+    for side in m.borders { borders.push(promoted(mut g, side, mut middles, full)) }
+    out.borders = move borders
     out
 }
 
@@ -1389,7 +1625,9 @@ pub fn linearised(m: Mesh) -> Mesh {
         for e in 0..p.count() { for k in ranks { conn.push(p.conn[e * size + k]) } }
         out = Mesh.join(move out, of_part(p.shape.linear(), move conn))
     }
+    out.color = m.color.clone()
     out.start = m.start
+    out.borders = m.borders.map { side => linearised(side) }
     out
 }
 

@@ -266,9 +266,7 @@ struct Piece {
 /// The faces, lines and points of a mesh, each element once. Of a volume only the
 /// outer faces are drawn: those that one element alone holds.
 priv fn pieces(g: mesh.Geometry, q: mesh.Mesh, layer: u64, shade: Option<Shade>, mut out: Vec<Piece>) {
-    let faces: Map<str, u64> = Map.new()
-    let outer: Vec<Vec<u64>> = []
-    let held: Vec<u64> = []
+    let faces: Vec<mesh.Part> = []
     let owner: Vec<Option<f64>> = []
     let seen: Set<str> = Set.new()
     for p in q.parts {
@@ -282,26 +280,19 @@ priv fn pieces(g: mesh.Geometry, q: mesh.Mesh, layer: u64, shade: Option<Shade>,
             if shade is .Some(s) && s.elements is .Some(values) { value = values.lookup(element) }
             if p.shape.dim() == 3 {
                 for side in p.shape.sides() {
-                    let face = side.nodes.map { k => ids[k] }
-                    let key = mesh.signature(g, side.shape, face)
-                    match faces.lookup(key) {
-                        .Some(i) => held[i] += 1,
-                        .None => {
-                            faces.insert(key, outer.len())
-                            outer.push(face)
-                            held.push(1)
-                            owner.push(value)
-                        },
-                    }
+                    faces.push(mesh.Part { shape: side.shape, conn: side.nodes.map { k => ids[k] } })
+                    owner.push(value)
                 }
             } else {
-                // A quadratic line lists its middle between its ends already.
-                out.push(Piece { kind: p.shape.dim(), nodes: ids, layer, depth: 0.0, order: out.len(), value })
+                // A quadratic line lists its middle between its ends already. The
+                // centre of a complete surface is not on its outline.
+                out.push(Piece { kind: p.shape.dim(), nodes: ids.slice(0, p.shape.outline().size()), layer, depth: 0.0, order: out.len(), value })
             }
         }
     }
-    for i in 0..outer.len() {
-        if held[i] == 1 { out.push(Piece { kind: 2, nodes: outer[i].clone(), layer, depth: 0.0, order: out.len(), value: owner[i] }) }
+    let single = mesh.alone(g, faces, false)
+    for i in 0..faces.len() {
+        if single[i] { out.push(Piece { kind: 2, nodes: faces[i].conn.slice(0, faces[i].shape.outline().size()), layer, depth: 0.0, order: out.len(), value: owner[i] }) }
     }
 }
 

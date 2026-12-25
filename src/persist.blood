@@ -17,7 +17,7 @@ const MAX_BORDERS: u64 = 8
 /// Points per element and components of a field.
 const MAX_WIDTH: u64 = 1000
 
-const SHAPE_NAMES: [mesh.Shape; 13] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20]
+const SHAPE_NAMES: [mesh.Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
 const LAWS: [fem.Law; 7] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
 const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]

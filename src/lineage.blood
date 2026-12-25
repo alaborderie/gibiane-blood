@@ -89,6 +89,37 @@ pub fn Origin.sum(parts: Vec<(Origin, f64)>) -> Origin {
     Origin.covered(move out, told)
 }
 
+/// The origin of the mean of these points.
+fn Origin.mean(parts: Vec<Origin>, counts: Vec<f64>, over: f64) -> Origin {
+    let out = Vec.from_fn(3) { a =>
+        let known: Map<u64, (Vec<f64>, Vec<f64>)> = Map.new()
+        let tags: Vec<u64> = []
+        for k in 0..parts.len() {
+            for t in parts[k].axis(a) {
+                let (amounts, shares) = match known.lookup(t.tag) {
+                    .Some(both) => (both.0.clone(), both.1.clone()),
+                    .None => {
+                        tags.push(t.tag)
+                        let none: (Vec<f64>, Vec<f64>) = ([], [])
+                        none
+                    },
+                }
+                amounts.push(t.amount)
+                shares.push(counts[k])
+                known.insert(t.tag, (amounts, shares))
+            }
+        }
+        tags.sort()
+        let axis: Vec<Term> = []
+        for tag in tags {
+            if known.lookup(tag) is .Some(both) { axis.push(Term { tag, amount: mean(both.0, both.1, over).value }) }
+        }
+        nonzero(axis)
+    }
+    let (told, _) = mean_point(parts.map { o => o.told }, counts.map { k => k.abs() }, over)
+    Origin.covered(move out, told)
+}
+
 /// The origin of `columns[0] * x + columns[1] * y + columns[2] * z`.
 pub fn Origin.mapped(o: Origin, columns: Vec<Vec3>) -> Origin {
     let out = Vec.from_fn(3) { a =>

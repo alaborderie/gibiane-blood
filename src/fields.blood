@@ -67,8 +67,9 @@ pub fn Law.is_beam(l: Law) -> bool { l is .Beam | .Timoshenko }
 /// Trusses, beams and shells, which have no meaning in revolution.
 pub fn Law.is_structure(l: Law) -> bool { l is .Bar | .Beam | .Timoshenko | .Shell }
 
-/// The elements a law takes in a space of dimension `dim`.
+/// The elements a law takes in a space of dimension `dim`. None takes a complete one.
 pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
+    if shape.is_complete() { return false }
     match l {
         .Bar => shape.dim() == 1,
         .Beam | .Timoshenko => shape == .Seg2 && dim > 1,
@@ -173,6 +174,7 @@ priv fn turns(comps: Vec<str>) -> bool {
 /// For each point of the element `to`, the point of the same element numbered
 /// `from` that stands there. Two-point elements have their points at the nodes.
 priv fn point_order(shape: mesh.Shape, place: Place, points: u64, from: Vec<u64>, to: Vec<u64>) -> Option<Vec<u64>> {
+    if shape.is_complete() { return .None }
     if points == 1 || from == to { return .Some(Vec.from_fn(points) { q => q }) }
     let node: Vec<u64> = []
     for id in to {
@@ -222,6 +224,7 @@ priv fn FieldZone.renumbered(z: FieldZone, g: mesh.Geometry, e: u64, ids: Vec<u6
 /// node order of that part, so that its model finds it. Elements of a zone that
 /// `ELIM` made one must hold the same values.
 pub fn ElementField.restricted(f: ElementField, g: mesh.Geometry, parts: Vec<mesh.Part>) -> ElementField fails { fault.Fault } {
+    for p in parts { if p.shape.is_complete() { fail fault.of(.Unsupported, "REDU : MCHAML sur des elements complets ${p.shape.name()}") } }
     let zones: Vec<FieldZone> = []
     for z in f.zones {
         let width = z.part.shape.size()

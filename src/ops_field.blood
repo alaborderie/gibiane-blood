@@ -509,7 +509,18 @@ pub fn Machine.change(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             for p in q.parts { if p.shape.is_quadratic() { fail a.error(.Unsupported, "decoupage d'elements ${p.shape.name()} en TRI3 (passer d'abord par LINEAIRE)") } }
             .Mesh(mesh.split_quads(q))
         },
-        "QUAD" => .Mesh(mesh.enrich(mut m.geo, a.mesh()?, mut mesh.Middles.new())),
+        "QUAD" => {
+            let q = a.mesh()?
+            // Nothing is added to the points before the whole call is known to be right.
+            a.done()?
+            .Mesh(mesh.enrich(mut m.geo, q, mut mesh.Middles.new()))
+        },
+        "QUAF" => {
+            let q = a.mesh()?
+            a.done()?
+            let .Some(made) = mesh.completed(mut m.geo, q) else { fail a.error(.Value, "noeud hors du domaine des nombres") }
+            .Mesh(made)
+        },
         "LINE" => .Mesh(mesh.linearised(a.mesh()?)),
         "NOEU" => {
             let model = a.model()?
@@ -522,7 +533,7 @@ pub fn Machine.change(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             .Nodal(fem.averaged(m.geo, on_model(model, a.element_fields(), a)?, sum)?)
         },
         "COMP" => a.rename()?,
-        _ => fail a.error(.Unsupported, "option '$word' (disponibles : POI1, TRI3, QUAD, LINE, NOEUD, CHPO, COMP)"),
+        _ => fail a.error(.Unsupported, "option '$word' (disponibles : POI1, TRI3, QUAD, QUAF, LINE, NOEUD, CHPO, COMP)"),
     }
 }
 

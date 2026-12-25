@@ -48,7 +48,7 @@ priv fn taken(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
     trimmed(move out)
 }
 
-priv fn Whole.plus(a: Whole, b: Whole) -> Whole {
+fn Whole.plus(a: Whole, b: Whole) -> Whole {
     if a.negative == b.negative { return Whole { negative: a.negative, limbs: summed(a.limbs, b.limbs) } }
     if compared(a.limbs, b.limbs) < 0 { return Whole { negative: b.negative, limbs: taken(b.limbs, a.limbs) } }
     Whole { negative: a.negative, limbs: taken(a.limbs, b.limbs) }
@@ -56,7 +56,7 @@ priv fn Whole.plus(a: Whole, b: Whole) -> Whole {
 
 priv fn Whole.minus(a: Whole, b: Whole) -> Whole { a.plus(Whole { negative: !b.negative, limbs: b.limbs.clone() }) }
 
-priv fn Whole.times(a: Whole, b: Whole) -> Whole {
+fn Whole.times(a: Whole, b: Whole) -> Whole {
     if a.limbs.is_empty() || b.limbs.is_empty() { return Whole { negative: false, limbs: [] } }
     let out = Vec.filled(a.limbs.len() + b.limbs.len(), 0u64)
     for i in 0..a.limbs.len() {

@@ -351,6 +351,7 @@ priv fn cells_of(g: mesh.Geometry, dim: u64, source: mesh.Mesh) -> Vec<Cell> fai
     for part in source.parts {
         let shape = part.shape
         if shape.dim() == 0 { fail fault.of(.Type, "INT_COMP : GEO1 porte des elements POI1, sans etendue ou interpoler") }
+        if shape.is_complete() { fail fault.of(.Unsupported, "INT_COMP : elements complets ${shape.name()} dans GEO1 (passer d'abord par LINEAIRE)") }
         if shape.dim() > dim { fail refusal("element ${shape.name()} en dimension $dim") }
         for e in 0..part.count() {
             let ids = part.conn.slice(e * shape.size(), (e + 1) * shape.size()).map { id => g.rep(id) }

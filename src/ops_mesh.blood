@@ -6,7 +6,9 @@ const RADIANS: f64 = 0.017_453_292_519_943_295
 
 /// `MESU mesh`: the length, area or volume of its elements.
 fn Machine.measure(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
-    .Real(fem.measure(m.geo, a.mesh()?)?)
+    let q = a.mesh()?
+    for p in q.parts { if p.shape.is_complete() { fail a.error(.Unsupported, "mesure d'elements complets ${p.shape.name()} (passer d'abord par LINEAIRE)") } }
+    .Real(fem.measure(m.geo, q)?)
 }
 
 /// Sweeps `source` through `layers`, with the shapes `OPTI ELEM` asks for.

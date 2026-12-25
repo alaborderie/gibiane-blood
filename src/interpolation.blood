@@ -158,6 +158,8 @@ priv fn gauss(shape: mesh.Shape) -> Vec<Gauss> {
             }
             out
         },
+        // No rule for a complete element: whatever would use one refuses it first.
+        .Tri7 | .Qua9 | .Te15 | .Pr21 | .Cu27 => [],
     }
 }
 
@@ -229,6 +231,7 @@ priv fn grid_of(shape: mesh.Shape) -> Vec<Vec<Shaped>> {
 
 /// True if a field may give `points` values per element of this shape there.
 pub fn Place.holds(at: Place, shape: mesh.Shape, points: u64) -> bool {
+    if shape.is_complete() { return false }
     match at {
         .Constant => points == 1,
         .Nodes => points == shape.size(),
@@ -257,6 +260,7 @@ priv fn tabulated(shape: mesh.Shape, move points: Vec<Gauss>) -> Rule {
 fn node_weights(shape: mesh.Shape) -> Vec<Vec<f64>> fails { algebra.Singular } {
     let points = gauss(shape)
     let count = points.len()
+    if count == 0 { fail algebra.Singular { index: 0, pivot: 0.0 } }
     let corners = shape.corners()
     let at_corners: Vec<Vec<f64>> = Vec.from_fn(corners) { _ => Vec.filled(count, 1.0 / count.to_f64()) }
     // A single point tells nothing about the slope: the field stays constant.

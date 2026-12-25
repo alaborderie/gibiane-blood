@@ -1,0 +1,142 @@
+/// Weighted means of coordinates, rounded once. The sum is a whole number times a
+/// power of two, as in `measure.blood`: the same numbers give the same real to the
+/// last bit in whatever order they come, so two faces that list their nodes apart
+/// agree on their centre. No sum on the way is too large or too small to be held.
+namespace mesh
+
+/// A mean, how far the real may be from it, and the smallest real not under its size.
+@derive(Copy)
+struct Mean { value: f64, lost: f64, above: f64 }
+
+/// The smallest real over zero.
+const LEAST: f64 = 5.0e-324
+
+/// `sum counts[k] * values[k] / over`, the nearest real: `counts` are small whole
+/// numbers and `over` one from 1 to 9.
+fn mean(values: Vec<f64>, counts: Vec<f64>, over: f64) -> Mean {
+    let first: Option<f64> = .None
+    let total = 0.0
+    let plain = 0.0
+    let alike = true
+    let finite = true
+    for k in 0..values.len() {
+        if counts[k] == 0.0 { continue }
+        let x = values[k]
+        if first is .Some(y) { if x != y { alike = false } } else { first = .Some(x) }
+        if !x.is_finite() { finite = false }
+        total += counts[k]
+        plain += counts[k] * x
+    }
+    let .Some(one) = first else { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
+    if !finite { return Mean { value: plain / over, lost: std.f64.INFINITY, above: std.f64.INFINITY } }
+    // Zero has one sign.
+    if alike && (total == over || one == 0.0) { return Mean { value: one + 0.0, lost: 0.0, above: one.abs() } }
+    let unit: i64 = 971
+    let highest: i64 = -1074
+    let weight: f64 = 0.0
+    for k in 0..values.len() {
+        let (digits, power) = split(values[k])
+        if counts[k] == 0.0 || digits == 0 { continue }
+        unit = std.num.min(unit, power)
+        highest = std.num.max(highest, power)
+        weight += counts[k].abs()
+    }
+    // Numbers of about one size, as those of an element are, add up in one integer.
+    if highest - unit <= 5 && weight <= 31.0 {
+        let sum: i64 = 0
+        for k in 0..values.len() {
+            let (digits, power) = split(values[k])
+            if counts[k] == 0.0 || digits == 0 { continue }
+            let part = (digits << (power - unit).to_u32()).to_i64() * counts[k].to_i64()
+            sum = if values[k] < 0.0 { sum - part } else { sum + part }
+        }
+        return nearest(sum.abs().to_u64(), false, unit, over.to_u64(), sum < 0)
+    }
+    let sum = Whole { negative: false, limbs: [] }
+    for k in 0..values.len() {
+        if counts[k] == 0.0 { continue }
+        sum = sum.plus(whole(values[k], unit).times(Whole { negative: counts[k] < 0.0, limbs: [counts[k].abs().to_u64()] }))
+    }
+    let n = sum.limbs.len()
+    if n <= 2 {
+        let digits = (if n > 1 { sum.limbs[1] * LIMB } else { 0 }) + (if n > 0 { sum.limbs[0] } else { 0 })
+        return nearest(digits, false, unit, over.to_u64(), sum.negative)
+    }
+    // The 64 first binary digits, and whether any other is not zero.
+    let high = sum.limbs[n - 1]
+    let bits: u32 = 0
+    while high >> bits != 0 { bits += 1 }
+    let digits = ((high * LIMB + sum.limbs[n - 2]) << (32 - bits)) + (sum.limbs[n - 3] >> bits)
+    let more = sum.limbs[n - 3] % (1u64 << bits) != 0
+    for i in 0..(n - 3) { if sum.limbs[i] != 0 { more = true } }
+    nearest(digits, more, unit + 32 * (n - 2).to_i64() - (32 - bits).to_i64(), over.to_u64(), sum.negative)
+}
+
+/// `digits / k` in units of two to the power `unit`, rounded to the nearest real, the
+/// even one of two as near. `more` tells that `digits`, then 64 binary ones, leave
+/// some out.
+priv fn nearest(digits: u64, more: bool, unit: i64, k: u64, negative: bool) -> Mean {
+    if digits == 0 { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
+    // The quotient then has 60 digits at least, where a real holds 53.
+    let up: u32 = 0
+    while (digits << up) >> 63u32 == 0 { up += 1 }
+    let from = unit - up.to_i64()
+    let share = (digits << up) / k
+    let rest = more || (digits << up) % k != 0
+    let size: u32 = 64
+    while share >> (size - 1) == 0 { size -= 1 }
+    let power = std.num.max(size.to_i64() - 53 + from, -1074)
+    // From 7 to 63 digits go.
+    let drop = (power - from).to_u32()
+    let kept = share >> drop
+    let half = (share >> (drop - 1)) % 2 == 1
+    if share % (1u64 << (drop - 1)) != 0 { rest = true }
+    let exact = !half && !rest
+    let ceiling = if exact { kept } else { kept + 1 }
+    if half && (rest || kept % 2 == 1) { kept += 1 }
+    // Two to the power `power` is a real, and so is its product unless it is too large.
+    let step = std.f64.from_bits(if power >= -1022 { (power + 1023).to_u64() << 52u32 } else { 1u64 << (power + 1074).to_u32() })
+    let value = kept.to_f64() * step
+    // Half a step is a real, but for the smallest step. The ceiling is one too, at most 2^53
+    // steps, and infinite past the largest real.
+    Mean { value: if negative && kept != 0 { -value } else { value }, lost: if exact { 0.0 } else { std.f64.max(0.5 * step, LEAST) }, above: ceiling.to_f64() * step }
+}
+
+/// The mean of each coordinate of `points`, and how far each may be.
+fn mean_point(points: Vec<Vec3>, counts: Vec<f64>, over: f64) -> (Vec3, Vec3) {
+    let x = mean(points.map { p => p.x }, counts, over)
+    let y = mean(points.map { p => p.y }, counts, over)
+    let z = mean(points.map { p => p.z }, counts, over)
+    (Vec3 { x: x.value, y: y.value, z: z.value }, Vec3 { x: x.lost, y: y.lost, z: z.lost })
+}
+
+/// The smallest real not under `a + b`, neither being negative.
+priv fn sum_above(a: f64, b: f64) -> f64 {
+    let (large, small) = if a < b { (b, a) } else { (a, b) }
+    let sum = large + small
+    // What the sum added to the larger term is exact. Nothing is left to compare past
+    // the largest real, and the real after that one is infinite.
+    if sum.is_finite() && sum - large < small { std.f64.from_bits(sum.to_bits() + 1) } else { sum }
+}
+
+/// How far the mean of points off by `gaps` may be, once off by `lost` itself: never less
+/// than the exact sum of the two.
+priv fn mean_gap(gaps: Vec<Vec3>, counts: Vec<f64>, over: f64, lost: Vec3) -> Vec3 {
+    let sizes = counts.map { k => k.abs() }
+    Vec3 {
+        x: sum_above(mean(gaps.map { p => p.x }, sizes, over).above, lost.x),
+        y: sum_above(mean(gaps.map { p => p.y }, sizes, over).above, lost.y),
+        z: sum_above(mean(gaps.map { p => p.z }, sizes, over).above, lost.z),
+    }
+}
+
+/// Adds the mean of the points `ids` with these weights `counts` over `over`. Its size is the
+/// mean of those of `corners`.
+fn Geometry.add_mean(mut g: Geometry, ids: Vec<u64>, counts: Vec<f64>, over: f64, corners: Vec<u64>) -> u64 {
+    let (at, lost) = mean_point(ids.map { id => g.at(id) }, counts, over)
+    let gap = mean_gap(ids.map { id => g.blur(id) }, counts, over, lost)
+    let density = mean(corners.map { id => g.size_at(id) }, Vec.filled(corners.len(), 1.0), corners.len().to_f64()).value
+    let id = g.add_blurred(at, density, gap)
+    if !g.origins.is_empty() { g.set_origin(id, Origin.mean(ids.map { k => g.origin(k) }, counts, over)) }
+    id
+}

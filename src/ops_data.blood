@@ -90,6 +90,7 @@ priv fn Machine.options(mut m: Machine, mut a: Args) fails { fault.Fault } {
             "ELEM" => {
                 let name = a.word()?
                 let .Some(shape) = mesh.Shape.parse(syntax.four(std.text.ascii_upper_str(name))) else { fail a.error(.Unsupported, "type d'element '$name'") }
+                if shape.is_complete() { fail a.error(.Unsupported, "OPTI 'ELEM' '$name' : les elements complets viennent de CHAN 'QUAF' ou de MANU") }
                 m.settings.shape = .Some(shape)
             },
             "MODE" => {

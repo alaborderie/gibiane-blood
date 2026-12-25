@@ -3,7 +3,7 @@
 namespace mesh
 
 /// Nodes of the corners of one element, in order.
-priv fn corner_nodes(shape: Shape, conn: Vec<u64>) -> Vec<u64> {
+pub fn corner_nodes(shape: Shape, conn: Vec<u64>) -> Vec<u64> {
     let layout = shape.layout()
     let out: Vec<u64> = []
     for k in 0..layout.len() {
@@ -15,7 +15,7 @@ priv fn corner_nodes(shape: Shape, conn: Vec<u64>) -> Vec<u64> {
 
 /// The points seen from the first one, the farthest coordinate being worth 1:
 /// no product of them overflows or underflows with the scale of the mesh.
-priv fn normalised(g: Geometry, ids: Vec<u64>) -> Vec<Vec3> {
+pub fn normalised(g: Geometry, ids: Vec<u64>) -> Vec<Vec3> {
     let origin = g.at(ids[0])
     let out = ids.map { id => g.at(id).minus(origin) }
     let unit: f64 = 0.0
@@ -94,12 +94,11 @@ pub fn check_band(g: Geometry, surface: Mesh, added: Mesh) fails { BadBand } {
     }
 }
 
-/// The faces that one volume element alone holds, facing outwards. Two faces
-/// with the same corners are one, however they are numbered.
+/// The faces that one volume element alone holds, facing outwards. Two faces with
+/// the same corners are one, however they are numbered and even if their other nodes
+/// were left double at one place, unless they bend apart.
 pub fn skin(g: Geometry, m: Mesh) -> Mesh {
-    let known: Map<str, u64> = Map.new()
     let faces: Vec<Part> = []
-    let held: Vec<u64> = []
     for p in m.parts {
         let size = p.shape.size()
         let sides = p.shape.sides()
@@ -108,22 +107,15 @@ pub fn skin(g: Geometry, m: Mesh) -> Mesh {
             let mirrored = inside_out(g, p.shape, ids)
             for side in sides {
                 let conn = side.nodes.map { k => ids[k] }
-                let key = signature(g, side.shape.linear(), corner_nodes(side.shape, conn))
-                match known.lookup(key) {
-                    .Some(i) => held[i] += 1,
-                    .None => {
-                        if mirrored { conn = inverted(of_part(side.shape, conn.clone())).parts[0].conn.clone() }
-                        known.insert(key, faces.len())
-                        faces.push(Part { shape: side.shape, conn })
-                        held.push(1)
-                    },
-                }
+                if mirrored { conn = inverted(of_part(side.shape, conn.clone())).parts[0].conn.clone() }
+                faces.push(Part { shape: side.shape, conn })
             }
         }
     }
     let out = empty(m.color)
+    let single = alone(g, faces, true)
     for i in 0..faces.len() {
-        if held[i] == 1 { out = Mesh.join(move out, of_part(faces[i].shape, faces[i].conn.clone())) }
+        if single[i] { out = Mesh.join(move out, of_part(faces[i].shape, faces[i].conn.clone())) }
     }
     out
 }

@@ -23,9 +23,9 @@ pub fn Machine.sort_out(m: Machine, mut a: Args) needs { std.sys.Fs } fails { fa
 priv fn option_word(w: str) -> str { std.text.ascii_upper_str(w) }
 
 /// The VTK cell type of a shape, and the node of the Gibiane element that stands
-/// at each VTK position.
-priv fn vtk_cell(shape: mesh.Shape) -> (u64, Vec<u64>) {
-    match shape {
+/// at each VTK position. `None` for the shapes VTK has no cell for.
+priv fn vtk_cell(shape: mesh.Shape) -> Option<(u64, Vec<u64>)> {
+    let cell: (u64, Vec<u64>) = match shape {
         .Poi1 => (1, [0]),
         .Seg2 => (3, [0, 1]),
         .Seg3 => (21, [0, 2, 1]),
@@ -40,7 +40,14 @@ priv fn vtk_cell(shape: mesh.Shape) -> (u64, Vec<u64>) {
         .Pr15 => (26, [0, 4, 2, 9, 13, 11, 5, 3, 1, 14, 12, 10, 6, 8, 7]),
         .Cub8 => (12, [0, 1, 2, 3, 4, 5, 6, 7]),
         .Cu20 => (25, [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 13, 15, 17, 19, 8, 9, 10, 11]),
+        .Tri7 => (34, [0, 2, 4, 1, 3, 5, 6]),
+        .Qua9 => (28, [0, 2, 4, 6, 1, 3, 5, 7, 8]),
+        // The nodes of `CU20`, then the faces x-, x+, y-, y+, z- and z+, then the
+        // middle; Gibiane lists z-, z+, y-, x+, y+ and x-.
+        .Cu27 => (29, [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 13, 15, 17, 19, 8, 9, 10, 11, 25, 23, 22, 24, 20, 21, 26]),
+        .Te15 | .Pr21 => return .None,
     }
+    .Some(cell)
 }
 
 priv fn checked(x: f64, a: Args) -> f64 fails { fault.Fault } {
@@ -97,6 +104,9 @@ priv fn Machine.sort_vtk(m: Machine, mut a: Args) needs { std.sys.Fs } fails { f
     if meshes.len() != 1 { fail a.error(.Type, "un MAILLAGE attendu (reunir plusieurs maillages avec ET)") }
     let q = meshes[0].clone()
     if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    for p in q.parts {
+        if vtk_cell(p.shape) is .None { fail a.error(.Unsupported, "pas de cellule VTK pour les elements ${p.shape.name()}") }
+    }
     let name = m.output_name(file, ".vtk")?
 
     let nodes = q.nodes(m.geo)
@@ -116,7 +126,7 @@ priv fn Machine.sort_vtk(m: Machine, mut a: Args) needs { std.sys.Fs } fails { f
     for p in q.parts { size += p.count() * (p.shape.size() + 1) }
     out.push_str("CELLS ${q.count()} $size\n")
     for p in q.parts {
-        let (_, order) = vtk_cell(p.shape)
+        let .Some((_, order)) = vtk_cell(p.shape) else { continue }
         let width = p.shape.size()
         for e in 0..p.count() {
             out.push_str("$width")
@@ -126,7 +136,7 @@ priv fn Machine.sort_vtk(m: Machine, mut a: Args) needs { std.sys.Fs } fails { f
     }
     out.push_str("CELL_TYPES ${q.count()}\n")
     for p in q.parts {
-        let (code, _) = vtk_cell(p.shape)
+        let .Some((code, _)) = vtk_cell(p.shape) else { continue }
         for _ in 0..p.count() { out.push_str("$code\n") }
     }
 
@@ -285,7 +295,7 @@ priv fn nas_card(shape: mesh.Shape) -> Option<(str, Vec<u64>)> {
         .Pr15 => ("CPENTA", [0, 2, 4, 9, 11, 13, 1, 3, 5, 6, 7, 8, 10, 12, 14]),
         .Cub8 => ("CHEXA", [0, 1, 2, 3, 4, 5, 6, 7]),
         .Cu20 => ("CHEXA", [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 8, 9, 10, 11, 13, 15, 17, 19]),
-        .Poi1 | .Seg3 => return .None,
+        .Poi1 | .Seg3 | .Tri7 | .Qua9 | .Te15 | .Pr21 | .Cu27 => return .None,
     }
     .Some(card)
 }
@@ -440,5 +450,5 @@ fn turned_over(shape: mesh.Shape, ids: Vec<u64>) -> Vec<u64> {
         .Pri6 => [0, 2, 1, 3, 5, 4],
         _ => [0, 3, 2, 1, 4, 7, 6, 5],
     }
-    shape.layout().map { pair => ids[shape.between(swap[pair.0], swap[pair.1])] }
+    shape.renumbering(swap).map { k => ids[k] }
 }

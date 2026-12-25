@@ -123,7 +123,8 @@ priv fn Machine.turns_left(m: Machine, a: Args, shape: mesh.Shape, element: Vec<
         if i == j { ids.push(element[k]) }
     }
     let step: u64 = if shape.is_quadratic() { 2 } else { 1 }
-    let (world, _) = canonical(element.map { id => m.geo.at(id) }, step)
+    let all = element.map { id => m.geo.at(id) }
+    let (world, _) = canonical(all.slice(0, layout.len()), step)
     let low = world[0]
     let high = world[0]
     for x in world {
@@ -136,7 +137,7 @@ priv fn Machine.turns_left(m: Machine, a: Args, shape: mesh.Shape, element: Vec<
     let at: Vec<mesh.Vec3> = []
     for k in 0..nodes.len() { if k % step == 0 { at.push(nodes[k]) } }
     let normal = facing(at)
-    if !(unit > 0.0) || degenerate(nodes, at, normal) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
+    if !(unit > 0.0) || degenerate(nodes, at, normal) || centre_on_outline(shape, mesh.normalised(m.geo, element)) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
     // How far what is not known of the corners may move the area.
     let spread = 0.0
     let n = ids.len()
@@ -151,17 +152,26 @@ priv fn Machine.turns_left(m: Machine, a: Args, shape: mesh.Shape, element: Vec<
     side > 0
 }
 
-/// True when a mid-side node of a quadratic element is one of its corners.
+/// True when the node inside a complete surface is one of those around it. `at` is
+/// in units of the element: the squares below hold at any scale.
+priv fn centre_on_outline(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
+    if !shape.is_complete() { return false }
+    let centre = at[at.len() - 1]
+    let size = 0.0
+    for p in at { size = std.f64.max(size, p.minus(at[0]).norm()) }
+    at.slice(0, at.len() - 1).any { p => !(p.minus(centre).norm() > FLAT * size) }
+}
+
+/// True when another node of a quadratic element is one of its corners. `at` is in
+/// units of the element.
 priv fn middle_on_corner(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
-    let layout = shape.layout()
+    let layout = shape.roles()
     let size = 0.0
     for p in at { size = std.f64.max(size, p.minus(at[0]).norm()) }
     for k in 0..layout.len() {
-        let (i, j) = layout[k]
-        if i == j { continue }
+        if layout[k].len() == 1 { continue }
         for c in 0..layout.len() {
-            let (u, v) = layout[c]
-            if u == v && !(at[k].minus(at[c]).norm() > FLAT * size) { return true }
+            if layout[c].len() == 1 && !(at[k].minus(at[c]).norm() > FLAT * size) { return true }
         }
     }
     false
@@ -170,7 +180,7 @@ priv fn middle_on_corner(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
 /// True when a solid has a positive volume. Flat ones, and those that what is
 /// not known of their points could turn inside out, are refused.
 priv fn Machine.holds_volume(m: Machine, a: Args, shape: mesh.Shape, element: Vec<u64>, e: u64) -> bool fails { fault.Fault } {
-    if mesh.flat(m.geo, shape, element) || middle_on_corner(shape, element.map { id => m.geo.at(id) }) {
+    if mesh.flat(m.geo, shape, element) || middle_on_corner(shape, mesh.normalised(m.geo, element)) {
         fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus ou volume nul)")
     }
     let world = element.map { id => m.geo.at(id) }
@@ -226,7 +236,8 @@ pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             let element = p.conn.slice(e * size, (e + 1) * size)
             // Everything below reads the outline in one listing that does not
             // depend on where, or which way round, the element lists it.
-            let (world, reversed) = canonical(element.map { id => m.geo.at(id) }, step)
+            let all = element.map { id => m.geo.at(id) }
+            let (world, reversed) = canonical(all.slice(0, layout.len()), step)
             // Measured from the middle of its bounding box, in units of its
             // longest side: no product below depends on the scale of the mesh.
             let low = world[0]
@@ -243,7 +254,7 @@ pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             let nodes = world.map { x => local(x, origin, unit) }
             let at: Vec<mesh.Vec3> = []
             let corners: Vec<mesh.Vec3> = []
-            for k in 0..size {
+            for k in 0..layout.len() {
                 let (i, j) = layout[k]
                 if i == j {
                     at.push(nodes[k])
@@ -251,7 +262,7 @@ pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
                 }
             }
             let normal = facing(at)
-            if !(unit > 0.0) || degenerate(nodes, at, normal) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
+            if !(unit > 0.0) || degenerate(nodes, at, normal) || centre_on_outline(p.shape, mesh.normalised(m.geo, element)) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
             // The mean vector from the corners to the point is taken in mesh
             // units, then measured in the longer of itself and the element:
             // near the centre it stays tiny instead of being blown up, and a
@@ -259,7 +270,7 @@ pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             let away = given
             if option == "POIN" {
                 away = ZERO
-                for k in 0..size {
+                for k in 0..layout.len() {
                     let (i, j) = layout[k]
                     if i == j { away = away.plus(given.minus(world[k]).times(1.0 / at.len().to_f64())) }
                 }

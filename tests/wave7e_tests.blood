@@ -1,0 +1,1184 @@
+/// `CHAN 'QUAF'` and the complete quadratic elements TRI7, QUA9, TE15, PR21 and CU27.
+///
+/// Every element here is made by the tests: corners below, other nodes placed by
+/// their role, then all of them moved by a quadratic map the shape functions of any
+/// quadratic element hold exactly.
+namespace wave7e_tests
+
+priv fn play_in(dir: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, dir.clone(), dir.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn play(src: str) -> str { provide { std.sys.MemFs } { play_in(.None, src) } }
+
+/// The label of the error that stops a script.
+priv fn kind(src: str) -> str {
+    let said = play(src)
+    for label in ["NON SUPPORTE", "VALEUR", "TYPE"] { if said.starts_with("$label ") { return label.clone() } }
+    "autre : $said"
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave7e/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn v(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+const COMPLETE: [mesh.Shape; 5] = [.Tri7, .Qua9, .Te15, .Pr21, .Cu27]
+
+/// Corners of a box-like element of each shape.
+priv fn corners_of(s: mesh.Shape) -> Vec<mesh.Vec3> {
+    match s.linear() {
+        .Tri3 => [v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0), v(0.0, 3.0, 0.0)],
+        .Qua4 => [v(0.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(2.0, 1.0, 0.0), v(0.0, 1.0, 0.0)],
+        .Tet4 => [v(0.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(0.0, 4.0, 0.0), v(0.0, 0.0, 4.0)],
+        .Pri6 => [v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0), v(0.0, 3.0, 0.0), v(0.0, 0.0, 2.0), v(3.0, 0.0, 2.0), v(0.0, 3.0, 2.0)],
+        _ => [v(0.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(2.0, 2.0, 0.0), v(0.0, 2.0, 0.0), v(0.0, 0.0, 2.0), v(2.0, 0.0, 2.0), v(2.0, 2.0, 2.0), v(0.0, 2.0, 2.0)],
+    }
+}
+
+priv fn straight(p: mesh.Vec3) -> mesh.Vec3 { p }
+
+/// Quadratic in the place, so that a curved element is exactly the image of a straight one.
+priv fn bent(p: mesh.Vec3) -> mesh.Vec3 { v(p.x + 0.0625 * p.y * p.y, p.y - 0.0625 * p.x * p.z, p.z + 0.125 * p.x * p.x) }
+
+/// The place of each node of `s`, by its role, moved by `by`.
+priv fn places(s: mesh.Shape, by: fn(mesh.Vec3) -> mesh.Vec3) -> Vec<mesh.Vec3> {
+    let corners = corners_of(s)
+    s.roles().map { role =>
+        let sum = v(0.0, 0.0, 0.0)
+        for k in role { sum = sum.plus(corners[k]) }
+        by(sum.times(1.0 / role.len().to_f64()))
+    }
+}
+
+priv fn near(a: mesh.Vec3, b: mesh.Vec3) -> bool { a.minus(b).norm() < 1.0e-13 }
+
+/// The nodes of `made`, one element, at these places.
+priv fn stands(g: mesh.Geometry, made: mesh.Mesh, want: Vec<mesh.Vec3>) -> bool {
+    let conn = made.parts[0].conn.clone()
+    if made.parts.len() != 1 || conn.len() != want.len() { return false }
+    for k in 0..conn.len() { if !near(g.at(conn[k]), want[k]) { return false } }
+    true
+}
+
+/// `NAME = MANU 'SHAPE'` of one element, moved by `shift`.
+priv fn made_by_hand(name: str, s: mesh.Shape, by: fn(mesh.Vec3) -> mesh.Vec3) -> str {
+    let out = "$name = MANU '${s.name()}'"
+    for p in places(s, by) { out.push(" (${p.x} ${p.y} ${p.z})") }
+    out.push("; ")
+    out
+}
+
+/// `n` cubes of side 1 along x, or the squares and lines they come from.
+priv fn blocks(shape: str, n: u64) -> str { "OPTI DIME 3 ELEM $shape; L = DROI $n (0. 0. 0.) ($n. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); " }
+
+test "node counts, names and node orders" {
+    let all: Vec<(mesh.Shape, str, u64)> = [(.Tri7, "TRI7", 7), (.Qua9, "QUA9", 9), (.Te15, "TE15", 15), (.Pr21, "PR21", 21), (.Cu27, "CU27", 27)]
+    for (s, name, size) in all {
+        assert s.name() == name && s.size() == size && s.roles().len() == size && mesh.Shape.parse(name) == .Some(s)
+        assert s.is_complete() && s.is_quadratic() && s.quadratic() == s && s.complete() == s
+        assert s.outline() == s.linear().quadratic() && s.outline().complete() == s && s.linear().complete() == s
+        // The nodes of the incomplete element come first, in the same order.
+        assert s.layout() == s.outline().layout() && s.outline().roles() == s.roles().slice(0, s.outline().size())
+        // No node has the role of another.
+        let seen: Set<str> = Set.new()
+        for role in s.roles() {
+            let sorted = role.map { k => k }
+            sorted.sort()
+            let key = ""
+            for k in sorted { key.push("$k ") }
+            assert seen.insert(key)
+        }
+    }
+    assert mesh.Shape.Seg3.complete() == .Seg3 && mesh.Shape.Seg2.complete() == .Seg3 && mesh.Shape.Poi1.complete() == .Poi1
+    // Faces after the mid-side nodes, in the order of the faces of the linear element.
+    assert mesh.Shape.Te15.roles().slice(10, 15) == [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3], [0, 1, 2, 3]]
+    assert mesh.Shape.Pr21.roles().slice(15, 21) == [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5], [0, 1, 2, 3, 4, 5]]
+    assert mesh.Shape.Cu27.roles().slice(20, 27) == [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [0, 1, 2, 3, 4, 5, 6, 7]]
+}
+
+test "sides hold every node of the face" {
+    for s in COMPLETE {
+        let at = places(s, straight)
+        let plain = s.linear().sides()
+        let sides = s.sides()
+        assert sides.len() == plain.len()
+        for k in 0..sides.len() {
+            let want: mesh.Shape = match plain[k].shape { .Seg2 => .Seg3, .Tri3 => .Tri7, _ => .Qua9 }
+            assert sides[k].shape == want && sides[k].nodes.len() == want.size()
+            // Each node of the side stands amid the corners its role in the side names.
+            let ends = mesh.corner_nodes(want, sides[k].nodes)
+            let roles = want.roles()
+            for i in 0..roles.len() {
+                let sum = v(0.0, 0.0, 0.0)
+                for c in roles[i] { sum = sum.plus(at[ends[c]]) }
+                assert near(at[sides[k].nodes[i]], sum.times(1.0 / roles[i].len().to_f64()))
+            }
+        }
+    }
+}
+
+/// One, x, y, z and the products of two of them.
+priv fn powers(p: mesh.Vec3) -> Vec<f64> { [1.0, p.x, p.y, p.z, p.x * p.x, p.y * p.y, p.z * p.z, p.x * p.y, p.y * p.z, p.z * p.x] }
+
+test "centre shares are the shape functions of the quadratic element" {
+    // A partition of one, exact on x, y, z and on the products of two of them.
+    for s in COMPLETE {
+        let (shares, whole) = s.centre_shares()
+        let at = places(s.outline(), straight)
+        assert shares.len() == at.len()
+        let sums: Vec<f64> = Vec.filled(10, 0.0)
+        let want = places(s, straight)[s.size() - 1]
+        for k in 0..at.len() {
+            let here = powers(at[k])
+            for i in 0..10 { sums[i] += shares[k] / whole * here[i] }
+        }
+        let there = powers(want)
+        for i in 0..10 { assert (sums[i] - there[i]).abs() < 1.0e-13 }
+    }
+}
+
+test "QUAF of a linear element puts each node at the mean of its corners" {
+    for s in COMPLETE {
+        let g = mesh.Geometry.new()
+        let ids = corners_of(s).map { p => g.add(p, 0.5) }
+        let .Some(made) = mesh.completed(mut g, mesh.of_part(s.linear(), move ids)) else { assert false; continue }
+        assert made.parts[0].shape == s && g.coords.len() == s.size() && stands(g, made, places(s, straight))
+        for id in made.parts[0].conn { assert g.size_at(id) == 0.5 }
+        // Means of whole numbers over two, four or eight lose nothing, and say so.
+        if s.linear() is .Qua4 | .Cub8 { for id in made.parts[0].conn { assert g.blur(id).most() == 0.0 } }
+    }
+}
+
+test "QUAF of a curved quadratic element stays on the curve" {
+    for s in COMPLETE {
+        let g = mesh.Geometry.new()
+        let ids = places(s.outline(), bent).map { p => g.add(p, 0.0) }
+        let before = mesh.of_part(s.outline(), ids.clone())
+        let .Some(made) = mesh.completed(mut g, before) else { assert false; continue }
+        assert made.parts[0].shape == s && stands(g, made, places(s, bent))
+        // The nodes it had are the same points.
+        assert made.parts[0].conn.slice(0, ids.len()) == ids
+        // The mean of the corners is elsewhere: this is what a flat centre would give.
+        let flat = v(0.0, 0.0, 0.0)
+        for k in mesh.corner_nodes(s.outline(), ids) { flat = flat.plus(g.at(k).times(1.0 / s.corners().to_f64())) }
+        assert flat.minus(g.at(made.parts[0].conn[s.size() - 1])).norm() > 0.1
+    }
+}
+
+test "a parabola and a ring, from the script" {
+    // z = x2 over 0 2: the centre is on the parabola, at z = 1 and not 2.
+    let shell = "OPTI DIME 3; S = MANU 'QUA8' (0. 0. 0.) (1. 0. 1.) (2. 0. 4.) (2. 1. 4.) (2. 2. 4.) (1. 2. 1.) (0. 2. 0.) (0. 1. 0.); "
+    assert play("$shell Q = CHAN 'QUAF' S; X Y Z = COOR (Q POIN 9 1); MESS (X EGA 1.) (Y EGA 1.) (Z EGA 1.) (NBNO Q);") == "VRAI VRAI VRAI 9"
+    // A quarter of a ring from radius 1 to 3: the centre stands at radius 2, on the bisector.
+    let ring = "OPTI DIME 2 ELEM QUA8; S = (DROI 1 (1. 0.) (3. 0.)) ROTA 1 90. (0. 0.); "
+    assert play("$ring Q = CHAN 'QUAF' S; X Y = COOR (Q POIN 9 1); MESS (EGA X (2. ** 0.5) 1.E-12) (EGA Y (2. ** 0.5) 1.E-12);") == "VRAI VRAI"
+    // The same ring extruded: middle of the volume and of its two ends.
+    let tube = "OPTI DIME 3 ELEM QUA8; S = (DROI 1 (1. 0. 0.) (3. 0. 0.)) ROTA 1 90. (0. 0. 0.) (0. 0. 1.); V = S VOLU 1 'TRAN' (0. 0. 4.); Q = CHAN V 'QUAF'; "
+    for (node, height) in [("21", "0."), ("22", "4."), ("27", "2.")] {
+        assert play("$tube X Y Z = COOR (Q POIN $node 1); MESS (EGA X (2. ** 0.5) 1.E-12) (EGA Y (2. ** 0.5) 1.E-12) (EGA Z $height 1.E-12);") == "VRAI VRAI VRAI"
+    }
+}
+
+test "a collapsed face takes the mean of its four corners" {
+    // A square whose first two corners are one point, listed twice or merged.
+    let want = "(EGA X 0.75 1.E-12) (EGA Y 0.5 1.E-12)"
+    assert play("OPTI DIME 2; A = 0. 0.; S = MANU 'QUA4' A A (2. 1.) (1. 1.); Q = CHAN 'QUAF' S; X Y = COOR (Q POIN 9 1); MESS $want;") == "VRAI VRAI"
+    assert play("OPTI DIME 2; A = 0. 0.; B = 0. 0.; S = MANU 'QUA4' A B (2. 1.) (1. 1.); ELIM A B; Q = CHAN 'QUAF' S; X Y = COOR (Q POIN 9 1); MESS $want;") == "VRAI VRAI"
+}
+
+test "both argument orders, every promotion, and there and back" {
+    assert play("OPTI DIME 3; P = CHAN 'QUAF' (MANU 'POI1' (1. 2. 3.)); LIST (P ELEM 'TYPE'); MESS (NBNO P);").contains("POI1")
+    for s in COMPLETE {
+        let (low, mid, full) = (s.linear(), s.outline(), s.name())
+        for from in [low, mid, s] {
+            for call in ["CHAN 'QUAF' E", "CHAN E 'QUAF'", "CHAN quaf E"] {
+                let said = play("OPTI DIME 3; ${made_by_hand("E", from, straight)} Q = $call; T = Q ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBNO Q) (NBEL Q) (NBEL (Q ELEM '$full'));")
+                assert said == "1 $full ${s.size()} 1 1"
+            }
+        }
+        // LINE takes back the corners, QUAD keeps a complete element.
+        let there = "OPTI DIME 3; ${made_by_hand("E", low, straight)} Q = CHAN 'QUAF' E; "
+        for word in ["LINE", "LINEAIRE"] { assert play("$there R = CHAN '$word' Q; MESS (NBNO R) (NBEL (R ELEM '${low.name()}')) (NBEL (DIFF R E));") == "${low.size()} 1 0" }
+        for word in ["QUAD", "QUADRATIQUE"] { assert play("$there R = CHAN '$word' Q; MESS (NBNO R) (NBEL (DIFF R Q));") == "${s.size()} 0" }
+        // Twice QUAF is once.
+        assert play("$there R = CHAN Q 'QUAF'; MESS (NBEL (DIFF R Q)) (NBNO (R ET Q));") == "0 ${s.size()}"
+    }
+    assert play("OPTI DIME 1 ELEM SEG2; L = DROI 3 (POIN 0.) (POIN 3.); Q = CHAN 'QUAF' L; T = Q ELEM 'TYPE'; MESS (EXTR T 1) (NBNO Q) (NBEL Q) (NBNO (CHAN 'QUAF' Q)) (NBNO (CHAN 'LINE' Q));") == "SEG3 7 3 7 4"
+}
+
+test "neighbours share edges and faces" {
+    assert play("${blocks("CUB8", 3)} Q = CHAN 'QUAF' V; MESS (NBNO Q) (NBEL Q);") == "63 3"
+    assert play("${blocks("CU20", 3)} Q = CHAN 'QUAF' V; MESS (NBNO Q) (NBEL Q);") == "63 3"
+    assert play("${blocks("TRI3", 2)} Q = CHAN 'QUAF' V; MESS (NBNO Q) (NBEL Q);") == "57 4"
+    assert play("OPTI DIME 2 ELEM QUA4; S = (DROI 4 (0. 0.) (4. 0.)) TRAN 3 (0. 3.); Q = CHAN 'QUAF' S; MESS (NBNO Q) (NBEL Q);") == "63 12"
+    // Merged by ELIM, two separate blocks are neighbours.
+    assert play("${blocks("CUB8", 1)} W = V PLUS (1. 0. 0.); T = V ET W; MESS (NBNO (CHAN 'QUAF' T)); ELIM 1.E-6 T; MESS (NBNO (CHAN 'QUAF' T));") == "54\n 45"
+    // Lines, surfaces and volumes of one block share what they have in common.
+    assert play("${blocks("CUB8", 2)} T = (V ET (ENVE V)) ET (ARET V); Q = CHAN 'QUAF' T; MESS (NBNO Q) (DIME (Q ELEM 'TYPE'));") == "45 3"
+    // Two times the same element is still two times the same.
+    assert play("${blocks("CUB8", 1)} Q = CHAN 'QUAF' (V ET V); MESS (NBEL Q) (NBNO Q) (NBEL (REGE Q));") == "2 27 1"
+}
+
+test "linear, quadratic and complete neighbours, whichever comes first" {
+    // Three blocks of three kinds in a row, joined by ELIM.
+    let row = "${blocks("CUB8", 3)} A = V ELEM 1; B = CHAN 'QUAD' (V ELEM 2); C = CHAN 'QUAF' (V ELEM 3); "
+    for order in ["A B C", "A C B", "B A C", "B C A", "C A B", "C B A"] {
+        let of = order.split(" ").map { w => w.clone() }
+        let whole = "$row T = (${of[0]} ET ${of[1]}) ET ${of[2]}; "
+        assert play("$whole ELIM 1.E-6 T; Q = CHAN 'QUAF' T; MESS (NBNO Q) (NBEL Q) (NBEL (Q ELEM 'CU27'));") == "63 3 3"
+        assert play("$whole ELIM 1.E-6 T; Q = CHAN 'QUAD' T; MESS (NBNO Q) (NBEL (Q ELEM 'CU20')) (NBEL (Q ELEM 'CU27'));") == "51 2 1"
+        assert play("$whole ELIM 1.E-6 T; Q = CHAN 'LINE' T; MESS (NBNO Q) (NBEL (Q ELEM 'CUB8'));") == "16 3"
+        // Left double, the mid-side nodes stay double, but not the centre of the face:
+        // 63 nodes, and the four middles of the face between B and C once more.
+        assert play("$whole Q = CHAN 'QUAF' T; MESS (NBNO Q);") == "67"
+    }
+    // Across shapes: a prism against a cube, a triangle against a square.
+    let wedge = "OPTI DIME 3; O = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D = 0. 1. 0.; E = 0. 0. 1.; F = 1. 0. 1.; G = 1. 1. 1.; H = 0. 1. 1.; P = 2. 0. 0.; R = 2. 0. 1.; U = MANU 'CUB8' O B C D E F G H; W = MANU 'PRI6' B P C F R G; "
+    for t in ["U ET W", "W ET U", "U ET (CHAN 'QUAD' W)", "(CHAN 'QUAF' W) ET U", "(CHAN 'QUAF' U) ET W"] {
+        assert play("$wedge Q = CHAN 'QUAF' ($t); MESS (NBNO Q) (NBEL Q);") == "39 2"
+    }
+}
+
+test "a linear neighbour follows the curved face it shares" {
+    // The face x = 1 of the first block bulges to x = 1.25 amid its four sides.
+    let g = mesh.Geometry.new()
+    let ids: Vec<u64> = []
+    let square: Vec<(f64, f64)> = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]
+    for x in 0u64..2 { for (y, z) in square { ids.push(g.add(v(x.to_f64(), y, z), 0.0)) } }
+    let far: Vec<u64> = []
+    for (y, z) in square { far.push(g.add(v(3.0, y, z), 0.0)) }
+    let bulging: Vec<u64> = []
+    for (i, j) in mesh.Shape.Cu20.layout() {
+        if i == j { bulging.push(ids[i]) } else {
+            let middle = g.at(ids[i]).plus(g.at(ids[j])).times(0.5)
+            if i >= 4 && j >= 4 { middle.x = 1.25 }
+            bulging.push(g.add(middle, 0.0))
+        }
+    }
+    let first = mesh.of_part(.Cu20, move bulging)
+    let next = mesh.of_part(.Cub8, [ids[4], ids[5], ids[6], ids[7], far[0], far[1], far[2], far[3]])
+    let old = g.coords.len()
+    for both in [first.clone().join(next), next.clone().join(first)] {
+        let .Some(made) = mesh.completed(mut g, both) else { assert false; continue }
+        assert made.count() == 2 && made.nodes(g).len() == 45
+        // One point only stands amid that face, at 1.5: twice the bulge of its sides.
+        let amid = made.nodes(g).map { id => g.at(id) }
+        let found: Vec<f64> = []
+        for p in amid { if p.y == 1.0 && p.z == 1.0 { found.push(p.x) } }
+        found.sort()
+        assert found.len() == 5 && found[2] == 1.5
+        g.forget_from(old)
+    }
+}
+
+test "faces that share corners but bend apart have a centre each" {
+    // A lens: two triangles on the same three corners, one bulging up, one down.
+    let g = mesh.Geometry.new()
+    let ids = corners_of(.Tri3).map { p => g.add(p, 0.0) }
+    let both = mesh.empty("DEFA")
+    for side in [1.0f64, -1.0] {
+        let conn: Vec<u64> = []
+        for (i, j) in mesh.Shape.Tri6.layout() {
+            if i == j { conn.push(ids[i]) } else { conn.push(g.add(g.at(ids[i]).plus(g.at(ids[j])).times(0.5).plus(v(0.0, 0.0, 0.75 * side)), 0.0)) }
+        }
+        both = both.join(mesh.of_part(.Tri6, move conn))
+    }
+    let .Some(made) = mesh.completed(mut g, both) else { assert false; return }
+    let conn = made.parts[0].conn.clone()
+    assert conn.len() == 14 && near(g.at(conn[6]), v(1.0, 1.0, 1.0)) && near(g.at(conn[13]), v(1.0, 1.0, -1.0))
+}
+
+test "doubt and its origin reach the new nodes" {
+    let g = mesh.Geometry.new()
+    let ids = corners_of(.Qua4).map { p => g.add_blurred(p, 0.0, v(1.0e-6, 0.0, 0.0)) }
+    let tag = g.mint()
+    for id in ids { g.set_origin(id, mesh.Origin.own([tag, 0, 0], v(1.0e-6, 0.0, 0.0))) }
+    let .Some(made) = mesh.completed(mut g, mesh.of_part(.Qua4, move ids)) else { assert false; return }
+    for id in made.parts[0].conn {
+        assert (g.blur(id).x - 1.0e-6).abs() < 1.0e-14 && g.blur(id).y == 0.0
+        let terms = g.origin(id).axis(0)
+        assert terms.len() == 1 && terms[0].tag == tag && (terms[0].amount - 1.0e-6).abs() < 1.0e-18
+    }
+    // With minus one quarter on the corners and one half on the middles, one common
+    // shift is still the shift of the centre, while doubts of their own add up.
+    let .Some(again) = mesh.completed(mut g, mesh.of_part(.Qua8, made.parts[0].conn.slice(0, 8))) else { assert false; return }
+    let terms = g.origin(again.parts[0].conn[8]).axis(0)
+    assert terms.len() == 1 && (terms[0].amount - 1.0e-6).abs() < 1.0e-18
+}
+
+test "a refused QUAF adds no point" {
+    let g = mesh.Geometry.new()
+    let ids: Vec<u64> = []
+    // The middles bulge so far that the centre, at 4/3 of them, is no real.
+    let far: Vec<(f64, f64)> = [(0.0, 0.0), (1.7e308, 0.0), (0.0, 0.0), (1.7e308, 1.0), (0.0, 2.0), (1.7e308, 1.0)]
+    for (x, y) in far { ids.push(g.add(v(x, y, 0.0), 0.0)) }
+    assert mesh.completed(mut g, mesh.of_part(.Tri6, move ids)) is .None
+    assert g.coords.len() == 6
+    assert play("OPTI DIME 2; S = MANU 'TRI6' (0. 0.) (1.7E308 0.) (0. 0.) (1.7E308 1.) (0. 2.) (1.7E308 1.); Q = CHAN 'QUAF' S;").starts_with("VALEUR CHAN")
+    // The sum of these corners is too large, their mean is not.
+    assert play("OPTI DIME 2; S = MANU 'QUA4' (0. 0.) (1.6E308 0.) (1.6E308 1.6E308) (1.6E308 1.6E308); Q = CHAN 'QUAF' S; X Y = COOR (Q POIN 9 1); MESS (X EGA 1.2E308) (Y EGA 0.8E308);") == "VRAI VRAI"
+    // What is wrong with the call is said before anything is built, and changes nothing.
+    let square = "OPTI DIME 2; S = MANU 'QUA4' (0. 0.) (1. 0.) (1. 1.) (0. 1.); "
+    for bad in ["CHAN 'QUAF'", "CHAN 'QUAF' 3", "CHAN S 'QUAF' 3", "CHAN 'QUAF' S S", "CHAN 'QUAF' S 'TRI7'", "CHAN 'QUAD' S 2.", "CHAN 'QUAF' (0. 0.)"] { assert kind("$square Q = $bad;") == "TYPE" }
+    assert play("OPTI ERRE IGNORE; $square Q = CHAN 'QUAF' S 3; MESS (NBNO S) (NBEL (S ELEM 'QUA4')) (NBNO (CHAN 'QUAF' S));").ends_with("4 1 9")
+    assert play("$square Q = CHAN 'QUAF' S; MESS (NBNO S) (NBEL (S ELEM 'QUA4')) (NBNO Q);") == "4 1 9"
+}
+
+test "OPTI ELEM takes no complete element and no pyramid" {
+    for name in ["TRI7", "QUA9", "TE15", "PR21", "CU27", "PYR5", "PY13", "PY19"] {
+        assert kind("OPTI DIME 2 ELEM $name;") == "NON SUPPORTE"
+        assert kind("OPTI ELEM '$name';") == "NON SUPPORTE"
+    }
+    assert play("OPTI DIME 2 ELEM QUA8; OPTI ERRE IGNORE; OPTI ELEM QUA9; MESS (VALE 'ELEM');").ends_with("QUA8")
+    for name in ["PYR5", "PY13", "PY19"] { assert kind("OPTI DIME 3; P = MANU '$name' (0. 0. 0.) (1. 0. 0.) (1. 1. 0.) (0. 1. 0.) (0. 0. 1.);") == "NON SUPPORTE" }
+}
+
+test "MANU, ELEM, COOR, ELIM, DIFF and ET" {
+    for s in COMPLETE {
+        let (name, size) = (s.name(), s.size())
+        let one = "OPTI DIME 3; ${made_by_hand("E", s, bent)}"
+        assert play("$one T = E ELEM 'TYPE'; MESS (EXTR T 1) (NBNO E) (NBEL E) (NBNO (E ELEM 1)) (NBNO (E ELEM '$name'));") == "$name $size 1 $size $size"
+        // One point too few is no element.
+        let short = one.replace("; ", ";").split(" (").slice(0, size).map { w => w.clone() }
+        assert kind("${std.text.join(short, " (")};") == "VALEUR"
+        assert play("$one X Y Z = COOR E; MESS (NBNO (EXTR X 'MAIL'));").starts_with("$size") || play("$one X Y Z = COOR E; MESS (NBNO (X POIN 'SUPERIEUR' -1.));") == "$size"
+        let two = "$one F = E PLUS (0. 0. 0.); T = E ET F; "
+        assert play("$two MESS (NBNO T) (NBEL T) (NBEL (DIFF E F)); ELIM 1.E-9 T; MESS (NBNO T) (NBEL (DIFF E F)) (NBEL (INTE E F)) (NBEL (REGE T));") == "${2 * size} 2 2\n $size 0 1 1"
+        // The node inside tells it from its incomplete twin.
+        assert play("$one L = CHAN 'LINE' E; MESS (NBEL (E ET L)) (NBEL (DIFF E L));") == "2 2"
+    }
+}
+
+test "CONT, ENVE, FACE, ARET and REGE keep the nodes of faces and edges" {
+    let solid = "${blocks("CUB8", 2)} Q = CHAN 'QUAF' V; "
+    assert play("$solid E = ENVE Q; T = E ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL E) (NBNO E);") == "1 QUA9 10 42"
+    assert play("$solid A = ARET Q; T = A ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL A) (NBNO A);") == "1 SEG3 16 28"
+    assert play("$solid F1 F2 F3 = FACE Q; MESS (NBNO F1) (NBNO F2) (NBNO F3) (NBEL (F1 ELEM 'QUA9')) (NBEL (F3 ELEM 'QUA9')) (NBNO (F1 ET Q));") == "15 15 36 2 6 45"
+    assert play("$solid R = CHAN 'LINE' Q; F = FACE 1 R; MESS (NBEL (F ELEM 'QUA4')) (NBEL (DIFF F S));") == "2 0"
+    assert play("$solid F = FACE 1 Q; C = CONT F; T = C ELEM 'TYPE'; MESS (DIME T) (EXTR T 1) (NBEL C) (NBNO C);") == "1 SEG3 6 12"
+    assert play("$solid R = REGE (Q ET Q); MESS (NBEL R) (NBNO R) (NBEL (R ELEM 'CU27'));") == "2 45 2"
+    let prisms = "${blocks("TRI3", 1)} Q = CHAN 'QUAF' V; E = ENVE Q; "
+    assert play("$prisms MESS (NBEL (E ELEM 'TRI7')) (NBEL (E ELEM 'QUA9')) (NBNO Q) (NBNO E) (NBNO (E ET Q));") == "4 4 33 30 33"
+    assert play("OPTI DIME 3; T = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); Q = CHAN 'QUAF' T; E = ENVE Q; MESS (NBEL (E ELEM 'TRI7')) (NBNO E) (NBNO (ARET Q));") == "4 14 10"
+    // The faces, joined back to a mesh of the corners, still close it.
+    assert play("${blocks("CUB8", 1)} E = ENVE (CHAN 'QUAF' V); D = CHAN 'LINE' E; MESS (NBEL D) (NBNO D) (NBEL (DIFF D (ENVE V)));") == "6 8 0"
+}
+
+test "mixed neighbours have no boundary between them" {
+    let plane = "OPTI DIME 2 ELEM QUA4; S = (DROI 3 (0. 0.) (3. 0.)) TRAN 1 (0. 1.); A = S ELEM 1; B = CHAN 'QUAD' (S ELEM 2); C = CHAN 'QUAF' (S ELEM 3); "
+    for t in ["(A ET B) ET C", "(C ET A) ET B", "(B ET C) ET A"] {
+        assert play("$plane T = $t; ELIM 1.E-6 T; MESS (NBEL (CONT T));") == "8"
+        // Left double, the middles between B and C are two: that side is open.
+        assert play("$plane T = $t; MESS (NBEL (CONT T));") == "10"
+    }
+    let row = "${blocks("CUB8", 3)} A = V ELEM 1; B = CHAN 'QUAD' (V ELEM 2); C = CHAN 'QUAF' (V ELEM 3); T = (A ET B) ET C; "
+    assert play("$row E = ENVE T; MESS (NBEL E) (NBEL (E ELEM 'QUA4')) (NBEL (E ELEM 'QUA8')) (NBEL (E ELEM 'QUA9')) (NBEL (ARET T));") == "14 5 4 5 20"
+    // A hole between two curved sides with the same ends stays a hole.
+    let hole = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; P = MANU 'TRI6' A (1. 0.2) B (1. 1.) (0. 2.) (0. 1.); R = MANU 'TRI7' B (1. -0.2) A (0. -1.) (0. -2.) (1. -1.) (0.7 -0.7); "
+    assert play("$hole MESS (NBEL (CONT (P ET R)));") == "6"
+}
+
+test "INVE and ORIE turn the nodes with their corners" {
+    for s in [mesh.Shape.Tri7, .Qua9] {
+        let g = mesh.Geometry.new()
+        let at = places(s, straight)
+        let q = mesh.of_part(s, at.map { p => g.add(p, 0.0) })
+        let over = mesh.inverted(q).parts[0].conn.clone()
+        let n = s.corners()
+        let roles = s.roles()
+        let corners = corners_of(s)
+        for k in 0..over.len() {
+            let sum = v(0.0, 0.0, 0.0)
+            for c in roles[k] { sum = sum.plus(corners[(n - c) % n]) }
+            assert near(g.at(over[k]), sum.times(1.0 / roles[k].len().to_f64()))
+        }
+        assert over[0] == 0 && over[s.size() - 1] == s.size() - 1 && mesh.inverted(mesh.inverted(q)).parts[0].conn == q.parts[0].conn
+        // From the script: the plane, then space, by a point and by a direction.
+        let flat = "OPTI DIME 2; E = MANU '${s.name()}'"
+        for p in at { flat.push(" (${p.x} ${p.y})") }
+        assert play("$flat; I = INVE E; O = ORIE I; K = ORIE E; MESS (NBNO O) (NBEL (DIFF O E)) ((I POIN 2 1) EGA (E POIN 2 1)) ((O POIN 2 1) EGA (E POIN 2 1)) ((K POIN 2 1) EGA (E POIN 2 1));") == "${s.size()} 0 FAUX VRAI VRAI"
+        let space = "OPTI DIME 3; ${made_by_hand("E", s, straight)} I = INVE E; "
+        for way in ["'DIRECTION' (0. 0. 1.)", "'POINT' (0.4 0.4 5.)"] {
+            assert play("$space O = ORIE I $way; K = ORIE E $way; MESS ((O POIN 2 1) EGA (E POIN 2 1)) ((O POIN ${s.size()} 1) EGA (E POIN ${s.size()} 1)) ((K POIN 2 1) EGA (E POIN 2 1));") == "VRAI VRAI VRAI"
+        }
+    }
+}
+
+test "ORIE turns a solid over with its faces" {
+    // Reflected in x, each solid is inside out, and ORIE lists it the right way round.
+    for s in [mesh.Shape.Te15, .Pr21, .Cu27] {
+        let g = mesh.Geometry.new()
+        let made = places(s, straight).map { p => g.add(v(-p.x, p.y, p.z), 0.0) }
+        assert mesh.inside_out(g, s, made)
+        let source = "OPTI DIME 3; E = MANU '${s.name()}'"
+        for p in places(s, straight) { source.push(" (${-p.x} ${p.y} ${p.z})") }
+        source.push("; O = ORIE E; ")
+        assert play("$source MESS (NBNO O) (NBEL (DIFF O E)) ((O POIN 2 1) EGA (E POIN 2 1)) ((O POIN ${s.size()} 1) EGA (E POIN ${s.size()} 1)) (NBEL (DIFF (ORIE O) O));") == "${s.size()} 0 FAUX VRAI 0"
+        // Every node of the new listing is the mean of the corners its role names.
+        let check = "OK = VRAI; "
+        let roles = s.roles()
+        let ranks: Vec<u64> = []
+        for c in 0..s.corners() { ranks.push(s.between(c, c) + 1) }
+        for k in 0..roles.len() {
+            check.push("P = 0. 0. 0.; ")
+            for c in roles[k] { check.push("P = P PLUS (O POIN ${ranks[c]} 1); ") }
+            check.push("D = (P / ${roles[k].len()}.) MOIN (O POIN ${k + 1} 1); OK = OK ET ((NORM D) < 1.E-12); ")
+        }
+        assert play("$source $check MESS OK;") == "VRAI"
+    }
+    // A flat solid, or a centre on a corner, is refused.
+    assert kind("OPTI DIME 2; E = MANU 'TRI7' (0. 0.) (1. 0.) (2. 0.) (1. 1.) (0. 2.) (0. 1.) (0. 0.); O = ORIE E;") == "VALEUR"
+    assert kind("OPTI DIME 2; E = MANU 'TRI7' (0. 0.) (1. 0.) (2. 0.) (3. 0.) (4. 0.) (2. 0.1) (1. 1.); O = ORIE E;") == "VALEUR"
+}
+
+test "SAUV and REST" {
+    provide { std.sys.SystemFs } {
+        for s in COMPLETE {
+            let root = fresh("sauv-${s.name()}")
+            let make = "OPTI DIME 3; X = 1. / 3.; ${made_by_hand("E", s.outline(), bent)} E = E PLUS (X X X); Q = CHAN 'QUAF' E; I = Q ET (CHAN 'LINE' Q); "
+            let show = "MESS (NBNO Q) (NBEL (Q ELEM '${s.name()}')) (NBEL I) (NBNO (I ET E)); "
+            let first = play_in(.Some(root.clone()), "$make $show OPTI 'SAUV' 'a'; SAUV;")
+            assert first == "${s.size()} 1 2 ${s.size()}"
+            assert play_in(.Some(root.clone()), "OPTI 'REST' 'a'; REST; $show OPTI 'SAUV' 'b'; SAUV;") == first
+            assert text("$root/a").contains(s.name()) && text("$root/a") == text("$root/b")
+        }
+    }
+}
+
+test "REST refuses a model on complete elements" {
+    provide { std.sys.SystemFs } {
+        for s in COMPLETE {
+            // Two complete elements have as many points to list as that many lines.
+            let root = fresh("modele-${s.name()}")
+            assert play_in(.Some(root.clone()), "OPTI DIME 3 ELEM SEG2; L = DROI ${s.size()} (0. 0. 0.) (1. 0. 0.); M = MODE L THERMIQUE; OPTI 'SAUV' 'a'; SAUV M;") == ""
+            let claimed = text("$root/a")
+            assert claimed.contains("SEG2")
+            let put = try {
+                std.sys.write_text("$root/b", claimed.replace("SEG2", s.name()))?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            assert put && play_in(.Some(root.clone()), "OPTI 'REST' 'b'; REST; MESS 'lu';").contains("elements ${s.name()} incompatibles")
+            assert play_in(.Some(root.clone()), "OPTI 'REST' 'a'; REST; MESS 'lu';") == "lu"
+        }
+    }
+}
+
+/// The drawing `body` makes.
+priv fn draw(root: str, body: str, file: str) -> str needs { std.sys.Fs } {
+    assert play_in(.Some(root.clone()), "OPTI 'TRAC' 'SVG' 'SORT' '$file'; $body") == ""
+    text("$root/${file}_001.svg")
+}
+
+test "TRAC draws outlines only" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac")
+        // Eight points round a square, and none in the middle.
+        for shape in ["QUA4", "QUA8"] {
+            let svg = draw(root, "OPTI DIME 2 ELEM $shape; S = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); TRAC (CHAN 'QUAF' S);", "plan$shape")
+            let points = svg.split("points=\"")[1].split("\"")[0].clone()
+            assert points.trim().split(" ").len() == 8 && svg.split("<polygon").len() == 2
+        }
+        // The outer faces of two blocks drawn as those of the incomplete elements are.
+        let solid = "${blocks("CU20", 2)} "
+        let complete = draw(root, "$solid TRAC (CHAN 'QUAF' V);", "plein")
+        assert complete == draw(root, "$solid TRAC V;", "creux") && complete.split("<polygon").len() == 11
+        // No face between a linear block and a complete one.
+        let mixed = draw(root, "${blocks("CUB8", 2)} T = (V ELEM 1) ET (CHAN 'QUAF' (V ELEM 2)); TRAC T;", "mixte")
+        assert mixed.split("<polygon").len() == 11
+    }
+}
+
+/// Where VTK puts the nodes of its cells 34, 28 and 29, on the unit cell: what
+/// `GetParametricCoords` of the library gives.
+const VTK_TRIANGLE: [(f64, f64, f64); 7] = [(0.0, 0.0, 0.0), (6.0, 0.0, 0.0), (0.0, 6.0, 0.0), (3.0, 0.0, 0.0), (3.0, 3.0, 0.0), (0.0, 3.0, 0.0), (2.0, 2.0, 0.0)]
+const VTK_SQUARE: [(f64, f64, f64); 9] = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0), (1.0, 0.0, 0.0), (2.0, 1.0, 0.0), (1.0, 2.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)]
+const VTK_CUBE: [(f64, f64, f64); 27] = [
+    (0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0), (0.0, 0.0, 2.0), (2.0, 0.0, 2.0), (2.0, 2.0, 2.0), (0.0, 2.0, 2.0),
+    (1.0, 0.0, 0.0), (2.0, 1.0, 0.0), (1.0, 2.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 2.0), (2.0, 1.0, 2.0), (1.0, 2.0, 2.0), (0.0, 1.0, 2.0),
+    (0.0, 0.0, 1.0), (2.0, 0.0, 1.0), (2.0, 2.0, 1.0), (0.0, 2.0, 1.0),
+    (0.0, 1.0, 1.0), (2.0, 1.0, 1.0), (1.0, 0.0, 1.0), (1.0, 2.0, 1.0), (1.0, 1.0, 0.0), (1.0, 1.0, 2.0), (1.0, 1.0, 1.0),
+]
+
+/// The nodes of the only cell of a file, in its order, and its type.
+priv fn cell(vtk: str) -> (Vec<str>, str) {
+    let lines = vtk.split("\n").map { l => l.clone() }
+    let points: Vec<str> = []
+    let at: u64 = 0
+    while at < lines.len() && !lines[at].starts_with("POINTS ") { at += 1 }
+    at += 1
+    while at < lines.len() && !lines[at].starts_with("CELLS ") {
+        points.push(lines[at].clone())
+        at += 1
+    }
+    if at + 3 >= lines.len() { return ([], "") }
+    let out: Vec<str> = []
+    let words = lines[at + 1].split(" ").map { w => w.clone() }
+    for k in 1..words.len() { out.push(points[std.num.parse_u64(words[k]) catch { _ => 0 }].clone()) }
+    (out, lines[at + 3].clone())
+}
+
+test "SORT VTK writes the nodes where VTK reads them" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("vtk")
+        let triangle: Vec<(f64, f64, f64)> = Vec.from_fn(VTK_TRIANGLE.len()) { k => VTK_TRIANGLE[k] }
+        let square: Vec<(f64, f64, f64)> = Vec.from_fn(VTK_SQUARE.len()) { k => VTK_SQUARE[k] }
+        let cube: Vec<(f64, f64, f64)> = Vec.from_fn(VTK_CUBE.len()) { k => VTK_CUBE[k] }
+        let made: Vec<(str, str, str, Vec<(f64, f64, f64)>)> = [
+            ("tri7", "MANU 'TRI3' (0. 0. 0.) (6. 0. 0.) (0. 6. 0.)", "34", triangle),
+            ("qua9", "MANU 'QUA4' (0. 0. 0.) (2. 0. 0.) (2. 2. 0.) (0. 2. 0.)", "28", square),
+            ("cu27", "MANU 'CUB8' (0. 0. 0.) (2. 0. 0.) (2. 2. 0.) (0. 2. 0.) (0. 0. 2.) (2. 0. 2.) (2. 2. 2.) (0. 2. 2.)", "29", cube),
+        ]
+        for (name, source, code, want) in made {
+            assert play_in(.Some(root.clone()), "OPTI DIME 3; Q = CHAN 'QUAF' ($source); SORT 'VTK' Q '$name';") == ""
+            let (nodes, kind) = cell(text("$root/$name.vtk"))
+            assert kind == code && nodes == want.map { p => "${p.0} ${p.1} ${p.2}" }
+        }
+        // What VTK or Nastran has no cell for leaves no file.
+        for s in COMPLETE {
+            let one = "OPTI DIME 3; ${made_by_hand("E", s, straight)}"
+            if s is .Te15 | .Pr21 {
+                assert play_in(.Some(root.clone()), "$one SORT 'VTK' E 'non';").starts_with("NON SUPPORTE")
+                assert play_in(.Some(root.clone()), "$one SORT 'VTK' ((CHAN 'LINE' E) ET E) 'non';").starts_with("NON SUPPORTE")
+            }
+            assert play_in(.Some(root.clone()), "$one SORT 'NAS' E 'non';").starts_with("NON SUPPORTE")
+            assert play_in(.Some(root.clone()), "$one SORT 'NAS' ((CHAN 'LINE' E) ET E) 'non';").starts_with("NON SUPPORTE")
+        }
+        assert text("$root/non.vtk") == "(absent)" && text("$root/non.nas") == "(absent)"
+    }
+}
+
+test "what rests on shape functions refuses complete elements" {
+    for s in COMPLETE {
+        let name = s.name()
+        let one = "OPTI DIME ${s.dim()}; "
+        let e = "E = MANU '$name'"
+        for p in places(s, straight) { e.push(if s.dim() == 2 { " (${p.x} ${p.y})" } else { " (${p.x} ${p.y} ${p.z})" }) }
+        one.push("$e; L = CHAN 'LINE' E; ")
+        for bad in ["MODE E MECANIQUE ELASTIQUE", "MODE (L ET E) MECANIQUE ELASTIQUE", "MODE E THERMIQUE", "MODE E MECANIQUE ELASTIQUE $name", "MESU E", "MESU (L ET E)", "CHAN 'TRI3' E", "CHAN 'TRI3' (L ET E)", "INT_COMP E (MANU 'CHPO' E 'T' 1.) L", "INT_COMP (L ET E) (MANU 'CHPO' E 'T' 1.) L"] {
+            let said = kind("$one X = $bad;")
+            if said != "NON SUPPORTE" { dbg("$name : $bad : $said") }
+            assert said == "NON SUPPORTE"
+        }
+        // A field by element knows nothing of a complete one; a CHPOINT does.
+        let field = "$one M = MODE L THERMIQUE; C = MATE M 'K' 2.; "
+        assert kind("$field X = REDU C E;") == "NON SUPPORTE" && kind("$field X = REDU C (L ET E);") == "NON SUPPORTE"
+        assert play("$one X = REDU (MANU 'CHPO' E 'T' 3.) L; MESS (MAXI X);") == "3.00000000000000E+00"
+        // Complete elements may receive a field: their nodes are places like others.
+        assert play("$one X = INT_COMP L (MANU 'CHPO' L 'T' 3.) E; MESS (MAXI X) (MINI X) (NBNO E);") == "3.00000000000000E+00 3.00000000000000E+00 ${s.size()}"
+        assert !fem.Law.Solid.fits(s, s.dim()) && !fem.Law.Thermal.fits(s, 3) && !fem.Law.Convection.fits(s, 3)
+        for at in [fem.Place.Constant, .Nodes, .Gauss] { for n in [0u64, 1, 4, s.size()] { assert !at.holds(s, n) } }
+    }
+}
+
+test "sweeps refuse complete surfaces, and lines stay lines" {
+    for shape in ["TRI3", "QUA4", "QUA8"] {
+        let base = "OPTI DIME 3 ELEM $shape; S = (DROI 1 (1. 0. 0.) (2. 0. 0.)) TRAN 1 (0. 1. 0.); Q = CHAN 'QUAF' S; T = Q PLUS (0. 0. 1.); "
+        for bad in ["Q VOLU 1 'TRAN' (0. 0. 1.)", "Q TRAN 1 (0. 0. 1.)", "(S ET Q) TRAN 1 (0. 0. 1.)", "Q ROTA 1 30. (0. 0. 0.) (0. 1. 0.)", "Q VOLU 1 'ROTA' 30. (0. 0. 0.) (0. 1. 0.)", "Q VOLU 1 T"] {
+            assert kind("$base X = $bad;") == "NON SUPPORTE"
+        }
+        assert kind("$base X = REGL 1 Q T;") == "TYPE"
+    }
+    let line = "OPTI DIME 2 ELEM SEG2; L = CHAN 'QUAF' (DROI 2 (0. 0.) (2. 0.)); "
+    assert play("$line S = L TRAN 1 (0. 1.); MESS (NBEL (S ELEM 'QUA8')) (NBNO S);") == "2 13"
+}
+
+test "sides, colour and start of a mesh go with it" {
+    let square = "OPTI DIME 2 ELEM QUA4; S = COUL 'ROUG' ((DROI 2 (0. 0.) (2. 0.)) TRAN 1 (0. 1.)); "
+    for (word, count) in [("QUAF", "5"), ("QUAD", "5"), ("LINE", "3")] {
+        assert play("$square Q = CHAN '$word' S; C = COTE 1 Q; MESS (NBNO C) (NBNO (C ET Q)) (NBNO Q);").starts_with("$count ")
+        assert play("$square Q = CHAN '$word' S; C = COTE 3 Q; MESS ((NBNO (C ET Q)) EGA (NBNO Q));") == "VRAI"
+    }
+    let ring = "OPTI DIME 2 ELEM SEG2; C = CERC 6 'ROTA' 360. (1. 0.) (0. 0.) 'ELIM'; Q = CHAN 'QUAF' C; "
+    assert play("$ring MESS (NBEL Q) (NBNO Q) ((Q POIN 'INIT') EGA (C POIN 'INIT')) ((Q POIN 'FINA') EGA (C POIN 'INIT'));") == "6 12 VRAI VRAI"
+    let empty = "OPTI DIME 2; V = VIDE 'MAILLAGE'; Q = CHAN 'QUAF' V; "
+    assert play("$empty MESS (NBEL Q) (NBNO Q);") == "0 0"
+}
+
+/// `NAME = MANU 'SHAPE'` of one box-like element, each coordinate being that many
+/// units `S` of the script.
+priv fn scaled(name: str, s: mesh.Shape, at: Vec<mesh.Vec3>) -> str {
+    let out = "$name = MANU '${s.name()}'"
+    for p in at { out.push(if s.dim() == 2 { " ((${p.x} * S) (${p.y} * S))" } else { " ((${p.x} * S) (${p.y} * S) (${p.z} * S))" }) }
+    out.push("; ")
+    out
+}
+
+test "ORIE takes complete elements at any scale" {
+    for scale in ["1.E300", "1.E-300", "1.E307", "1.E-307", "1.E-310", "1.E154", "1.E-162", "1."] {
+        for s in COMPLETE {
+            let start = "OPTI DIME ${s.dim()}; S = $scale; "
+            // From the corners, as CHAN completes them, and from every node, by hand.
+            let linear = "$start ${scaled("E", s.linear(), corners_of(s))} Q = CHAN 'QUAF' E; "
+            let byhand = "$start ${scaled("Q", s, places(s, straight))}"
+            for made in [linear, byhand] {
+                let said = play("$made O = ORIE Q; MESS (NBNO O) (NBEL (DIFF O Q)) ((O POIN 2 1) EGA (Q POIN 2 1));")
+                if said != "${s.size()} 0 VRAI" { dbg("${s.name()} $scale : $said") }
+                assert said == "${s.size()} 0 VRAI"
+            }
+            // Seen in a mirror, it is turned over once.
+            let mirrored = places(s, straight).map { p => v(-p.x, p.y, p.z) }
+            assert play("$start ${scaled("Q", s, mirrored)} O = ORIE Q; MESS (NBEL (DIFF O Q)) ((O POIN 2 1) EGA (Q POIN 2 1)) (NBEL (DIFF (ORIE O) O));") == "0 FAUX 0"
+        }
+    }
+}
+
+test "ORIE of a surface in space takes complete elements at any scale" {
+    for scale in ["1.E300", "1.E-300"] {
+        for s in [mesh.Shape.Tri7, .Qua9] {
+            let start = "OPTI DIME 3; S = $scale; Q = MANU '${s.name()}'"
+            for p in places(s, straight) { start.push(" ((${p.x} * S) (${p.y} * S) 0.)") }
+            for (way, kept) in [("(0. 0. 1.)", "VRAI"), ("(0. 0. -1.)", "FAUX")] {
+                assert play("$start; O = ORIE Q 'DIRECTION' $way; MESS (NBNO O) ((O POIN 2 1) EGA (Q POIN 2 1));") == "${s.size()} $kept"
+            }
+        }
+    }
+}
+
+test "ORIE refuses degenerate complete elements at any scale" {
+    for scale in ["1.E300", "1.E-300", "1.E-310", "1."] {
+        for s in COMPLETE {
+            let start = "OPTI DIME ${s.dim()}; S = $scale; "
+            let good = places(s, straight)
+            // The last node, the first one after the corners, or all of them on a corner.
+            let first: u64 = 0
+            while s.roles()[first].len() == 1 { first += 1 }
+            for moved in [s.size() - 1, first] {
+                let bad = good.map { p => p }
+                bad[moved] = good[0]
+                assert kind("$start ${scaled("Q", s, bad)} O = ORIE Q;") == "VALEUR"
+            }
+            // Without height, it has no area or no volume.
+            let flat = good.map { p => if s.dim() == 2 { v(p.x, 0.0, 0.0) } else { v(p.x, p.y, 0.0) } }
+            assert kind("$start ${scaled("Q", s, flat)} O = ORIE Q;") == "VALEUR"
+        }
+    }
+}
+
+test "a mesh elsewhere changes no boundary" {
+    // Two squares whose common side has a middle in each, and pieces far from them.
+    let pair = "OPTI DIME 2 ELEM QUA4; S = (DROI 2 (0. 0.) (2. 0.)) TRAN 1 (0. 1.); A = CHAN 'QUAF' (S ELEM 1); B = CHAN 'QUAF' (S ELEM 2); T = A ET B; "
+    let said = play("$pair L = MANU 'TRI3' (4. 0.) (5. 0.) (4. 1.); MESS (NBEL (CONT T)) (NBEL (CONT (T ET L))); ELIM 1.E-8 T; MESS (NBEL (CONT T)) (NBEL (CONT (T ET L)));")
+    assert said == "8 11\n 6 9"
+    for first in ["LINE", "QUAD", "QUAF"] {
+        for second in ["LINE", "QUAD", "QUAF"] {
+            let two = "OPTI DIME 2 ELEM QUA4; S = (DROI 2 (0. 0.) (2. 0.)) TRAN 1 (0. 1.); A = CHAN '$first' (S ELEM 1); B = CHAN '$second' (S ELEM 2); T = A ET B; "
+            // A linear side has no middle to tell apart; two others have one each.
+            let open = if first == "LINE" || second == "LINE" { 6u64 } else { 8u64 }
+            for far in ["LINE", "QUAD", "QUAF"] {
+                for (shape, more, sides) in [("TRI3", "(4. 0.) (5. 0.) (4. 1.)", 3u64), ("QUA4", "(4. 0.) (5. 0.) (5. 1.) (4. 1.)", 4u64)] {
+                    let whole = "$two L = CHAN '$far' (MANU '$shape' $more); "
+                    for t in ["T ET L", "L ET T", "(A ET L) ET B", "(B ET L) ET A"] {
+                        let count = "MESS (NBEL (CONT L)) (NBEL (CONT T)) (NBEL (CONT ($t)));"
+                        assert play("$whole $count ELIM 1.E-8 T; $count") == "$sides $open ${open + sides}\n $sides 6 ${6 + sides}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a linear side is that of each neighbour on its corners" {
+    // Two curved triangles on A B that bend apart, and a straight one there or not.
+    let three = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; P = MANU 'TRI6' A (1. 0.2) B (1. 1.) (0. 2.) (0. 1.); R = MANU 'TRI7' B (1. -0.2) A (0. -1.) (0. -2.) (1. -1.) (0.7 -0.7); L = MANU 'TRI3' A B (3. 3.); F = MANU 'TRI3' (7. 0.) (8. 0.) (7. 1.); "
+    for t in ["(P ET R) ET F", "(F ET R) ET P", "(R ET F) ET P"] { assert play("$three MESS (NBEL (CONT ($t)));") == "9" }
+    // Alone with either curve, the straight side closes it; with both, each has it.
+    for t in ["P ET L", "L ET P", "R ET L", "L ET R"] { assert play("$three MESS (NBEL (CONT ($t)));") == "4" }
+    for t in ["(P ET R) ET L", "(L ET R) ET P", "(P ET L) ET R"] { assert play("$three MESS (NBEL (CONT ($t)));") == "6" }
+}
+
+/// Two elements on either side of the plane z = 0, joined by `ELIM` in `T`. The
+/// nodes amid the corners of the face there are `rise` over it in the first and
+/// under it in the second; only the one inside the face, when `centre`.
+priv fn back_to_back(s: mesh.Shape, rise: f64, centre: bool) -> str {
+    let out = "OPTI DIME 3; "
+    let roles = s.roles()
+    let corners = corners_of(s)
+    for (name, way) in [("U", 1.0f64), ("W", -1.0f64)] {
+        let at = places(s, straight)
+        for k in 0..at.len() {
+            let below = roles[k].all { c => corners[c].z == 0.0 }
+            if below && roles[k].len() > (if centre { 2 } else { 1 }) { at[k].z = rise }
+            at[k].z = way * at[k].z
+        }
+        out.push("$name = MANU '${s.name()}'")
+        for p in at { out.push(" (${p.x} ${p.y} ${p.z})") }
+        out.push("; ")
+    }
+    out.push("T = U ET W; ELIM 1.E-8 T; ")
+    out
+}
+
+const CURVED: [mesh.Shape; 6] = [.Te10, .Te15, .Pr15, .Pr21, .Cu20, .Cu27]
+
+test "TRAC and ENVE keep two faces on the same corners that bend apart" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("courbes")
+        for s in CURVED {
+            let every = 2 * s.sides().len()
+            let shared = back_to_back(s, 0.0, false)
+            let apart = back_to_back(s, 0.125, false)
+            for (name, body, faces) in [("plat", shared, every - 2), ("courbe", apart, every)] {
+                assert draw(root, "$body TRAC T;", "$name${s.name()}").split("<polygon").len() == faces + 1
+                assert play("$body MESS (NBEL (ENVE T));") == "$faces"
+                // Completed, or back to their corners, the elements say the same.
+                assert draw(root, "$body Q = CHAN 'QUAF' T; TRAC Q;", "plein$name${s.name()}").split("<polygon").len() == faces + 1
+                assert play("$body Q = CHAN 'QUAF' T; MESS (NBEL (ENVE Q));") == "$faces"
+                assert play("$body Q = CHAN 'LINE' T; MESS (NBEL (ENVE Q));") == "${every - 2}"
+                // A linear neighbour knows the corners only.
+                for t in ["(CHAN 'LINE' U) ET W", "U ET (CHAN 'LINE' W)"] {
+                    assert draw(root, "$body T = $t; TRAC T;", "droit$name${s.name()}").split("<polygon").len() == every - 1
+                    assert play("$body T = $t; MESS (NBEL (ENVE T));") == "${every - 2}"
+                }
+            }
+            // The sides agree, not the nodes inside the face.
+            if s.is_complete() {
+                let bulge = back_to_back(s, 0.125, true)
+                assert draw(root, "$bulge TRAC T;", "centre${s.name()}").split("<polygon").len() == every + 1
+                assert play("$bulge MESS (NBEL (ENVE T));") == "$every"
+                // An incomplete neighbour has none to compare.
+                let half = back_to_back(s.outline(), 0.0, false).replace("T = U ET W; ELIM 1.E-8 T; ", "")
+                let mixed = "$half U = CHAN 'QUAF' U; T = U ET W; ELIM 1.E-8 T; "
+                assert draw(root, "$mixed TRAC T;", "mixte${s.name()}").split("<polygon").len() == every - 1
+                assert play("$mixed MESS (NBEL (ENVE T));") == "${every - 2}"
+            }
+        }
+    }
+}
+
+test "a gap between two curved tetrahedra is drawn" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("fente")
+        let gap = "OPTI DIME 3; A = 0. 0. 0.; B = 2. 0. 0.; C = 0. 2. 0.; U = MANU 'TE10' A (1. 0. 0.1) B (1. 1. 0.) C (0. 1. 0.) (0. 0. 1.) (1. 0. 1.) (0. 1. 1.) (0. 0. 2.); V = MANU 'TE10' A (0. 1. 0.) C (1. 1. 0.) B (1. 0. -0.1) (0. 0. -1.) (0. 1. -1.) (1. 0. -1.) (0. 0. -2.); "
+        for (name, made) in [("te10", "U ET V"), ("te15", "CHAN 'QUAF' (U ET V)")] {
+            assert draw(root, "$gap Q = $made; ELIM 1.E-8 Q; TRAC Q;", name).split("<polygon").len() == 9
+            assert play("$gap Q = $made; ELIM 1.E-8 Q; MESS (NBEL (ENVE Q));") == "8"
+        }
+    }
+}
+
+test "faces left double are two in a drawing and one skin" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("double")
+        for first in ["LINE", "QUAD", "QUAF"] {
+            for second in ["LINE", "QUAD", "QUAF"] {
+                let two = "${blocks("CUB8", 2)} A = CHAN '$first' (V ELEM 1); B = CHAN '$second' (V ELEM 2); T = A ET B; "
+                let open = if first == "LINE" || second == "LINE" { 10u64 } else { 12u64 }
+                assert draw(root, "$two TRAC T;", "a$first$second").split("<polygon").len() == open + 1
+                assert draw(root, "$two ELIM 1.E-8 T; TRAC T;", "b$first$second").split("<polygon").len() == 11
+                assert play("$two MESS (NBEL (ENVE T)); ELIM 1.E-8 T; MESS (NBEL (ENVE T));") == "10\n 10"
+            }
+        }
+    }
+}
+
+/// Every way to list the corners of an element: these moves, one after the other.
+priv fn listings(s: mesh.Shape) -> Vec<Vec<u64>> {
+    let moves: Vec<Vec<u64>> = match s.linear() {
+        .Tri3 => [[1, 2, 0], [1, 0, 2]],
+        .Qua4 => [[1, 2, 3, 0], [0, 3, 2, 1]],
+        .Tet4 => [[1, 2, 3, 0], [1, 0, 2, 3]],
+        .Pri6 => [[1, 2, 0, 4, 5, 3], [1, 0, 2, 4, 3, 5], [3, 4, 5, 0, 1, 2]],
+        _ => [[1, 2, 3, 0, 5, 6, 7, 4], [0, 3, 2, 1, 4, 7, 6, 5], [0, 1, 5, 4, 3, 2, 6, 7]],
+    }
+    let out: Vec<Vec<u64>> = [Vec.from_fn(s.corners()) { k => k }]
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert("${out[0]}")
+    let done: u64 = 0
+    while done < out.len() {
+        let from = out[done].clone()
+        for by in moves {
+            let next = by.map { k => from[k] }
+            if seen.insert("$next") { out.push(next) }
+        }
+        done += 1
+    }
+    out
+}
+
+/// Tenths, whose sums round one way or the other as they are ordered.
+priv fn uneven(p: mesh.Vec3) -> mesh.Vec3 { v(0.1 + 0.1 * p.x + 0.3 * p.y + 0.1 * p.z, 0.2 + 0.7 * p.y - 0.1 * p.x, 0.3 * p.z + 0.1 * p.y) }
+
+/// The same, and bent when `curved`.
+priv fn shaken(p: mesh.Vec3, curved: bool) -> mesh.Vec3 { if !curved { uneven(p) } else { uneven(p).plus(v(0.013 * p.y * p.y, 0.017 * p.x * p.x, 0.019 * p.x * p.y)) } }
+
+/// The nodes `QUAF` adds to one element: where they stand, how far that may be and
+/// where this comes from, in an order of their own.
+priv fn added(mut g: mesh.Geometry, m: mesh.Mesh) -> Vec<str> {
+    let count = g.coords.len()
+    let .Some(_) = mesh.completed(mut g, m) else { return ["refuse"] }
+    let out: Vec<str> = []
+    for id in count..g.coords.len() {
+        let (p, off, from) = (g.at(id), g.blur(id), g.origin(id))
+        let said = "${p.x} ${p.y} ${p.z} | ${off.x} ${off.y} ${off.z} | ${from.told.x} ${g.size_at(id)}"
+        for t in from.axis(0) { said.push(" ${t.tag}:${t.amount}") }
+        out.push(said)
+    }
+    g.forget_from(count)
+    out.sort()
+    out
+}
+
+test "the nodes QUAF adds do not depend on how the element is listed" {
+    let sizes: [u64; 5] = [6, 8, 24, 12, 48]
+    for i in 0..5 {
+        let s = COMPLETE[i]
+        let all = listings(s)
+        assert all.len() == sizes[i]
+        for shape in [s.linear(), s.outline()] {
+            for curved in [false, true] {
+                let g = mesh.Geometry.new()
+                // The nodes twice: two points at each place, never merged.
+                let conns: Vec<Vec<u64>> = []
+                let tags: Vec<u64> = []
+                for _ in 0..s.size() { tags.push(g.mint()) }
+                for _ in 0..2 {
+                    let ids: Vec<u64> = []
+                    for p in places(shape, straight) {
+                        let k = ids.len()
+                        let off = 1.0e-9 / (3.0 + k.to_f64())
+                        let id = g.add_blurred(shaken(p, curved), 0.1 * (k % 4).to_f64(), v(off, 0.0, 0.0))
+                        // Some unknowns are shared by several nodes.
+                        g.set_origin(id, mesh.Origin.own([tags[k % 3], 0, 0], v(off, 0.0, 0.0)))
+                        ids.push(id)
+                    }
+                    conns.push(ids)
+                }
+                let want = added(mut g, mesh.of_part(shape, conns[0].clone()))
+                assert want.len() == s.size() - shape.size()
+                for corners in all {
+                    let order = shape.renumbering(corners)
+                    for ids in conns {
+                        let said = added(mut g, mesh.of_part(shape, order.map { k => ids[k] }))
+                        if said != want { dbg("${shape.name()} $corners : $said, $want") }
+                        assert said == want
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a centre is one real for all three ways to add its corners" {
+    let start = "OPTI DIME 3; A = 0.1 0. 0.; B = 0.2 0. 0.; C = 0.4 1. 0.; U = MANU 'TET4' A B C (0.1 0. 1.); "
+    for base in ["A B C", "A C B", "B A C", "B C A", "C A B", "C B A"] {
+        let two = "$start V = MANU 'TET4' $base (0.1 0. -1.); "
+        assert play("$two Q = (CHAN 'QUAF' U) ET (CHAN 'QUAF' V); MESS (NBEL (ENVE Q)); R = CHAN 'QUAF' (U ET V); MESS (NBEL (ENVE R));") == "6\n 6"
+    }
+}
+
+/// Elements `U` and `W` on either side of the plane z = 0, whose corners there are the
+/// same points `C0`, `C1`…, the second one listed as `corners` say. The other nodes of
+/// the common face are double.
+priv fn facing_each_other(shape: mesh.Shape, curved: bool, corners: Vec<u64>) -> str {
+    let out = "OPTI DIME 3; "
+    let at = corners_of(shape)
+    for k in 0..at.len() {
+        let p = shaken(at[k], curved)
+        if at[k].z == 0.0 { out.push("C$k = ${p.x} ${p.y} ${p.z}; ") }
+    }
+    for (name, way) in [("U", 1.0f64), ("W", -1.0f64)] {
+        out.push("$name = MANU '${shape.name()}'")
+        for role in shape.roles() {
+            let mine = role.map { k => if way > 0.0 { k } else { corners[k] } }
+            mine.sort()
+            let sum = v(0.0, 0.0, 0.0)
+            for k in mine { sum = sum.plus(at[k]) }
+            let p = sum.times(1.0 / mine.len().to_f64())
+            if mine.len() == 1 && p.z == 0.0 { out.push(" C${mine[0]}") } else {
+                let q = shaken(v(p.x, p.y, way * p.z), curved)
+                out.push(" (${q.x} ${q.y} ${q.z})")
+            }
+        }
+        out.push("; ")
+    }
+    out
+}
+
+test "ENVE closes two solids completed apart, however each lists the face between" {
+    let bases: [u64; 3] = [6, 6, 8]
+    let solids: [mesh.Shape; 3] = [.Te15, .Pr21, .Cu27]
+    for i in 0..3 {
+        let s = solids[i]
+        let at = corners_of(s)
+        let faces = 2 * s.sides().len() - 2
+        for shape in [s.linear(), s.outline()] {
+            for curved in [false, true] {
+                let tried: u64 = 0
+                for corners in listings(s) {
+                    // Those that leave the face at z = 0 where it is.
+                    let kept = true
+                    for k in 0..at.len() { if at[k].z != at[corners[k]].z { kept = false } }
+                    if !kept { continue }
+                    tried += 1
+                    let two = facing_each_other(shape, curved, corners)
+                    let said = play("$two Q = (CHAN 'QUAF' U) ET (CHAN 'QUAF' W); MESS (NBEL (ENVE Q)); R = CHAN 'QUAF' (U ET W); MESS (NBEL (ENVE R));")
+                    if said != "$faces\n $faces" { dbg("${shape.name()} $corners : $said") }
+                    assert said == "$faces\n $faces"
+                }
+                assert tried == bases[i]
+            }
+        }
+    }
+}
+
+/// Two to the power `n`, among the reals of full precision.
+priv fn two_to(n: i64) -> f64 { std.f64.from_bits((n + 1023).to_u64() * 4_503_599_627_370_496) }
+
+/// Means of the corners in whole numbers.
+priv fn placed(p: mesh.Vec3) -> mesh.Vec3 { v(24.0 * p.x + 288.0, 24.0 * p.y, 24.0 * p.z) }
+
+priv fn rounded(p: mesh.Vec3) -> mesh.Vec3 { v(p.x.round(), p.y.round(), p.z.round()) }
+
+test "QUAF places its nodes exactly at both ends of the range of numbers" {
+    // Every mean of these corners is a whole number of units, so it is a real. The
+    // largest is 1.7E308; the smallest are under the reals of full precision.
+    let units: Vec<f64> = [1.0, two_to(1015), two_to(-1022), 5.0e-324, 5.0e-324 * 1099511627776.0]
+    for unit in units {
+        for s in COMPLETE {
+            for shape in [s.linear(), s.outline()] {
+                let g = mesh.Geometry.new()
+                let ids = places(shape, straight).map { p => g.add(rounded(placed(p)).times(unit), 0.0) }
+                let .Some(made) = mesh.completed(mut g, mesh.of_part(shape, ids.clone())) else { assert false; continue }
+                let want = places(s, placed)
+                let conn = made.parts[0].conn.clone()
+                assert conn.len() == s.size()
+                for k in 0..conn.len() {
+                    let p = rounded(want[k]).times(unit)
+                    assert g.at(conn[k]).minus(p).most() == 0.0 && g.at(conn[k]).x > 0.0
+                    // Nothing was rounded, and the new points know it.
+                    assert g.blur(conn[k]).most() == 0.0
+                }
+            }
+        }
+    }
+}
+
+test "doubt and its origin neither overflow nor vanish at the ends of the range" {
+    for (unit, off) in [(two_to(1015), two_to(1015)), (two_to(1015), two_to(1022)), (5.0e-324, 5.0e-324)] {
+        for s in COMPLETE {
+            let g = mesh.Geometry.new()
+            let ids = corners_of(s).map { p => g.add_blurred(placed(p).times(unit), 0.0, v(off, off, off)) }
+            let tag = g.mint()
+            for id in ids { g.set_origin(id, mesh.Origin.own([tag, tag, tag], v(off, off, off))) }
+            let .Some(made) = mesh.completed(mut g, mesh.of_part(s.linear(), move ids)) else { assert false; continue }
+            for id in made.parts[0].conn {
+                for a in 0..3 {
+                    let terms = g.origin(id).axis(a)
+                    assert g.blur(id).axis(a) == off && g.origin(id).told.axis(a) == off
+                    assert terms.len() == 1 && terms[0].tag == tag && terms[0].amount == off
+                }
+            }
+        }
+    }
+}
+
+test "a centre whose large corners cancel keeps the small one, and knows its rounding" {
+    let g = mesh.Geometry.new()
+    let at: Vec<mesh.Vec3> = [v(1.5e308, 0.1, 5.0e-324), v(-1.5e308, 0.2, 0.0), v(9.0e-310, 0.4, 0.0)]
+    let ids = at.map { p => g.add(p, 0.0) }
+    let .Some(made) = mesh.completed(mut g, mesh.of_part(.Tri3, move ids)) else { assert false; return }
+    let centre = made.parts[0].conn[6]
+    // The third of 5.E-324 is no real: zero is the nearest, and the doubt covers it.
+    assert g.at(centre).x == 3.0e-310 && g.at(centre).z == 0.0 && g.blur(centre).z > 0.0
+    // A sum of tenths rounded once: at most half of the last digit away.
+    assert g.at(centre).y == 0.23333333333333334 && g.blur(centre).y > 0.0 && g.blur(centre).y <= 2.8e-17
+}
+
+/// The corners at the height `z` that face those of the base.
+priv fn top(s: mesh.Shape, z: str) -> str {
+    match s.linear() {
+        .Tet4 => "(A O $z)",
+        .Pri6 => "(A O $z) (B O $z) (A C $z)",
+        _ => "(A O $z) (B O $z) (B C $z) (A C $z)",
+    }
+}
+
+test "QUAF, ORIE, ENVE and CONT from the script at both ends of the range" {
+    // Spans of x, of y and z, their middles, and how near these are asked.
+    let spans: [(str, str, str, str); 4] = [
+        ("2.E307", "3.E307", "1.E307", "1.E292"),
+        ("1.E308", "1.5E308", "0.5E308", "1.E293"),
+        ("2.E-310", "3.E-310", "1.E-310", "1.E-323"),
+        ("2.", "3.", "1.", "1.E-15"),
+    ]
+    for (a, b, c, gap) in spans {
+        let start = "OPTI DIME 3; A = $a; B = $b; C = $c; O = 0.; "
+        for (name, corners, closed) in [
+            ("TRI7", "'TRI3' (A O O) (B O O) (A C O)", 3u64),
+            ("QUA9", "'QUA4' (A O O) (B O O) (B C O) (A C O)", 4),
+            ("TE15", "'TET4' (A O O) (B O O) (A C O) (A O C)", 4),
+            ("PR21", "'PRI6' (A O O) (B O O) (A C O) (A O C) (B O C) (A C C)", 5),
+            ("CU27", "'CUB8' (A O O) (B O O) (B C O) (A C O) (A O C) (B O C) (B C C) (A C C)", 6),
+        ] {
+            let s = mesh.Shape.parse(name) ?? .Poi1
+            let flat = s.dim() == 2
+            let skin = if flat { "CONT" } else { "ENVE" }
+            let turned = if flat { "ORIE Q 'DIRECTION' (0. 0. 1.)" } else { "ORIE Q" }
+            let made = "$start Q = CHAN 'QUAF' (MANU $corners); "
+            let said = play("$made R = $turned; MESS (NBNO R) (NBEL (DIFF R Q)) (NBEL ($skin Q)) (NBEL (Q ELEM '$name'));")
+            if said != "${s.size()} 0 $closed 1" { dbg("$name $a : $said") }
+            assert said == "${s.size()} 0 $closed 1"
+            // The centre, from the shares of the corners at `B` and at `C`.
+            let x = if s.linear() is .Qua4 | .Cub8 { "(A * 0.5) + (B * 0.5)" } else if s.linear() == .Tet4 { "(A * 0.75) + (B * 0.25)" } else { "(A / 1.5) + (B / 3.)" }
+            let y = if s.linear() is .Qua4 | .Cub8 { "C * 0.5" } else if s.linear() == .Tet4 { "C * 0.25" } else { "C / 3." }
+            assert play("$made X Y Z = COOR (Q POIN ${s.size()} 1); MESS (EGA X ($x) $gap) (EGA Y ($y) $gap);") == "VRAI VRAI"
+            // Two neighbours have no face between them.
+            if !flat {
+                let base = if s.linear() == .Cub8 { "P1 P2 P3 P4" } else { "P1 P2 P3" }
+                let points = "$start P1 = A O O; P2 = B O O; P3 = ${if s.linear() == .Cub8 { "B" } else { "A" }} C O; P4 = A C O; D = O - C; "
+                let two = "$points U = MANU '${s.linear().name()}' $base ${top(s, "C")}; W = MANU '${s.linear().name()}' $base ${top(s, "D")}; "
+                assert play("$two Q = (CHAN 'QUAF' U) ET (CHAN 'QUAF' W); MESS (NBEL (ENVE Q)) (NBEL (ENVE (CHAN 'QUAF' (U ET W)))) (NBNO (CHAN 'QUAD' U));") == "${2 * closed - 2} ${2 * closed - 2} ${s.outline().size()}"
+            }
+        }
+    }
+}
+
+/// Whether `a` is not under zero. Sums of reals are exact in `Exact`.
+priv fn covers(a: algebra.Exact) -> bool { a.lost == 0.0 && a.round() >= 0.0 }
+
+/// Whether node `id`, the mean of the points `from`, has a doubt no less than its own
+/// rounding and the mean of theirs, without any rounding of this comparison. Reals near
+/// the largest are divided by a power of two first, `scale`, so that no sum overflows.
+priv fn doubt_covers(g: mesh.Geometry, id: u64, from: Vec<u64>, a: u64, scale: f64) -> bool {
+    // Times the number of points: what the doubt leaves for the rounding, then either
+    // way of rounding. Only sums, since a product may lose the smallest reals.
+    let (low, high) = (algebra.Exact.of(0.0), algebra.Exact.of(0.0))
+    for n in from {
+        for x in [g.blur(id).axis(a), -g.blur(n).axis(a)] {
+            low = low.plus(algebra.Exact.of(x * scale))
+            high = high.plus(algebra.Exact.of(x * scale))
+        }
+        let (x, y) = (g.at(id).axis(a) * scale, g.at(n).axis(a) * scale)
+        low = low.plus(algebra.Exact.of(x)).plus(algebra.Exact.of(-y))
+        high = high.plus(algebra.Exact.of(-x)).plus(algebra.Exact.of(y))
+    }
+    covers(low) && covers(high)
+}
+
+/// The size of the terms of a coordinate, added in the order `REST` reads them.
+priv fn size_of(terms: Vec<mesh.Term>) -> f64 {
+    let sum = 0.0
+    for t in terms { sum += t.amount.abs() }
+    sum
+}
+
+test "the doubt of a centre covers its rounding and that of its corners, by exact numbers" {
+    provide { std.sys.SystemFs } {
+        // The rounding is 2^-54 but for a part in 10^16, which the doubt of the second
+        // corner adds to it: the nearest real to their sum is 2^-54 again, too small.
+        let root = fresh("centre")
+        let said = play_in(.Some(root.clone()), "OPTI DIME 2; Q = CHAN 'QUAF' (MANU 'TRI3' (1.5 0.) (1.66533453693773490E-16 0.) (0. 1.)); OPTI 'SAUV' 'a'; SAUV; OPTI 'REST' 'a'; REST; OPTI 'SAUV' 'b'; SAUV;")
+        assert said == "" && text("$root/a") == text("$root/b")
+        let points: Vec<Vec<str>> = []
+        for l in text("$root/a").split("\n") { if l.starts_with("p ") { points.push(l.split(" ").map { w => w.clone() }) } }
+        assert points.len() == 7
+        let (x, off) = (std.f64.from_bits(points[6][1].parse_u64() ?? 0), std.f64.from_bits(points[6][4].parse_u64() ?? 0))
+        // Kept in steps of the coordinate times 2^-60: one more than 2^-54 makes.
+        assert x == 0.5 && off == two_to(-54) + two_to(-61)
+        // Three times the doubt against 166533453693773490E-33, both times 10^33.
+        let left = algebra.Exact.of(off).by(3.0).by(1.0e11).by(1.0e11).by(1.0e11)
+        assert covers(left.minus(algebra.Exact.of(1_665_334_536_937_734.0).by(100.0).plus(algebra.Exact.of(90.0))))
+    }
+}
+
+test "doubts add up outward at every scale, and answer for their terms" {
+    // Units of coordinates and of doubts: ordinary, among the smallest reals, across the
+    // least normal one, near the largest, and a doubt far under or over the rounding.
+    let least: f64 = 5.0e-324
+    let cases: [(f64, f64, f64); 8] = [
+        (two_to(-20), two_to(-74), 1.0),
+        (two_to(-20), two_to(-52), 1.0),
+        (two_to(-20), two_to(-126), 1.0),
+        (two_to(-20), least, 1.0),
+        (least, least, 1.0),
+        (two_to(-1022), least, 1.0),
+        (two_to(1002), two_to(950), two_to(-8)),
+        (two_to(1002), two_to(1001), two_to(-8)),
+    ]
+    let seed: u64 = 1
+    for (unit, step, scale) in cases {
+        for s in COMPLETE {
+            for _ in 0..12 {
+                let g = mesh.Geometry.new()
+                let shared = g.mint()
+                let draw = Vec.from_fn(6 * s.corners()) { _ =>
+                    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+                    (seed / 1024).to_f64()
+                }
+                let ids = Vec.from_fn(s.corners()) { k =>
+                    // Up to 21 bits, then a few more: means then need more than 53.
+                    let at = v(draw[6 * k] - 1_048_576.0, draw[6 * k + 1], draw[6 * k + 2]).times(0.5 * unit)
+                    let fine = if unit == least { 0.0 } else { unit * two_to(-33) }
+                    let id = g.add_blurred(at.plus(v(draw[6 * k + 3], draw[6 * k + 4], draw[6 * k + 5]).times(fine)), 0.0, v(draw[6 * k + 3], draw[6 * k + 4] % 4.0, if k == 1 { 1.0 } else { 0.0 }).times(step))
+                    let own = g.mint()
+                    g.set_origin(id, mesh.Origin.own([if k % 2 == 0 { shared } else { own }, own, own], g.blur(id)))
+                    id
+                }
+                let .Some(made) = mesh.completed(mut g, mesh.of_part(s.linear(), ids.clone())) else { assert false; continue }
+                let conn = made.parts[0].conn.clone()
+                let ends = mesh.corner_nodes(s, conn)
+                let roles = s.roles()
+                for k in 0..conn.len() {
+                    for a in 0..3 {
+                        let fits = doubt_covers(g, conn[k], roles[k].map { c => ends[c] }, a, scale)
+                        if !fits { dbg("${s.name()} $k $a : $unit $step") }
+                        assert fits
+                        let origin = g.origin(conn[k])
+                        assert origin.told.axis(a) >= size_of(origin.axis(a))
+                        assert g.blur(conn[k]).axis(a) > 0.0 || origin.told.axis(a) == 0.0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a doubt past the largest real is infinite, and one that is a real stays it" {
+    let most: f64 = 1.7976931348623157e308
+    let cases: [(f64, f64, f64); 4] = [(0.0, most, most), (1.0e308, most, most), (most, 5.0e-324, 5.0e-324), (most, 0.0, 0.0)]
+    for (x, off, want) in cases {
+        let g = mesh.Geometry.new()
+        let at: Vec<mesh.Vec3> = [v(x, 0.0, 0.0), v(x, 1.0, 0.0), v(x, 0.0, 1.0)]
+        let ids = at.map { p => g.add_blurred(p, 0.0, v(off, 0.0, 0.0)) }
+        let .Some(made) = mesh.completed(mut g, mesh.of_part(.Tri3, move ids)) else { assert false; return }
+        for id in made.parts[0].conn { assert g.at(id).x == x && g.blur(id).x == want }
+    }
+    // The centre is rounded, so that its doubt is above the largest real.
+    let g = mesh.Geometry.new()
+    let at: Vec<mesh.Vec3> = [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)]
+    let ids = at.map { p => g.add_blurred(p, 0.0, v(most, 0.0, 0.0)) }
+    let .Some(made) = mesh.completed(mut g, mesh.of_part(.Tri3, move ids)) else { assert false; return }
+    assert g.blur(made.parts[0].conn[6]).x == std.f64.INFINITY && g.blur(made.parts[0].conn[1]).x == most
+}
+
+test "SAUV and REST keep the doubt of new nodes at both ends of the range" {
+    provide { std.sys.SystemFs } {
+        let spans = ["1.79E308", "1.23456789012345678901E308", "4.9406564584124654E-324", "1.4821969375237396E-323", "2.2250738585072011E-308", "3.33333333333333333333E-310"]
+        for i in 0..spans.len() {
+            let root = fresh("ends-$i")
+            let x = spans[i]
+            let said = play_in(.Some(root.clone()), "OPTI DIME 3; X = $x; Y = X / 3.; Q = CHAN 'QUAF' (MANU 'TET4' (X 0. Y) (0. X Y) (Y Y X) ($x Y 0.)); OPTI 'SAUV' 'a'; SAUV; OPTI 'REST' 'a'; REST; OPTI 'SAUV' 'b'; SAUV; MESS (NBNO Q);")
+            if said != "15" { dbg("$x : $said") }
+            assert said == "15" && text("$root/a") == text("$root/b")
+        }
+    }
+}

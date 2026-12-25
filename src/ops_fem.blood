@@ -452,6 +452,7 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     let zones: Vec<fem.Zone> = []
     for p in q.parts {
         let law: fem.Law = if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { structure ?? fem.Law.Solid }
+        if p.shape.is_complete() { fail a.error(.Unsupported, "modele sur des elements complets ${p.shape.name()} (passer d'abord par LINEAIRE)") }
         if !law.fits(p.shape, dim) {
             let hint = if p.shape.dim() == 1 && law == .Solid { " : preciser BARR, POUT ou TIMO" } else { "" }
             fail a.error(.Type, "elements ${p.shape.name()} incompatibles avec ce modele en dimension $dim$hint")
