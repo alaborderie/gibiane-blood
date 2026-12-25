@@ -7,6 +7,21 @@
 /// rank in those lists, so sharing and cycles need no recursion. A real is the
 /// decimal value of its 64 bits, which loses nothing. Writing goes through
 /// `write_output` (`--out-dir`), reading through `data_bytes` (`--data-dir`).
+///
+/// `SAUV` without `'LABEL'` writes one such snapshot over the file. With
+/// `'LABEL'` the file is `sections n`, then one section per label:
+///
+///     section "L" space d m
+///     points n      the new points
+///     updates k     rank and new record of earlier points that changed
+///     tables t k    t tables so far; rank, size and entries of the k written
+///     objects c     name and value
+///     end
+///
+/// Ranks run over the whole file, so a later section shares the points and
+/// tables of an earlier one. A labeled `SAUV` adds a section to the file that
+/// this run has written with labels; otherwise it starts the file afresh.
+/// `REST 'LABEL' L` applies the sections up to `L`; without it, all of them.
 namespace run
 
 const MAGIC: str = "GIBIANE-BLOOD-SAUV-V1"
@@ -16,11 +31,17 @@ const START: str = "start"
 const MAX_BORDERS: u64 = 8
 /// Points per element and components of a field.
 const MAX_WIDTH: u64 = 1000
+/// The gap the solver allows between two terms that symmetry makes equal, as a
+/// share of the larger of their diagonal terms: `SYMMETRIC` of `assembly.blood`.
+const SYMMETRY: f64 = 1.0e-10
 
 const SHAPE_NAMES: [mesh.Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
 const LAWS: [fem.Law; 7] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
 const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]
+const SENSES: [fem.Sense; 3] = [.Equal, .AtMost, .AtLeast]
+/// The kinds `CHAR` accepts.
+const LOADINGS: [str; 7] = ["MECA", "DIMP", "THER", "TECO", "Q", "FLUX", "TIMP"]
 
 priv fn law_rank(l: fem.Law) -> u64 {
     match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6 }
@@ -40,20 +61,27 @@ pub fn format_word(w: str) -> bool fails { fault.Fault } {
     }
 }
 
+priv fn sense_rank(x: fem.Sense) -> u64 { match x { .Equal => 0, .AtMost => 1, .AtLeast => 2 } }
+
 // Writing.
 
 struct Saver {
     geo_points: std.bytes.Bytes
     point_count: u64
     point_ids: Map<u64, u64>
-    /// Tables to write, by their number in `Machine.tables`, in order of first use.
-    tables: Vec<u64>
+    /// The point of each rank.
+    ids: Vec<u64>
+    /// The rank of each table, by its number in `Machine.tables`.
     table_ids: Map<u64, u64>
+    /// Tables to write now, in order of first use.
+    used: Vec<u64>
+    used_set: Set<u64>
     /// The tags of this run, numbered as the file meets them.
     tag_ids: Map<u64, u64>
+    tags: Vec<u64>
 }
 
-priv fn Saver.new() -> Saver { Saver { geo_points: std.bytes.Bytes.new(), point_count: 0, point_ids: Map.new(), tables: [], table_ids: Map.new(), tag_ids: Map.new() } }
+priv fn Saver.new() -> Saver { Saver { geo_points: std.bytes.Bytes.new(), point_count: 0, point_ids: Map.new(), ids: [], table_ids: Map.new(), used: [], used_set: Set.new(), tag_ids: Map.new(), tags: [] } }
 
 priv fn put_word(mut out: std.bytes.Bytes, w: str) {
     out.push_str(w)
@@ -81,38 +109,47 @@ priv fn put_quoted(mut out: std.bytes.Bytes, s: str) {
     out.push_str("\" ")
 }
 
-/// The rank of a point, written on first use. A point merged by `ELIM` is kept
-/// as a second name of its survivor, since tables may index either.
+/// The rank of a point, written on first use.
 priv fn Saver.point(mut s: Saver, g: mesh.Geometry, id: u64) -> u64 {
     if s.point_ids.lookup(id) is .Some(at) { return at }
+    let record = s.record(g, id)
+    s.geo_points.push_bytes(record.view_of())
+    s.geo_points.push_byte('\n')
+    s.point_ids.insert(id, s.point_count)
+    s.ids.push(id)
+    s.point_count += 1
+    s.point_count - 1
+}
+
+/// What the file says of a point. A point merged by `ELIM` is kept as a second
+/// name of its survivor, since tables may index either.
+priv fn Saver.record(mut s: Saver, g: mesh.Geometry, id: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
     let rep = g.rep(id)
     if rep != id {
         let of = s.point(g, rep)
-        put_word(mut s.geo_points, "a")
-        put_count(mut s.geo_points, of)
-    } else {
-        let (at, off) = (g.at(id), g.blur(id))
-        // `q` is a point whose doubt has a known origin: its tags follow.
-        let origin = g.origin(id)
-        let tagged = !origin.is_empty()
-        put_word(mut s.geo_points, if tagged { "q" } else { "p" })
-        for x in [at.x, at.y, at.z, off.x, off.y, off.z, g.size_at(id)] { put_real(mut s.geo_points, x) }
-        if tagged {
-            for x in [origin.told.x, origin.told.y, origin.told.z] { put_real(mut s.geo_points, x) }
-            for a in 0..3 {
-                let terms = origin.axis(a)
-                put_count(mut s.geo_points, terms.len())
-                for t in terms {
-                    put_count(mut s.geo_points, s.tag(t.tag))
-                    put_real(mut s.geo_points, t.amount)
-                }
+        put_word(mut out, "a")
+        put_count(mut out, of)
+        return out
+    }
+    let (at, off) = (g.at(id), g.blur(id))
+    // `q` is a point whose doubt has a known origin: its tags follow.
+    let origin = g.origin(id)
+    let tagged = !origin.is_empty()
+    put_word(mut out, if tagged { "q" } else { "p" })
+    for x in [at.x, at.y, at.z, off.x, off.y, off.z, g.size_at(id)] { put_real(mut out, x) }
+    if tagged {
+        for x in [origin.told.x, origin.told.y, origin.told.z] { put_real(mut out, x) }
+        for a in 0..3 {
+            let terms = origin.axis(a)
+            put_count(mut out, terms.len())
+            for t in terms {
+                put_count(mut out, s.tag(t.tag))
+                put_real(mut out, t.amount)
             }
         }
     }
-    s.geo_points.push_byte('\n')
-    s.point_ids.insert(id, s.point_count)
-    s.point_count += 1
-    s.point_count - 1
+    out
 }
 
 /// A file holds the mark of a literal as it is and numbers the tags, so that what
@@ -122,14 +159,15 @@ priv fn Saver.tag(mut s: Saver, t: u64) -> u64 {
     if s.tag_ids.lookup(t) is .Some(at) { return at }
     let at = s.tag_ids.len() + 1
     s.tag_ids.insert(t, at)
+    s.tags.push(t)
     at
 }
 
 priv fn Saver.table(mut s: Saver, t: u64) -> u64 {
-    if s.table_ids.lookup(t) is .Some(at) { return at }
-    s.table_ids.insert(t, s.tables.len())
-    s.tables.push(t)
-    s.tables.len() - 1
+    let at = s.table_ids.lookup(t) ?? s.table_ids.len()
+    s.table_ids.insert(t, at)
+    if s.used_set.insert(t) { s.used.push(t) }
+    at
 }
 
 priv fn Saver.nodes(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, ids: Vec<u64>) {
@@ -181,8 +219,55 @@ priv fn put_fine_words(mut out: std.bytes.Bytes, f: fem.Fine) {
     for v in [lost, blur, floor, least] { put_real(mut out, v) }
 }
 
-/// Writes one object. False for a type the format does not hold.
-priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v: Value) -> bool {
+priv fn Saver.field(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, f: fem.NodalField) {
+    put_count(mut out, f.parts.len())
+    for p in f.parts {
+        put_quoted(mut out, p.comp)
+        s.nodes(g, mut out, p.nodes)
+        put_reals(mut out, p.values)
+        put_count(mut out, p.fine.len())
+        for x in p.fine { put_fine_words(mut out, x) }
+        put_reals(mut out, p.slips)
+    }
+}
+
+/// Three reals for each.
+priv fn put_vectors(mut out: std.bytes.Bytes, vs: Vec<mesh.Vec3>) {
+    put_count(mut out, 3 * vs.len())
+    for v in vs { for x in [v.x, v.y, v.z] { put_real(mut out, x) } }
+}
+
+priv fn Saver.stiffness(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, k: fem.Stiffness) {
+    put_count(mut out, k.blocks.len())
+    for b in k.blocks {
+        s.nodes(g, mut out, b.nodes)
+        put_count(mut out, b.dofs.len())
+        for d in b.dofs { put_count(mut out, d.code()) }
+        put_reals(mut out, b.k)
+    }
+    put_count(mut out, k.constraints.len())
+    for c in k.constraints {
+        put_count(mut out, s.point(g, c.multiplier))
+        put_count(mut out, s.point(g, c.node))
+        put_count(mut out, c.dof.code())
+    }
+    put_count(mut out, k.relations.len())
+    for r in k.relations {
+        put_count(mut out, s.point(g, r.multiplier))
+        put_count(mut out, r.terms.len())
+        for t in r.terms {
+            put_count(mut out, s.point(g, t.node))
+            put_count(mut out, t.dof.code())
+            put_real(mut out, t.factor)
+            put_real(mut out, t.doubt)
+        }
+        put_count(mut out, sense_rank(r.sense))
+        put_real(mut out, r.rough)
+    }
+}
+
+/// Writes one object.
+priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v: Value) {
     match v {
         .Int(n) => {
             put_word(mut out, "ENTIER")
@@ -241,15 +326,7 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
         },
         .Nodal(f) => {
             put_word(mut out, "CHPOINT")
-            put_count(mut out, f.parts.len())
-            for p in f.parts {
-                put_quoted(mut out, p.comp)
-                s.nodes(g, mut out, p.nodes)
-                put_reals(mut out, p.values)
-                put_count(mut out, p.fine.len())
-                for x in p.fine { put_fine_words(mut out, x) }
-                put_reals(mut out, p.slips)
-            }
+            s.field(g, mut out, f)
         },
         .Element(f) => {
             put_word(mut out, "MCHAML")
@@ -283,39 +360,72 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, if z.orthotropic { 1 } else { 0 })
             }
         },
-        .Stiffness(_) | .Loads(_) | .Deformed(_) | .Vectors(_) => return false,
+        .Stiffness(k) => {
+            put_word(mut out, "RIGIDITE")
+            s.stiffness(g, mut out, k)
+        },
+        .Loads(l) => {
+            put_word(mut out, "CHARGEME")
+            put_count(mut out, l.items.len())
+            for i in l.items {
+                put_quoted(mut out, i.kind)
+                s.field(g, mut out, i.field)
+                put_curve_words(mut out, i.history)
+            }
+        },
+        .Deformed(layers) => {
+            put_word(mut out, "DEFORME")
+            put_count(mut out, layers.len())
+            for l in layers {
+                s.mesh(g, mut out, l.mesh)
+                s.nodes(g, mut out, l.nodes)
+                put_vectors(mut out, l.at)
+                put_quoted(mut out, l.color)
+            }
+        },
+        .Vectors(sets) => {
+            put_word(mut out, "VECTEUR")
+            put_count(mut out, sets.len())
+            for a in sets {
+                put_count(mut out, a.comps.len())
+                for c in a.comps { put_quoted(mut out, c) }
+                s.nodes(g, mut out, a.nodes)
+                put_vectors(mut out, a.values)
+                put_real(mut out, a.scale)
+                put_quoted(mut out, a.color)
+            }
+        },
     }
-    true
 }
 
-/// The file of one `SAUV`: the named objects with all they refer to. When
-/// `strict`, an object the format does not hold is an error; otherwise it is
-/// left out, with its name added to `skipped`.
-priv fn Machine.snapshot(m: Machine, named: Vec<(str, Value)>, strict: bool, mut skipped: Vec<str>) -> std.bytes.Bytes fails { fault.Fault } {
-    let kept: Vec<(str, Value)> = []
-    for (name, v) in named {
-        // An object is written whole, so one unsupported entry of a table
-        // anywhere below it rules it out.
-        match m.unsupported_in(v) {
-            .None => kept.push((name.clone(), v.clone())),
-            .Some(kind) => {
-                if strict { fail fault.of(.Unsupported, "SAUV : l'objet $name contient un $kind, que le format $MAGIC ne garde pas") }
-                skipped.push("$name ($kind)")
-            },
-        }
+/// One section, from `space` to `end`: the named objects with all they refer
+/// to. `known` holds the records of the points of earlier sections, which `s`
+/// already numbers; it is empty for the first. A `labeled` section also tells
+/// which of them changed, and numbers its tables.
+priv fn Machine.section(m: Machine, named: Vec<(str, Value)>, mut s: Saver, known: Vec<str>, labeled: bool) -> std.bytes.Bytes {
+    let updates = std.bytes.Bytes.new()
+    let changed: u64 = 0
+    for rank in 0..known.len() {
+        let record = s.record(m.geo, s.ids[rank])
+        let text = record.to_str() catch { std.Malformed { .. } => "" }
+        if text.trim() == known[rank] { continue }
+        put_count(mut updates, rank)
+        updates.push_bytes(record.view_of())
+        updates.push_byte('\n')
+        changed += 1
     }
-    let s = Saver.new()
     let vars = std.bytes.Bytes.new()
-    for (name, v) in kept {
+    for (name, v) in named {
         put_quoted(mut vars, name)
-        let _ = s.value(m.geo, mut vars, v)
+        s.value(m.geo, mut vars, v)
         vars.push_byte('\n')
     }
     // Writing a table may discover more tables, which join the end of the list.
     let tables = std.bytes.Bytes.new()
     let next: u64 = 0
-    while next < s.tables.len() {
-        let t = s.tables[next]
+    while next < s.used.len() {
+        let t = s.used[next]
+        if labeled { put_count(mut tables, s.table_ids.get(t) ?? 0) }
         put_count(mut tables, m.tables[t].len())
         tables.push_byte('\n')
         for k in m.tables[t].keys_view() {
@@ -325,42 +435,29 @@ priv fn Machine.snapshot(m: Machine, named: Vec<(str, Value)>, strict: bool, mut
                     put_word(mut tables, "CLE")
                     put_count(mut tables, bits)
                 },
-                _ => { let _ = s.value(m.geo, mut tables, key) },
+                _ => s.value(m.geo, mut tables, key),
             }
-            if m.tables[t].lookup(k) is .Some(v) { let _ = s.value(m.geo, mut tables, v) }
+            if m.tables[t].lookup(k) is .Some(v) { s.value(m.geo, mut tables, v) }
             tables.push_byte('\n')
         }
         next += 1
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("$MAGIC\n")
     out.push_str("space ${m.settings.dim} ${plane_rank(m.settings.plane)}\n")
-    out.push_str("points ${s.point_count}\n")
+    out.push_str("points ${s.point_count - known.len()}\n")
     out.push_bytes(s.geo_points.view_of())
-    out.push_str("tables ${s.tables.len()}\n")
+    if labeled {
+        out.push_str("updates $changed\n")
+        out.push_bytes(updates.view_of())
+        out.push_str("tables ${s.table_ids.len()} ${s.used.len()}\n")
+    } else {
+        out.push_str("tables ${s.used.len()}\n")
+    }
     out.push_bytes(tables.view_of())
-    out.push_str("objects ${kept.len()}\n")
+    out.push_str("objects ${named.len()}\n")
     out.push_bytes(vars.view_of())
     out.push_str("end\n")
     out
-}
-
-/// The type that keeps `v`, or a table below it, out of the format.
-priv fn Machine.unsupported_in(m: Machine, v: Value) -> Option<str> {
-    let pending: Vec<Value> = [v.clone()]
-    let seen: Set<u64> = Set.new()
-    while pending.try_pop() is .Some(x) {
-        match x {
-            .Stiffness(_) | .Loads(_) | .Deformed(_) | .Vectors(_) => return .Some(x.type_name()),
-            .Table(t) => if seen.insert(t) {
-                for k in m.tables[t].keys_view() {
-                    if m.tables[t].lookup(k) is .Some(entry) { pending.push(entry) }
-                }
-            },
-            _ => {},
-        }
-    }
-    .None
 }
 
 // Reading.
@@ -382,6 +479,10 @@ struct Snapshot {
     points: Vec<SavedPoint>
     tables: Vec<Map<Key, Value>>
     objects: Vec<(str, Value)>
+    /// The labels of the sections read, in order; none for a plain snapshot.
+    labels: Vec<str>
+    /// Where the last record of each point stands in the file.
+    spans: Vec<(u64, u64)>
 }
 
 struct Reader {
@@ -656,6 +757,155 @@ priv fn Reader.model_zone(mut r: Reader) -> fem.Zone fails { fault.Fault } {
     zone
 }
 
+priv fn Reader.nodal(mut r: Reader) -> fem.NodalField fails { fault.Fault } {
+    let n = r.length()?
+    let parts: Vec<fem.NodalPart> = []
+    let names: Set<str> = Set.new()
+    for _ in 0..n {
+        let p = r.nodal_part()?
+        if !names.insert(p.comp.clone()) { fail r.bad("CHPOINT : composante '${p.comp}' repetee") }
+        parts.push(p)
+    }
+    fem.NodalField { parts }
+}
+
+priv fn Reader.dof(mut r: Reader) -> fem.Dof fails { fault.Fault } { fem.Dof.of_code(r.below(fem.DOF_KINDS, "inconnue")?) }
+
+priv fn Reader.block(mut r: Reader) -> fem.Block fails { fault.Fault } {
+    let nodes = r.nodes()?
+    let n = r.below(fem.DOF_KINDS + 1, "nombre d'inconnues")?
+    let dofs: Vec<fem.Dof> = []
+    let seen: Set<u64> = Set.new()
+    for _ in 0..n {
+        let d = r.dof()?
+        if !seen.insert(d.code()) { fail r.bad("RIGIDITE : inconnue repetee dans un element") }
+        dofs.push(d)
+    }
+    let k = r.finites()?
+    if nodes.is_empty() || nodes.len() > MAX_WIDTH || n == 0 || k.len() != nodes.len() * n * nodes.len() * n {
+        fail r.bad("RIGIDITE : matrice elementaire incoherente")
+    }
+    // The solvers take these matrices for symmetric.
+    let size = nodes.len() * n
+    for i in 0..size {
+        for j in 0..i {
+            let scale = std.f64.max(k[i * size + i].abs(), k[j * size + j].abs())
+            if (k[i * size + j] - k[j * size + i]).abs() > SYMMETRY * scale { fail r.bad("RIGIDITE : matrice elementaire non symetrique") }
+        }
+    }
+    fem.Block { nodes, dofs, k }
+}
+
+priv fn Reader.relation(mut r: Reader) -> fem.Relation fails { fault.Fault } {
+    let multiplier = r.node()?
+    let n = r.length()?
+    if n == 0 { fail r.bad("RIGIDITE : relation sans terme") }
+    let terms: Vec<fem.Term> = []
+    for _ in 0..n {
+        let node = r.node()?
+        let dof = r.dof()?
+        let factor = r.finite()?
+        let doubt = r.bound()?
+        // `RELA` and `BLOQ` make a point of its own to carry the imposed value.
+        if node == multiplier { fail r.bad("RIGIDITE : multiplicateur pris parmi les termes") }
+        terms.push(fem.Term { node, dof, factor, doubt })
+    }
+    let sense = SENSES[r.below(3, "sens")?]
+    let rough = r.bound()?
+    fem.Relation { multiplier, terms, sense, rough }
+}
+
+priv fn Reader.stiffness(mut r: Reader) -> fem.Stiffness fails { fault.Fault } {
+    let blocks: Vec<fem.Block> = []
+    let n = r.length()?
+    for _ in 0..n { blocks.push(r.block()?) }
+    let constraints: Vec<fem.Constraint> = []
+    let c = r.length()?
+    for _ in 0..c {
+        let multiplier = r.node()?
+        let node = r.node()?
+        if node == multiplier { fail r.bad("RIGIDITE : multiplicateur pris pour noeud bloque") }
+        constraints.push(fem.Constraint { multiplier, node, dof: r.dof()? })
+    }
+    let relations: Vec<fem.Relation> = []
+    let m = r.length()?
+    for _ in 0..m { relations.push(r.relation()?) }
+    fem.Stiffness { blocks, constraints, relations }
+}
+
+priv fn Reader.loading(mut r: Reader) -> fem.Loading fails { fault.Fault } {
+    let kind = r.quoted()?
+    let known = false
+    for k in LOADINGS { if k == kind { known = true } }
+    if !known { fail r.bad("CHARGEME : chargement '$kind' inconnu") }
+    let field = r.nodal()?
+    let history = r.curve()?
+    // Imposed values come from `DEPI`, and only those.
+    let imposed = kind is "DIMP" | "TIMP"
+    for p in field.parts { if (p.comp == fem.IMPOSED) != imposed { fail r.bad("CHARGEME : composante '${p.comp}' incompatible avec '$kind'") } }
+    fem.Loading { kind, field, history }
+}
+
+/// One triple of finite reals for each of `count` points.
+priv fn Reader.vectors(mut r: Reader, count: u64, what: str) -> Vec<mesh.Vec3> fails { fault.Fault } {
+    let xs = r.finites()?
+    if xs.len() % 3 != 0 || xs.len() / 3 != count { fail r.bad("$what : ${xs.len()} composantes pour $count points") }
+    let out: Vec<mesh.Vec3> = []
+    for i in 0..count { out.push(mesh.Vec3 { x: xs[3 * i], y: xs[3 * i + 1], z: xs[3 * i + 2] }) }
+    out
+}
+
+/// A colour `TRAC` can draw with.
+priv fn Reader.color(mut r: Reader, what: str) -> str fails { fault.Fault } {
+    let color = r.quoted()?
+    if ink(color) is .None { fail r.bad("$what : couleur '$color' inconnue") }
+    color
+}
+
+/// `DEFO` and `VECT` list each point once.
+priv fn Reader.check_once(r: Reader, nodes: Vec<u64>, what: str) fails { fault.Fault } {
+    let seen: Set<u64> = Set.new()
+    for id in nodes { if !seen.insert(id) { fail r.bad("$what : point repete") } }
+}
+
+priv fn Reader.layer(mut r: Reader) -> Layer fails { fault.Fault } {
+    let q = r.mesh(0)?
+    let nodes = r.nodes()?
+    let at = r.vectors(nodes.len(), "DEFORME")?
+    let color = r.color("DEFORME")?
+    r.check_once(nodes, "DEFORME")?
+    // The points of a layer are those of its mesh: a drawing places each element
+    // by them alone.
+    let placed: Set<u64> = Set.new()
+    for id in nodes { let _ = placed.insert(r.merged.get(id) ?? id) }
+    let used: Set<u64> = Set.new()
+    for p in q.parts {
+        for id in p.conn {
+            let at = r.merged.get(id) ?? id
+            if !placed.contains(at) { fail r.bad("DEFORME : noeud d'element sans position") }
+            let _ = used.insert(at)
+        }
+    }
+    for id in nodes { if !used.contains(r.merged.get(id) ?? id) { fail r.bad("DEFORME : point hors du maillage") } }
+    // `DEFO` refuses an empty mesh. An arrow set may well have no point: `VECT`
+    // of a field on an empty support.
+    if nodes.is_empty() { fail r.bad("DEFORME : maillage vide") }
+    Layer { mesh: q, nodes, at, color }
+}
+
+priv fn Reader.arrows(mut r: Reader) -> Arrows fails { fault.Fault } {
+    let comps = r.words()?
+    if comps.is_empty() || comps.len() > 3 { fail r.bad("VECTEUR : une a trois composantes attendues") }
+    // A component is named in capitals, without blanks around.
+    for c in comps { if c.is_empty() || std.text.ascii_upper_str(c).trim() != c { fail r.bad("VECTEUR : composante '$c' mal formee") } }
+    let nodes = r.nodes()?
+    r.check_once(nodes, "VECTEUR")?
+    let values = r.vectors(nodes.len(), "VECTEUR")?
+    let scale = r.finite()?
+    let color = r.color("VECTEUR")?
+    Arrows { comps, nodes, values, scale, color }
+}
+
 priv fn Reader.value(mut r: Reader, kind: str) -> Value fails { fault.Fault } {
     match kind {
         "ENTIER" => .Int(r.integer()?),
@@ -695,17 +945,7 @@ priv fn Reader.value(mut r: Reader, kind: str) -> Value fails { fault.Fault } {
             for _ in 0..n { curves.push(r.curve()?) }
             .Evolution(curve.Evolution { curves })
         },
-        "CHPOINT" => {
-            let n = r.length()?
-            let parts: Vec<fem.NodalPart> = []
-            let names: Set<str> = Set.new()
-            for _ in 0..n {
-                let p = r.nodal_part()?
-                if !names.insert(p.comp.clone()) { fail r.bad("CHPOINT : composante '${p.comp}' repetee") }
-                parts.push(p)
-            }
-            .Nodal(fem.NodalField { parts })
-        },
+        "CHPOINT" => .Nodal(r.nodal()?),
         "MCHAML" => {
             let n = r.length()?
             let zones: Vec<fem.FieldZone> = []
@@ -718,17 +958,41 @@ priv fn Reader.value(mut r: Reader, kind: str) -> Value fails { fault.Fault } {
             for _ in 0..n { zones.push(r.model_zone()?) }
             .Model(fem.Model { zones })
         },
+        "RIGIDITE" => .Stiffness(r.stiffness()?),
+        "CHARGEME" => {
+            // `CHAR` makes one loading and `ET` only adds to it. There is no
+            // empty CHARGEME, DEFORME or VECTEUR, unlike an empty RIGIDITE.
+            let n = r.length()?
+            if n == 0 { fail r.bad("CHARGEME : aucun chargement") }
+            let items: Vec<fem.Loading> = []
+            for _ in 0..n { items.push(r.loading()?) }
+            .Loads(fem.Loads { items })
+        },
+        "DEFORME" => {
+            let n = r.length()?
+            if n == 0 { fail r.bad("DEFORME : aucune deformee") }
+            let layers: Vec<Layer> = []
+            for _ in 0..n { layers.push(r.layer()?) }
+            .Deformed(layers)
+        },
+        "VECTEUR" => {
+            let n = r.length()?
+            if n == 0 { fail r.bad("VECTEUR : aucun jeu de fleches") }
+            let sets: Vec<Arrows> = []
+            for _ in 0..n { sets.push(r.arrows()?) }
+            .Vectors(sets)
+        },
         _ => fail r.bad("type d'objet '$kind' inconnu"),
     }
 }
 
-priv fn Reader.point(mut r: Reader, seen: Vec<SavedPoint>) -> SavedPoint fails { fault.Fault } {
+/// The record of one point. `limit` bounds the rank an alias may name; that it
+/// names a point of its own, so that no chain can loop, is for the caller.
+priv fn Reader.point(mut r: Reader, limit: u64) -> SavedPoint fails { fault.Fault } {
     let zero = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     match r.word()? {
         "a" => {
-            // Only a point of its own may take a second name, so no chain can loop.
-            let of = r.below(seen.len(), "point")?
-            if seen[of].alias is .Some(_) { fail r.bad("alias d'un alias") }
+            let of = r.below(limit, "point")?
             SavedPoint { alias: .Some(of), at: zero, off: zero, density: 0.0 }
         },
         "p" => r.own_point()?,
@@ -785,11 +1049,8 @@ priv fn Reader.terms(mut r: Reader, off: f64, told: f64) -> Vec<mesh.Term> fails
     terms
 }
 
-priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64) -> Snapshot fails { fault.Fault } {
-    let header = "$MAGIC\n"
-    if !src.starts_with(header) { fail fault.of(.Value, "REST : en-tete '$MAGIC' attendu (les fichiers .sauv de Cast3M ne sont pas lus)") }
-    if !src.ends_with("\nend\n") { fail fault.of(.Value, "REST : fichier tronque, fin 'end' absente") }
-    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new() }
+/// One section, from `space` to `end`, added to `found`.
+priv fn Reader.section(mut r: Reader, mut found: Snapshot, labeled: bool) fails { fault.Fault } {
     r.expect("space")?
     let dim = r.below(4, "dimension")?
     let plane = PLANES[r.below(3, "mode")?]
@@ -797,18 +1058,64 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64) -> 
 
     r.expect("points")?
     let n = r.length()?
-    let points: Vec<SavedPoint> = []
-    for _ in 0..n { points.push(r.point(points)?) }
-    r.point_count = n
+    let before = found.points.len()
+    let total = before + n
     for i in 0..n {
-        if points[i].alias is .Some(of) { r.merged.insert(point_base + i, point_base + of) }
+        r.skip()
+        let from = r.pos
+        let p = r.point(if labeled { total } else { i })?
+        found.spans.push((from, r.pos))
+        found.points.push(p)
     }
-    if n > 0 && dim == 0 { fail r.bad("points sans dimension d'espace") }
+    let changed: u64 = 0
+    if labeled {
+        r.expect("updates")?
+        changed = r.length()?
+        let ranks: Set<u64> = Set.new()
+        for _ in 0..changed {
+            let rank = r.below(before, "point")?
+            if !ranks.insert(rank) { fail r.bad("point mis a jour deux fois") }
+            r.skip()
+            let from = r.pos
+            found.points[rank] = r.point(total)?
+            found.spans[rank] = (from, r.pos)
+        }
+    }
+    r.point_count = total
+    r.merged = Map.new()
+    for i in 0..total {
+        if found.points[i].alias is .Some(of) {
+            if found.points[of].alias is .Some(_) { fail r.bad("alias d'un alias") }
+            r.merged.insert(r.point_base + i, r.point_base + of)
+        }
+    }
+    if n + changed > 0 {
+        if dim == 0 { fail r.bad("points sans dimension d'espace") }
+        if found.dim != 0 && found.dim != dim { fail r.bad("dimensions d'espace differentes selon les sections") }
+    }
+    if dim != 0 {
+        if found.dim != 0 && found.dim != dim { fail r.bad("dimensions d'espace differentes selon les sections") }
+        found.dim = dim
+        found.plane = plane
+    }
 
     r.expect("tables")?
-    r.table_count = r.length()?
-    let tables: Vec<Map<Key, Value>> = []
-    for _ in 0..r.table_count {
+    let known = found.tables.len()
+    let all = if labeled { r.unsigned()? } else { 0 }
+    let written = r.length()?
+    if labeled {
+        if all < known || all - known > written { fail r.bad("nombre de tables incoherent") }
+    } else {
+        all = written
+    }
+    r.table_count = all
+    for _ in known..all { found.tables.push(Map.new()) }
+    let ranks: Set<u64> = Set.new()
+    let added: u64 = 0
+    for i in 0..written {
+        let rank = if labeled { r.below(all, "table")? } else { i }
+        if !ranks.insert(rank) { fail r.bad("table ecrite deux fois") }
+        if rank >= known { added += 1 }
         let entries: Map<Key, Value> = Map.new()
         let size = r.length()?
         for _ in 0..size {
@@ -823,34 +1130,114 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64) -> 
             let what = r.word()?
             entries.insert(key, r.value(what)?)
         }
-        tables.push(entries)
+        found.tables[rank] = entries
     }
+    if labeled && added != all - known { fail r.bad("table annoncee mais absente") }
 
     r.expect("objects")?
     let count = r.length()?
-    let objects: Vec<(str, Value)> = []
     let names: Set<str> = Set.new()
     for _ in 0..count {
         let name = r.quoted()?
         if name.is_empty() || !names.insert(name.clone()) { fail r.bad("nom d'objet vide ou repete") }
         let kind = r.word()?
-        objects.push((name, r.value(kind)?))
+        found.objects.push((name, r.value(kind)?))
     }
     r.expect("end")?
+}
+
+/// Reads a whole file, or with `until` its sections up to that label.
+priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64, until: Option<str>) -> Snapshot fails { fault.Fault } {
+    let header = "$MAGIC\n"
+    if !src.starts_with(header) { fail fault.of(.Value, "REST : en-tete '$MAGIC' attendu (les fichiers .sauv de Cast3M ne sont pas lus)") }
+    if !src.ends_with("\nend\n") { fail fault.of(.Value, "REST : fichier tronque, fin 'end' absente") }
+    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new() }
+    let found = Snapshot { dim: 0, plane: .Strain, points: [], tables: [], objects: [], labels: [], spans: [] }
+    r.skip()
+    if src[r.pos..].starts_with("sections") {
+        r.expect("sections")?
+        let n = r.length()?
+        if n == 0 { fail r.bad("aucune section") }
+        let seen: Set<str> = Set.new()
+        for _ in 0..n {
+            r.expect("section")?
+            let label = r.quoted()?
+            // What `SAUV` takes for a label, compared without case as it is there.
+            let key = std.text.ascii_upper_str(label)
+            if label.trim().is_empty() || has_control(label) || !seen.insert(key.clone()) { fail r.bad("etiquette vide, repetee ou avec un caractere de controle") }
+            r.section(mut found, true)?
+            found.labels.push(key.clone())
+            if until is .Some(wanted) && wanted == key { return found }
+        }
+    } else {
+        r.section(mut found, false)?
+    }
+    if until is .Some(wanted) { fail fault.of(.Value, "REST : etiquette '$wanted' absente du fichier") }
     r.skip()
     if r.pos != r.src.len() { fail r.bad("texte apres 'end'") }
-    Snapshot { dim, plane, points, tables, objects }
+    found
 }
 
 // The operators.
 
-/// `SAUV ('FORM') (name ...);` writes the named objects, or all of them, to the
-/// `OPTI 'SAUV'` file.
-fn Machine.save(mut m: Machine, items: Vec<syntax.Expr>) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs } fails { fault.Fault } {
+/// What a `SAUV` asks.
+struct Request {
+    named: Vec<(str, Value)>
+    label: Option<str>
+}
+
+/// The word an instruction of `SAUV` writes there, when it names no object.
+priv fn Machine.option_word(m: Machine, e: syntax.Expr) -> Option<str> {
+    match e {
+        .Text(t) => .Some(std.text.ascii_upper_str(t)),
+        .Name(n) => if m.lookup(n) is .None { .Some(std.text.ascii_upper_str(n)) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn has_control(word: str) -> bool {
+    for i in 0..word.len() { if word.byte(i) < 32 { return true } }
+    false
+}
+
+/// The word after `'LABEL'`: quoted, a bare name, or a `MOT` variable. Labels
+/// are compared without case.
+priv fn Machine.label_word(m: Machine, e: syntax.Expr) -> str fails { fault.Fault } {
+    let word: str = match e {
+        .Text(t) => t.clone(),
+        .Name(n) => match m.lookup(n) {
+            .None => n.clone(),
+            .Some(.Word(w)) => w.clone(),
+            .Some(v) => fail fault.of(.Type, "SAUV : l'etiquette doit etre un MOT, pas un ${v.type_name()}"),
+        },
+        _ => fail fault.of(.Type, "SAUV : l'etiquette doit etre un MOT"),
+    }
+    if word.trim().is_empty() { fail fault.of(.Value, "SAUV : etiquette vide") }
+    if has_control(word) { fail fault.of(.Value, "SAUV : caractere de controle dans l'etiquette") }
+    std.text.ascii_upper_str(word)
+}
+
+priv fn Machine.request(m: Machine, items: Vec<syntax.Expr>) -> Request fails { fault.Fault } {
     let named: Vec<(str, Value)> = []
     let asked: Set<str> = Set.new()
-    for i in 1..items.len() {
-        match items[i] {
+    let label: Option<str> = .None
+    let i: u64 = 1
+    while i < items.len() {
+        let e = items[i]
+        i += 1
+        if m.option_word(e) is .Some(w) {
+            // `'MUET'` silences progress messages, and this `SAUV` prints none:
+            // it is accepted and changes nothing.
+            if w == "MUET" { continue }
+            if w == "LABEL" {
+                if label is .Some(_) { fail fault.of(.Value, "SAUV : 'LABEL' donne deux fois") }
+                if i >= items.len() { fail fault.of(.Syntax, "SAUV : nom d'etiquette attendu apres 'LABEL'") }
+                label = .Some(m.label_word(items[i])?)
+                i += 1
+                continue
+            }
+        }
+        match e {
             .Text(t) => if !format_word(t)? { fail fault.of(.Type, "SAUV : nom d'objet attendu, pas le texte '$t' (ecrire le nom sans apostrophes)") },
             .Name(n) => match m.lookup(n) {
                 .Some(v) => if asked.insert(n.clone()) { named.push((n.clone(), v)) },
@@ -859,21 +1246,125 @@ fn Machine.save(mut m: Machine, items: Vec<syntax.Expr>) -> Vec<Value> needs { s
             _ => fail fault.of(.Type, "SAUV : seuls des objets nommes peuvent etre sauves (affecter l'expression a un nom)"),
         }
     }
-    let all = named.is_empty()
-    if all { named = m.visible() }
+    Request { named, label }
+}
+
+/// Where this run keeps what it has written with labels, in `environment`: `VENV`
+/// cannot name it, since a script cannot write a newline in a word.
+priv fn Machine.session_key(m: Machine) -> str {
+    let parts: Vec<str> = []
+    for p in m.sauv_file.split("/") { if !p.is_empty() && p != "." { parts.push(p.clone()) } }
+    "\nSAUV ${m.out_dir ?? ""}\n${std.text.join(parts, "/")}"
+}
+
+/// The numbering of this run: points and tables by rank, tags by number.
+priv fn Saver.numbering(s: Saver, table_ids: Vec<u64>) -> str {
+    let out = std.bytes.Bytes.new()
+    for list in [s.ids.clone(), table_ids.clone(), s.tags.clone()] {
+        put_count(mut out, list.len())
+        for x in list { put_count(mut out, x) }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// The reverse of `numbering`, into a new saver.
+priv fn Saver.resume(numbering: str) -> Saver {
+    let s = Saver.new()
+    let words: Vec<u64> = []
+    for w in numbering.trim().split(" ") { words.push(std.num.parse_u64(w) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }) }
+    let at: u64 = 0
+    for list in 0..3 {
+        let n = words[at]
+        at += 1
+        for i in 0..n {
+            let x = words[at + i]
+            if list == 0 {
+                s.point_ids.insert(x, i)
+                s.ids.push(x)
+            } else if list == 1 {
+                s.table_ids.insert(x, i)
+            } else {
+                s.tag_ids.insert(x, i + 1)
+                s.tags.push(x)
+            }
+        }
+        at += n
+    }
+    s.point_count = s.ids.len()
+    s
+}
+
+/// The whole text of a labeled file with one more section, and the numbering to
+/// keep for the next one.
+priv fn Machine.appended(m: Machine, named: Vec<(str, Value)>, label: str) -> (std.bytes.Bytes, str) needs { std.sys.Fs } fails { fault.Fault } {
+    let key = m.session_key()
+    let s = Saver.new()
+    let body = ""
+    let count: u64 = 0
+    let known: Vec<str> = []
+    if m.environment.lookup("$key\ntext") is .Some(kept) {
+        let disk = data_bytes(m.out_dir, m.sauv_file) catch {
+            fault.Fault { kind, line, msg } => fail fault.at(kind, line, msg.replace("LIRE : ", "SAUV : ")),
+        }
+        let there = std.text.from_utf8_slice(disk) catch { std.Malformed { .. } => "" }
+        if there != kept { fail fault.of(.Value, "SAUV : '${m.sauv_file}' a change depuis la derniere sauvegarde etiquetee, section non ajoutee") }
+        let old = read_snapshot(kept, 0, 0, 0, .None)?
+        if old.labels.contains(label) { fail fault.of(.Value, "SAUV : l'etiquette '$label' est deja dans '${m.sauv_file}'") }
+        count = old.labels.len()
+        for (from, to) in old.spans { known.push(kept[from..to].trim().clone()) }
+        s = Saver.resume(m.environment.lookup("$key\nids") ?? "0 0 0")
+        let start = "$MAGIC\nsections $count\n"
+        body = kept[start.len()..].clone()
+    }
+    let added = m.section(named, mut s, known, true)
+    let out = std.bytes.Bytes.new()
+    out.push_str("$MAGIC\nsections ${count + 1}\n")
+    out.push_str(body)
+    let head = std.bytes.Bytes.new()
+    head.push_str("section ")
+    put_quoted(mut head, label)
+    out.push_bytes(head.view_of())
+    out.push_byte('\n')
+    out.push_bytes(added.view_of())
+    let table_ids: Vec<u64> = Vec.filled(s.table_ids.len(), 0)
+    for t in s.table_ids.keys_view() { table_ids[s.table_ids.get(t) ?? 0] = t }
+    (out, s.numbering(table_ids))
+}
+
+/// `SAUV ('FORM') ('LABEL' word) ('MUET') (name ...);` writes the named objects,
+/// or all of them, to the `OPTI 'SAUV'` file.
+fn Machine.save(mut m: Machine, items: Vec<syntax.Expr>) -> Vec<Value> needs { std.sys.Fs } fails { fault.Fault } {
+    let Request { named, label } = m.request(items)?
+    if named.is_empty() { named = m.visible() }
     if m.sauv_file.is_empty() { fail fault.of(.Value, "SAUV : nom de fichier absent (OPTI 'SAUV' 'nom')") }
-    let skipped: Vec<str> = []
-    let out = m.snapshot(named, !all, mut skipped)?
+    let out = std.bytes.Bytes.new()
+    let numbering = ""
+    if label is .Some(l) {
+        let (made, kept) = m.appended(named, l)?
+        out = made
+        numbering = kept
+    } else {
+        let s = Saver.new()
+        out.push_str("$MAGIC\n")
+        out.push_bytes(m.section(named, mut s, [], false).view_of())
+    }
     if out.len() > MAX_DATA_BYTES { fail fault.of(.Limit, "SAUV : plus de $MAX_DATA_BYTES octets, REST ne pourrait pas relire le fichier") }
     // What `REST` would refuse is not written.
     let text = out.to_str() catch { std.Malformed { .. } => fail fault.of(.Value, "SAUV : texte non UTF-8") }
-    let _ = read_snapshot(text, 0, 0, 0) catch {
+    let _ = read_snapshot(text, 0, 0, 0, .None) catch {
         fault.Fault { msg, .. } => fail fault.of(.Value, "SAUV : objets non relisibles, fichier non ecrit ($msg)"),
     }
     write_output(m.out_dir, m.sauv_file, out.view_of()) catch {
         fault.Fault { kind, line, msg } => fail fault.at(kind, line, msg.replace("SORTIE : ", "SAUV : ")),
     }
-    if !skipped.is_empty() { std.sys.Stdio.eprintln("note : SAUV n'a pas garde ${std.text.join(skipped, ", ")}") }
+    let key = m.session_key()
+    if label is .Some(_) {
+        m.environment.insert("$key\ntext", out.to_str() catch { std.Malformed { .. } => "" })
+        m.environment.insert("$key\nids", numbering)
+    } else {
+        let _ = m.environment.remove("$key\ntext")
+        let _ = m.environment.remove("$key\nids")
+    }
     []
 }
 
@@ -904,12 +1395,21 @@ priv fn constant(name: str, v: Value) -> bool {
     }
 }
 
-/// `REST ('FORM');` adds the objects of the `OPTI 'REST'` file under their names.
-/// Nothing changes unless the whole file is good.
+/// `REST ('FORM') ('LABEL' word);` adds the objects of the `OPTI 'REST'` file
+/// under their names, up to the labeled section when one is given. Nothing
+/// changes unless the file is good.
 pub fn Machine.restore(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let label: Option<str> = .None
+    let labeled = false
     while !a.items.is_empty() {
         let w = a.word()?
-        if !format_word(w)? { fail a.error(.Type, "argument non utilisable : '$w'") }
+        if std.text.ascii_upper_str(w) == "LABEL" {
+            if labeled { fail a.error(.Value, "'LABEL' donne deux fois") }
+            labeled = true
+            let .Some(.Word(name)) = a.items.try_remove(0) else { fail a.error(.Syntax, "nom d'etiquette attendu apres 'LABEL'") }
+            // A blank label sets no stopping place.
+            if !name.trim().is_empty() { label = .Some(std.text.ascii_upper_str(name)) }
+        } else if !format_word(w)? { fail a.error(.Type, "argument non utilisable : '$w'") }
     }
     if m.rest_file.is_empty() { fail a.error(.Value, "nom de fichier absent (OPTI 'REST' 'nom')") }
     if names_directory(m.rest_file) { fail a.error(.Value, "'${m.rest_file}' ne nomme pas un fichier") }
@@ -920,7 +1420,9 @@ pub fn Machine.restore(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails {
     let base = m.geo.coords.len()
     // Taken only once the whole file is good.
     let salt = m.geo.next_tag()
-    let found = read_snapshot(text, base, m.tables.len(), salt)?
+    let found = read_snapshot(text, base, m.tables.len(), salt, .None)?
+    // The whole file is checked before the sections asked for are read.
+    if label is .Some(_) { found = read_snapshot(text, base, m.tables.len(), salt, label)? }
     if !found.points.is_empty() && m.settings.dim != 0 && found.dim != m.settings.dim {
         fail a.error(.Value, "objets sauves en dimension ${found.dim}, dimension courante ${m.settings.dim}")
     }
@@ -933,12 +1435,16 @@ pub fn Machine.restore(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails {
     }
     for p in found.points {
         match p.alias {
-            .Some(of) => { let _ = m.geo.add_alias(base + of) },
+            .Some(of) => { let _ = m.geo.add(found.points[of].at, found.points[of].density) },
             .None => {
                 let id = m.geo.add_restored(p.at, p.density, p.off)
                 m.geo.set_origin(id, p.origin.clone())
             },
         }
+    }
+    // A later section may merge a point into one that comes after it.
+    for i in 0..found.points.len() {
+        if found.points[i].alias is .Some(of) { mesh.fuse(mut m.geo, base + of, base + i) }
     }
     for t in found.tables { m.tables.push(t.clone()) }
     for (name, v) in found.objects { m.define(name, v.clone()) }

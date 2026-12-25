@@ -1,0 +1,421 @@
+/// `SAUV` and `REST` of `RIGIDITE`, `CHARGEME`, `DEFORME` and `VECTEUR`, with
+/// the `'LABEL'` and `'MUET'` options.
+namespace wave7fb_tests
+
+/// What a script prints with `dir` as data and output directory, or its error.
+priv fn play(dir: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(dir.clone()), .Some(dir.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave7fb/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+/// The values of a listing, without the node numbers that `REST` changes.
+priv fn values(listing: str) -> str {
+    let out = ""
+    for line in listing.split("\n") {
+        let cut = line.split(" : ")
+        if cut.len() == 2 && line.contains("noeud") {
+            out.push(line.trim().split(" ")[0])
+            out.push(" ${cut[1]}\n")
+        }
+    }
+    out
+}
+
+/// A strip of four elements clamped on the left, with a relation between two
+/// ends, a one-sided stop, a force and an imposed stop value.
+const BEAM: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; P1 = 0. 0.; P2 = 4. 0.; B = DROI 4 P1 P2; S = B TRAN 1 (0. 1.); G = S POIN 'PROC' (0. 1.); D = S POIN 'PROC' (4. 1.); L = DROI 1 P1 G; ELIM 1.E-6 (S ET L); M = MODE S MECANIQUE ELASTIQUE; A = MATE M YOUN 150. NU 0.25; K = RIGI M A; H = BLOQ MAXI UY P2; KT = K ET (BLOQ UX UY L) ET (RELA 1. 'UY' P2 - 1. 'UY' D) ET H; F = FORC (0. (0. - 0.2)) D; DP = DEPI H (0. - 0.001); "
+
+test "a stiffness with relations and its loads solve the same after REST" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("solve")
+        let first = play(root, "$BEAM U = RESO KT (F ET DP); OPTI 'SAUV' 's'; SAUV KT F DP; LIST U;")
+        assert values(first).contains("LX ")
+        let file = read("$root/s")
+        assert file.contains(" RIGIDITE ")
+        let again = play(root, "OPTI 'REST' 's'; REST; U = RESO KT (F ET DP); OPTI 'SAUV' 't'; SAUV KT F DP; LIST U;")
+        assert values(again) == values(first)
+        // What was read is written again word for word.
+        assert read("$root/t") == file
+    }
+}
+
+test "a CHARGEME keeps its kinds, fields and curves" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("loads")
+        let make = "$BEAM E = EVOL MANU 'T' (PROG 0. 1. 2.) 'F' (PROG 0. 1. 0.5); C = (CHAR 'MECA' F E) ET (CHAR 'DIMP' DP E); "
+        assert play(root, "$make OPTI 'SAUV' 's'; SAUV C;") == ""
+        assert read("$root/s").contains("CHARGEME 2 \"MECA\" ")
+        assert play(root, "OPTI 'REST' 's'; REST; MESS (TYPE C); OPTI 'SAUV' 't'; SAUV;") == "CHARGEME"
+        assert read("$root/t") == read("$root/s")
+    }
+}
+
+/// The text of every drawing a script writes.
+priv fn drawings(root: str) -> str needs { std.sys.Fs } { "${read("$root/trace_001.svg")}${read("$root/trace_002.svg")}" }
+
+test "a deformed shape and vectors are drawn the same after REST" {
+    provide { std.sys.SystemFs } {
+        let before = fresh("draw-before")
+        let show = "OPTI 'TRAC' 'SVG'; TRAC DF; TRAC V; "
+        let make = "$BEAM U = RESO KT (F ET DP); DF = DEFO S U 30. 'ROUG'; V = VECT F 2. FORC 'BLEU'; "
+        assert play(before, "$make $show OPTI 'SAUV' 's'; SAUV DF V;") == ""
+        let after = fresh("draw-after")
+        put("$after/s", read("$before/s"))
+        assert play(after, "OPTI DIME 2; OPTI 'REST' 's'; REST; MESS (TYPE DF) (TYPE V); $show") == "DEFORME VECTEUR"
+        assert drawings(before).contains("<svg")
+        assert drawings(after) == drawings(before)
+    }
+}
+
+const LABELS: str = "OPTI DIME 2 ERRE IGNORE; OPTI 'SAUV' 's'; P = 0. 0.; A = 1; SAUV 'LABEL' ETAPE1 A P; B = 2; T = TABLE; T . 1 = P; SAUV 'MUET' 'LABEL' 'etape2' B T; "
+
+test "REST stops after the section that carries the label" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("labels")
+        assert play(root, LABELS) == ""
+        assert read("$root/s").starts_with("GIBIANE-BLOOD-SAUV-V1\nsections 2\nsection \"ETAPE1\" \n")
+        let show = "MESS (TYPE A) (TYPE B) (TYPE T);"
+        assert play(root, "OPTI 'REST' 's'; REST 'LABEL' ETAPE1; $show") == "ENTIER MOT MOT"
+        assert play(root, "OPTI 'REST' 's'; REST 'LABEL' 'Etape2'; $show") == "ENTIER ENTIER TABLE"
+        assert play(root, "OPTI 'REST' 's'; REST; $show") == "ENTIER ENTIER TABLE"
+        // A blank label stops nowhere, so every section is read.
+        assert play(root, "OPTI 'REST' 's'; REST 'LABEL' ''; $show") == "ENTIER ENTIER TABLE"
+        // The point of the table of the second section is the point of the first.
+        assert play(root, "OPTI 'REST' 's'; REST; MESS P (T . 1);") == "POINT 1 POINT 1"
+        let absent = play(root, "OPTI DIME 2 ERRE IGNORE; A = 7; OPTI 'REST' 's'; REST 'LABEL' ABSENT; Q = 0. 0.; MESS A (TYPE B) Q;")
+        assert absent.contains("etiquette 'ABSENT' absente")
+        assert absent.ends_with("7 MOT POINT 1")
+    }
+}
+
+test "a later section sees points moved or merged since the earlier one" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("merged")
+        let make = "OPTI DIME 2 ELEM SEG2; P = 0. 0.; Q = 0. 0.; L = DROI 1 Q (1. 0.); OPTI 'SAUV' 's'; SAUV 'LABEL' L1 P L; ELIM 1.E-6 (L ET (MANU 'POI1' P)); SAUV 'LABEL' L2 Q; "
+        assert play(root, make) == ""
+        assert read("$root/s").contains("updates 1\n")
+        // Merged only from the section that says so.
+        let show = "MESS (NBNO (L ET (MANU 'POI1' P)));"
+        assert play(root, "OPTI 'REST' 's'; REST 'LABEL' L1; $show") == "3"
+        assert play(root, "OPTI 'REST' 's'; REST; $show") == "2"
+    }
+}
+
+test "a label is added once, and SAUV without one starts the file over" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("append")
+        assert play(root, LABELS) == ""
+        let kept = read("$root/s")
+        let start = "OPTI ERRE IGNORE; OPTI 'SAUV' 's'; X = 3; SAUV 'LABEL' L X; "
+        // A new run does not add to a file it has not written.
+        assert play(root, start) == ""
+        assert read("$root/s").starts_with("GIBIANE-BLOOD-SAUV-V1\nsections 1\n")
+        put("$root/s", kept)
+        let twice = play(root, "$start SAUV 'LABEL' 'l' X; MESS 'ok';")
+        assert twice.contains("l'etiquette 'L' est deja") && twice.ends_with("ok")
+        assert read("$root/s").starts_with("GIBIANE-BLOOD-SAUV-V1\nsections 1\n")
+        assert play(root, "$start Y = 4; SAUV 'LABEL' M Y; SAUV Y;") == ""
+        assert read("$root/s").starts_with("GIBIANE-BLOOD-SAUV-V1\nspace ")
+        assert play(root, "$start SAUV Y X; SAUV 'LABEL' M X;").contains("n'existe pas")
+        assert play(root, "$start SAUV X; SAUV 'LABEL' M X; SAUV './s' X;") != ""
+        assert read("$root/s").starts_with("GIBIANE-BLOOD-SAUV-V1\nsections 1\nsection \"M\" ")
+    }
+}
+
+test "a file changed since the last labeled SAUV is not added to" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("changed")
+        let other = "GIBIANE-BLOOD-SAUV-V1\nspace 0 1\npoints 0\ntables 0\nobjects 0\nend\n"
+        put("$root/other", other)
+        // `'t'` and `'./t'` are one file, so the second SAUV adds to the first.
+        assert play(root, "OPTI 'SAUV' 't'; X = 1; SAUV 'LABEL' A X; OPTI 'SAUV' './t'; SAUV 'LABEL' B X;") == ""
+        assert read("$root/t").starts_with("GIBIANE-BLOOD-SAUV-V1\nsections 2\n")
+    }
+}
+
+test "a bad LABEL writes and restores nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("options")
+        for (call, why) in [("SAUV 'LABEL';", "nom d'etiquette attendu"), ("SAUV X 'LABEL';", "nom d'etiquette attendu"), ("SAUV 'LABEL' A 'LABEL' B X;", "deux fois"), ("SAUV 'LABEL' '' X;", "etiquette vide"), ("SAUV 'LABEL' X;", "doit etre un MOT")] {
+            assert play(root, "X = 1; OPTI 'SAUV' 'no'; $call").contains(why)
+        }
+        assert read("$root/no") == "(absent)"
+        put("$root/s", "GIBIANE-BLOOD-SAUV-V1\nspace 0 1\npoints 0\ntables 0\nobjects 1\n\"X\" ENTIER 7 \nend\n")
+        for (call, why) in [("REST 'LABEL';", "nom d'etiquette attendu"), ("REST 'LABEL' A 'LABEL' B;", "deux fois"), ("REST 'LABEL' A;", "absente")] {
+            let out = play(root, "OPTI ERRE IGNORE; X = 1; OPTI 'REST' 's'; $call MESS X;")
+            assert out.contains(why) && out.ends_with("1")
+        }
+        // A file without sections still loads.
+        assert play(root, "OPTI 'REST' 's'; REST; MESS X;") == "7"
+    }
+}
+
+const HEAD: str = "GIBIANE-BLOOD-SAUV-V1\n"
+const TWO: str = "space 2 1\npoints 2\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \n"
+
+priv fn one(object: str) -> str { "$HEAD${TWO}tables 0\nobjects 1\n\"Z\" $object \nend\n" }
+
+/// Runs `REST` on `content` in a session that must come out of it unchanged.
+priv fn refused(root: str, content: str) -> str needs { std.sys.Fs } {
+    put("$root/bad", content)
+    let out = play(root, "OPTI DIME 2 ERRE IGNORE; X = 5; P = 0. 0.; OPTI 'REST' 'bad'; REST; Q = 1. 1.; MESS X P Q (TYPE Z);")
+    assert out.ends_with("5 POINT 1 POINT 2 MOT")
+    out
+}
+
+test "a malformed object of the four new types is refused whole" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("malformed")
+        let nan = "9221120237041090560"
+        let inf = "9218868437227405312"
+        // One element, two nodes and one unknown: a matrix of four terms.
+        let block = "RIGIDITE 1 2 0 1 1 1 4 0 0 0 0 0 0"
+        let loading = "CHARGEME 1 \"MECA\" 1 \"FX\" 1 0 1 0 0 0 \"\" \"\" \"\" 1 0 = 1 0 ="
+        let layer = "DEFORME 1 \"DEFA\" 1 SEG2 2 0 1 0 2 0 1 6 0 0 0 0 0 0 \"DEFA\""
+        let arrows = "VECTEUR 1 2 \"UX\" \"UY\" 1 0 3 0 0 0 0 \"DEFA\""
+        for good in [block, loading, layer, arrows] {
+            put("$root/good", one(good))
+            assert play(root, "OPTI DIME 2; OPTI 'REST' 'good'; REST; MESS 'lu';") == "lu"
+        }
+        let cases = [
+            ("RIGIDITE 1 2 0 9 1 1 4 0 0 0 0 0 0", "hors limites"),
+            ("RIGIDITE 1 2 0 1 1 8 4 0 0 0 0 0 0", "hors limites"),
+            ("RIGIDITE 1 2 0 1 1 1 16 0 0", "trop court"),
+            ("RIGIDITE 1 2 0 1 2 1 1 4 0 0 0 0 0 0", "repetee"),
+            ("RIGIDITE 1 2 0 1 1 1 3 0 0 0 0 0", "incoherente"),
+            ("RIGIDITE 1 2 0 1 1 1 4 0 0 0 $nan 0 0", "non finie"),
+            ("RIGIDITE 1 2 0 1 1 1 4 0 0 0 $inf 0 0", "non finie"),
+            ("RIGIDITE 1 2 0 1 1 1 4 0 0 -1 0 0 0", "nombre attendu"),
+            ("RIGIDITE 0 1 2 0 1 0", "hors limites"),
+            ("RIGIDITE 0 1 0 1 8 0", "hors limites"),
+            ("RIGIDITE 0 0 1 0 0 0 0", "sans terme"),
+            ("RIGIDITE 0 0 1 0 1 1 1 $nan 0 0 0", "non finie"),
+            ("RIGIDITE 0 0 1 0 1 1 1 0 0 3 0", "hors limites"),
+            ("RIGIDITE 0 0 1 0 1 1 1 0 $nan 0 0", "borne"),
+            ("CHARGEME 1 \"VENT\" 0 \"\" \"\" \"\" 1 0 = 1 0 =", "inconnu"),
+            ("CHARGEME 1 \"DIMP\" 1 \"FX\" 1 0 1 0 0 0 \"\" \"\" \"\" 1 0 = 1 0 =", "incompatible"),
+            ("CHARGEME 1 \"MECA\" 1 \"FX\" 1 5 1 0 0 0 \"\" \"\" \"\" 1 0 = 1 0 =", "hors limites"),
+            ("CHARGEME 1 \"MECA\" 1 \"FX\" 1 0 1 $nan 0 0 \"\" \"\" \"\" 1 0 = 1 0 =", "non finie"),
+            ("CHARGEME 1 \"MECA\" 1 \"FX\" 1 0 1 0 0 0 \"\" \"\" \"\" 2 0 = 0 = 1 0 =", "courbe"),
+            ("DEFORME 1 \"DEFA\" 1 SEG2 2 0 1 0 1 0 3 0 0 0 \"DEFA\"", "sans position"),
+            ("DEFORME 1 \"DEFA\" 0 0 2 0 1 3 0 0 0 \"DEFA\"", "composantes"),
+            ("DEFORME 1 \"DEFA\" 0 0 1 7 3 0 0 0 \"DEFA\"", "hors limites"),
+            ("DEFORME 1 \"DEFA\" 0 0 1 0 3 0 $inf 0 \"DEFA\"", "non finie"),
+            ("VECTEUR 1 0 0 0 0 \"DEFA\"", "composantes"),
+            ("VECTEUR 1 1 \"UX\" 1 0 2 0 0 0 \"DEFA\"", "composantes"),
+            ("VECTEUR 1 1 \"UX\" 1 0 3 0 0 0 $nan \"DEFA\"", "non finie"),
+            ("VECTEUR 1 1 \"UX\" 1 2 3 0 0 0 0 \"DEFA\"", "hors limites"),
+            ("VECTEUR 2 1 \"UX\" 1 0 3 0 0 0 0 \"DEFA\"", "attendu"),
+        ]
+        for (object, why) in cases {
+            let out = refused(root, one(object))
+            assert out.contains("REST : fichier invalide")
+            assert out.contains(why)
+        }
+    }
+}
+
+test "malformed sections are refused whole, the earlier good ones included" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("sections")
+        let section = "section \"A\" \nspace 2 1\npoints 1\np 0 0 0 0 0 0 0 \nupdates 0\ntables 0 0\nobjects 1\n\"Y\" ENTIER 1 \nend\n"
+        let next = "section \"B\" \nspace 2 1\npoints 0\nupdates 0\ntables 0 0\nobjects 1\n\"Z\" POINT 0 \nend\n"
+        put("$root/good", "${HEAD}sections 2\n$section$next")
+        assert play(root, "OPTI 'REST' 'good'; REST; MESS Y Z;") == "1 POINT 1"
+        let cases = [
+            ("sections 0\nend\n", "aucune section"),
+            ("sections 2\n$section", "tronque"),
+            ("sections 2\n$section$section", "repetee"),
+            ("sections 1\n$section$next", "apres 'end'"),
+            ("sections 1\nsection \"\" \nspace 0 1\npoints 0\nupdates 0\ntables 0 0\nobjects 0\nend\n", "etiquette vide"),
+            ("sections 2\n$section${next.replace("POINT 0", "POINT 1")}", "hors limites"),
+            ("sections 2\n$section${next.replace("POINT 0", "TABLE 0")}", "hors limites"),
+            ("sections 2\n$section${next.replace("updates 0", "updates 1\n1 p 0 0 0 0 0 0 0 ")}", "hors limites"),
+            ("sections 2\n$section${next.replace("updates 0", "updates 1\n0 a 0 ")}", "alias"),
+            ("sections 2\n$section${next.replace("space 2 1", "space 3 1")}", "differentes"),
+            ("sections 2\n$section${next.replace("tables 0 0", "tables 1 0")}", "incoherent"),
+            ("sections 2\n$section${next.replace("tables 0 0", "tables 1 2\n0 0\n0 0")}", "deux fois"),
+            ("sections 2\n$section${next.replace("POINT 0", "ENTIER")}", "entier attendu"),
+        ]
+        for (body, why) in cases {
+            let out = refused(root, "$HEAD$body")
+            assert out.contains(why)
+            // A label before the damage does not save the file.
+            put("$root/bad", "$HEAD$body")
+            assert play(root, "OPTI 'REST' 'bad'; REST 'LABEL' A;").contains("VALEUR REST")
+        }
+    }
+}
+
+test "a matrix that is not symmetric and a multiplier among its own terms are refused" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("symmetry")
+        let real = "4607182418800017408"
+        // Terms 1 ; 0 ; 1 ; 1 of the two nodes: the lower one has no mirror.
+        for (object, why) in [
+            ("RIGIDITE 1 2 0 1 1 1 4 $real 0 $real $real 0 0", "non symetrique"),
+            // Zero diagonals leave no room at all between the two terms.
+            ("RIGIDITE 1 2 0 1 1 1 4 0 $real 0 0 0 0", "non symetrique"),
+            ("RIGIDITE 0 0 1 0 1 0 1 $real 0 0 0", "parmi les termes"),
+            ("RIGIDITE 0 1 0 0 1 0", "noeud bloque"),
+        ] {
+            assert refused(root, one(object)).contains(why)
+        }
+        // One unit in the last place is rounding.
+        put("$root/good", one("RIGIDITE 1 2 0 1 1 1 4 $real $real 4607182418800017409 $real 0 0"))
+        assert play(root, "OPTI DIME 2; OPTI 'REST' 'good'; REST; MESS 'lu';") == "lu"
+    }
+}
+
+test "a drawing record DEFO or VECT could not have made is refused" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("records")
+        // A segment between the two points, moved nowhere.
+        let layer = "DEFORME 1 \"DEFA\" 1 SEG2 2 0 1 0 2 0 1 6 0 0 0 0 0 0 \"DEFA\""
+        let arrows = "VECTEUR 1 2 \"UX\" \"UY\" 1 0 3 0 0 0 0 \"DEFA\""
+        for (object, why) in [
+            (layer.replace("0 0 0 0 0 0 \"DEFA\"", "0 0 0 0 0 0 \"BOGUS\""), "couleur 'BOGUS'"),
+            (layer.replace("0 0 0 0 0 0 \"DEFA\"", "0 0 0 0 0 0 \"\""), "couleur ''"),
+            (arrows.replace("0 0 0 0 \"DEFA\"", "0 0 0 0 \"BOGUS\""), "couleur 'BOGUS'"),
+            // Its mesh is the first point alone.
+            (layer.replace("SEG2 2 0 1", "POI1 1 0"), "hors du maillage"),
+            (layer.replace("0 2 0 1 6 0 0 0 0 0 0", "0 3 0 1 1 9 0 0 0 0 0 0 0 0 0"), "point repete"),
+            ("VECTEUR 1 1 \"UX\" 2 0 0 6 0 0 0 0 0 0 0 \"DEFA\"", "point repete"),
+            ("VECTEUR 1 1 \"ux\" 1 0 3 0 0 0 0 \"DEFA\"", "mal formee"),
+            ("VECTEUR 1 1 \"\" 1 0 3 0 0 0 0 \"DEFA\"", "mal formee"),
+        ] {
+            assert refused(root, one(object)).contains(why)
+        }
+    }
+}
+
+priv fn section(label: str) -> str { "section \"$label\" \nspace 0 1\npoints 0\nupdates 0\ntables 0 0\nobjects 1\n\"Y\" ENTIER 1 \nend\n" }
+
+/// A file of two sections, the first labeled `first`.
+priv fn pair(first: str, second: str) -> str { "${HEAD}sections 2\n${section(first)}${second}" }
+
+test "labels are unique without case, never blank, and every section is checked" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("bad-labels")
+        for (content, why) in [
+            (pair("L1", section("l1")), "repetee"),
+            (pair("L1", section("   ")), "etiquette vide"),
+            (pair("L1", section("a\tb")), "controle"),
+            (pair("L1", section("L2").replace("ENTIER 1", "BAD 1")), "inconnu"),
+        ] {
+            assert refused(root, content).contains(why)
+            put("$root/bad", content)
+            let out = play(root, "OPTI ERRE IGNORE; X = 5; OPTI 'REST' 'bad'; REST 'LABEL' L1; MESS X (TYPE Y);")
+            assert out.contains(why) && out.ends_with("5 MOT")
+        }
+        // A label written by hand in small letters is found as any other.
+        put("$root/good", pair("l1", section("L2")))
+        assert play(root, "OPTI 'REST' 'good'; REST 'LABEL' L1; MESS Y;") == "1"
+    }
+}
+
+/// A block 3 by 2 by 5, clamped under, pushed down on top, with its skin turned
+/// inwards, the edge lengths of that skin, and a quadrilateral with a side
+/// closed, which `REGE` makes a triangle.
+const BLOCK: str = "OPTI DIME 3 ELEM CUB8; S = (DROI 2 (0. 0. 0.) (3. 0. 0.)) TRAN 1 (0. 2. 0.); V = S VOLU 2 'TRAN' (0. 0. 5.); M = MODE V MECANIQUE ELASTIQUE; A = MATE M YOUN 70. NU 0.3; K = (RIGI M A) ET (BLOQ UX UY UZ S); F = FORC (0. 0. (0. - 0.5)) (V FACE 2); C = CHAR 'MECA' F (EVOL MANU 'T' (PROG 0. 1.) 'F' (PROG 0. 1.)); E = ENVE V 'ORIE'; D = MESU E 'DENS'; Q = MANU 'QUA4' (7. 0. 0.) (9. 0. 0.) (8. 1. 0.) (8. 1. 0.); ELIM 1.E-9 Q; R = REGE Q; "
+
+test "a skin, its edge lengths and a REGE mesh come back with stiffness and loads" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("integration")
+        let show = "U = RESO K F; MESS (MESU E 'VOLU') (MESU E 'SURF') (MAXI D) (MINI D) (NBEL (R ELEM 'TRI3')) (NBNO R) (MAXI U 'ABS') (TYPE C) (TYPE D);"
+        let first = play(root, "$BLOCK OPTI 'SAUV' 's'; SAUV 'LABEL' BLOC E D R K F C; $show")
+        // The skin encloses the block: 3 by 2 by 5.
+        assert first.starts_with("3.00000000000000E+01 ") && first.ends_with("CHARGEME CHPOINT")
+        let again = play(root, "OPTI 'REST' 's'; REST 'LABEL' bloc; OPTI 'SAUV' 't'; SAUV 'LABEL' BLOC E D R K F C; $show")
+        assert again == first
+        assert read("$root/t") == read("$root/s")
+    }
+}
+
+/// Runs `src` with `root` as data and output directory and gives what it printed
+/// and the tag the run would mint next.
+priv fn traced(root: str, src: str) -> (str, u64) needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            let program = syntax.parse(src)?
+            let machine = run.Machine.new()
+            machine.data_dir = .Some(root.clone())
+            machine.out_dir = .Some(root.clone())
+            machine.run(program)?
+            (std.sys.Stdio.Capture.stdout_text()?.trim().clone(), machine.geo.next_tag())
+        } catch {
+            fault.Fault { msg, .. } => (msg, 0),
+            _ => ("sortie illisible", 0),
+        }
+    }
+}
+
+test "a record with nothing in it that no operator makes is refused whole" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("empty")
+        let first = "section \"L1\" \nspace 2 1\npoints 1\np 0 0 0 0 0 0 0 \nupdates 0\ntables 0 0\nobjects 1\n\"X\" ENTIER 99 \nend\n"
+        let start = "OPTI DIME 2 ERRE IGNORE; X = 5; P = 0. 0.; "
+        let end = "Q = 1. 1.; MESS X P Q;"
+        let (_, untouched) = traced(root, "$start$end")
+        for (object, why) in [
+            ("DEFORME 0", "aucune deformee"),
+            ("VECTEUR 0", "aucun jeu de fleches"),
+            ("CHARGEME 0", "aucun chargement"),
+            ("DEFORME 1 \"DEFA\" 0 0 0 0 \"DEFA\"", "maillage vide"),
+        ] {
+            let second = "section \"L2\" \nspace 2 1\npoints 0\nupdates 0\ntables 0 0\nobjects 1\n\"Z\" $object \nend\n"
+            put("$root/bad", "${HEAD}sections 2\n$first$second")
+            for rest in ["REST;", "REST 'LABEL' L1;"] {
+                let (out, tag) = traced(root, "${start}OPTI 'REST' 'bad'; $rest $end")
+                assert out.contains(why)
+                assert out.ends_with("5 POINT 1 POINT 2")
+                assert tag == untouched
+            }
+        }
+        // A file that is taken does mint a tag.
+        put("$root/good", "${HEAD}sections 1\n$first")
+        let (out, tag) = traced(root, "${start}OPTI 'REST' 'good'; REST; $end")
+        assert out == "99 POINT 1 POINT 3"
+        assert tag != untouched
+    }
+}
+
+test "the empty records an operator does make come back" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("empty-made")
+        let make = "OPTI DIME 2; K = VIDE 'RIGIDITE'; G = MANU 'CHPO' (VIDE 'MAILLAGE') 1 'FX' 1.; V = VECT G 'FORC'; "
+        assert play(root, "$make OPTI 'SAUV' 's'; SAUV K V;") == ""
+        assert read("$root/s").contains("RIGIDITE 0 0 0 ")
+        assert read("$root/s").contains("VECTEUR 1 2 \"FX\" \"FY\" 0 0 ")
+        assert play(root, "OPTI 'REST' 's'; REST; MESS (TYPE K) (TYPE V); OPTI 'SAUV' 't'; SAUV;") == "RIGIDITE VECTEUR"
+        assert read("$root/t") == read("$root/s")
+    }
+}

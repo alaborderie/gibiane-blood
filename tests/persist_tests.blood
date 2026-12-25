@@ -186,17 +186,16 @@ test "what is saved, and how it is asked for" {
     }
 }
 
-test "objects the format does not hold are refused by name, or left out" {
+test "a RIGIDITE, alone or in a table, is saved by name and with everything" {
     provide { std.sys.SystemFs } {
-        let root = fresh("unsupported")
+        let root = fresh("stiffness")
         let stiff = "$BAR K = BLOQ UX B; T = TABLE; T . 1 = K; "
         for name in ["K", "T"] {
-            assert run_in(root, "$stiff $SAVE SAUV L $name;") == "NON SUPPORTE SAUV : l'objet $name contient un RIGIDITE, que le format GIBIANE-BLOOD-SAUV-V1 ne garde pas"
+            assert run_in(root, "$stiff $SAVE SAUV L $name;") == ""
+            assert read("$root/s").contains("RIGIDITE")
+            assert run_in(root, "$LOAD MESS (NBNO L);") == "2"
         }
-        assert read("$root/s") == "(absent)"
-        assert run_in(root, "$stiff $SAVE SAUV; $LOAD MESS (NBNO L);") == "2"
-        assert !read("$root/s").contains("RIGIDITE")
-        assert !read("$root/s").contains("\"T\"")
+        assert run_in(root, "$stiff $SAVE SAUV; $LOAD MESS (TYPE K) (TYPE (T . 1));") == "RIGIDITE RIGIDITE"
     }
 }
 
@@ -294,7 +293,7 @@ test "a damaged file is refused whole and changes nothing" {
             (file(ONE_POINT, none, "FLOTTANT $inf 0 0"), "non finie"),
             (file(ONE_POINT, none, "FLOTTANT 0 $nan 0"), "borne"),
             (file(ONE_POINT, none, "LOGIQUE 2"), "hors limites"),
-            (file(ONE_POINT, none, "RIGIDITE 0"), "inconnu"),
+            (file(ONE_POINT, none, "RIGIDE 0"), "inconnu"),
             (file(ONE_POINT, none, "MOT \"a\\q\""), "echappement"),
             (file(ONE_POINT, none, "MOT \"open"), "chaine non terminee"),
             (file(ONE_POINT, none, "EVOLUTIO 1 \"\" \"\" \"\" 1 0 = 0"), "courbe"),
