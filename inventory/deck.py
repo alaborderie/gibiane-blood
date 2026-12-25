@@ -40,7 +40,7 @@ MESH_MAKERS = frozenset(name.upper() for name in re.findall(
     r"\.(\w+)", _TABLE.split("fn Operator.makes_mesh(op: Operator) -> bool {")[1]
     .split("}")[0]))
 _TABLE = _TABLE.split("match syntax.four(name)")[1].split("_ => return")[0]
-OPERATORS = frozenset(re.findall(r'"([A-Z_]+)"', _TABLE))
+OPERATORS = frozenset(re.findall(r'"([A-Z_0-9]+)"', _TABLE))
 # Operator.stands_alone: called even as a lone word on the right of `=`.
 STANDS_ALONE = {"TABL", "PROG", "LECT", "MOTS", "TASS"}
 # Variables the machine defines before the first line.
@@ -792,10 +792,10 @@ class Deck:
             # As Machine.next_operator: only lines and arcs chain, a
             # translation after them or another one, and `COUL` after a mesh.
             if operator and (same is None
-                             or {operator, same} <= {"DROI", "CERC"}
+                             or {operator, same} <= {"DROI", "CERC", "CER3"}
                              or operator == "COUL" and same in MESH_MAKERS
                              or operator == "TRAN"
-                             and same in ("DROI", "CERC", "TRAN")):
+                             and same in ("DROI", "CERC", "CER3", "TRAN")):
                 return i
         return len(items)
 

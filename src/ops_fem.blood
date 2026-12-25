@@ -286,7 +286,7 @@ priv fn Machine.straight(mut m: Machine, mut a: Args) -> Value fails { fault.Fau
     match move before { .Some(q) => .Mesh(q.followed_by(m.geo, made)), .None => .Mesh(made) }
 }
 
-pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value needs { std.sys.Stdio } fails { fault.Fault } {
     match op {
         .Poin => m.pick_points(mut a)?,
         .Droi => m.straight(mut a)?,

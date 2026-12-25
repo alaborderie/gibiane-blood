@@ -411,8 +411,12 @@ pub fn Machine.displace(mut m: Machine, mut a: Args) fails { fault.Fault } {
     }
 }
 
-/// Radii that differ by less, as a fraction, are one circle.
-const SAME_RADIUS: f64 = 1.0e-6
+/// The two radii of `CERC` from its centre may differ by one part in this of the larger.
+/// The notice sets no limit; beyond, the centre is taken for a mistake.
+const RADIUS_DRIFT: i64 = 16
+
+/// A centre written with a few digits explains one part in this: beyond, a warning.
+const RADIUS_ROUNDED: i64 = 1000
 
 /// Sine under which two directions from a centre are aligned.
 const ALIGNED: f64 = 1.0e-8
@@ -438,8 +442,9 @@ priv fn rounding(points: Vec<mesh.Vec3>) -> mesh.Vec3 {
 priv fn doubt(noise: mesh.Vec3, e: mesh.Vec3) -> f64 { absolute(e).dot(noise) }
 
 /// `CERC`: an arc from its centre, through a point, or swept by a point turning
-/// about an axis. A mesh on the left is extended from its last point.
-fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+/// about an axis. A mesh on the left is extended from its last point. When the ends are not
+/// quite as far from the centre, the radius goes evenly from the one to the other.
+fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh needs { std.sys.Stdio } fails { fault.Fault } {
     let dim = m.dimension()?
     if dim == 1 { fail a.error(.Value, "pas d'arc de cercle en dimension 1") }
     let grading = a.grading()?
@@ -449,21 +454,32 @@ fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
     let before = a.opt_mesh()
     let start = a.start(m.geo, before)?
     let second = a.point()?
-    let third = a.point()?
-    let end = third
+    let end = a.point()?
+    let made = m.arc_through(mut a, grading, through, start, second, end)?
+    if !through && mesh.unequal_radii(m.geo, second, start, end, RADIUS_ROUNDED) {
+        let c = m.geo.at(second)
+        let (r1, r2) = (length(m.geo.at(start).minus(c)), length(m.geo.at(end).minus(c)))
+        std.sys.Stdio.eprintln("*** AVERTISSEMENT : CERC : les deux extremites sont a $r1 et $r2 du centre, le rayon passe de l'un a l'autre")
+    }
+    match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
+}
+
+/// The arc from `start` to `end`, by the point `second` it goes `through` or else about it.
+fn Machine.arc_through(mut m: Machine, mut a: Args, grading: Grading, through: bool, start: u64, second: u64, end: u64) -> mesh.Mesh fails { fault.Fault } {
     let guides: Vec<u64> = [start, second, end]
-    let circle = m.circle(a, through, guides)?
-    let layers = m.layers(mut a, grading, circle.from * circle.radians, m.end_densities(start, end), true)?
+    let circle = m.circle(a, through, guides, true)?
+    let radius = if circle.from == circle.to { circle.from } else { 0.5 * circle.from + 0.5 * circle.to }
+    let layers = m.layers(mut a, grading, radius * circle.radians, m.end_densities(start, end), true)?
     let (shares, slack) = (layers.shares(m.quadratic()), layers.slack(m.quadratic()))
     let nodes = m.arc_nodes(a, circle, m.geo.at(start), m.geo.at(end), layers, false)?
     let gaps = m.arc_gaps(a, circle, through, guides, nodes, shares, slack)
     let made = mesh.arc(mut m.geo, nodes, gaps, shares, start, end, m.quadratic())
-    let made = m.dyed(made)
-    match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
+    m.dyed(made)
 }
 
-priv fn Machine.circle(m: Machine, a: Args, through: bool, p: Vec<u64>) -> mesh.Arc fails { fault.Fault } {
-    if through { m.circle_through(a, p[0], p[1], p[2])? } else { m.circle_about(a, p[0], p[1], p[2])? }
+/// The radii are not compared again, unless `asked`, once the points are moved by their doubt.
+priv fn Machine.circle(m: Machine, a: Args, through: bool, p: Vec<u64>, asked: bool) -> mesh.Arc fails { fault.Fault } {
+    if through { m.circle_through(a, p[0], p[1], p[2])? } else { m.circle_about(a, p[0], p[1], p[2], asked)? }
 }
 
 /// How far the `nodes` of an arc may be, from what they move by when each coordinate
@@ -485,7 +501,7 @@ priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: boo
             for sign in [1.0f64, -1.0] {
                 let step = sign * by
                 m.geo.coords[m.geo.rep(id)] = from.plus(mesh.Vec3 { x: if i == 0 { step } else { 0.0 }, y: if i == 1 { step } else { 0.0 }, z: if i == 2 { step } else { 0.0 } })
-                let there: Option<mesh.Arc> = try { .Some(m.circle(a, through, guides)?) } catch { fault.Fault { .. } => .None }
+                let there: Option<mesh.Arc> = try { .Some(m.circle(a, through, guides, false)?) } catch { fault.Fault { .. } => .None }
                 m.geo.coords[m.geo.rep(id)] = from
                 for k in 1..last {
                     let far = match there {
@@ -524,7 +540,7 @@ priv fn Args.turn_angle(mut a: Args) -> Option<algebra.Number> fails { fault.Fau
 }
 
 /// The shorter arc from `start` to `end` about `center`.
-priv fn Machine.circle_about(m: Machine, a: Args, start: u64, center: u64, end: u64) -> mesh.Arc fails { fault.Fault } {
+priv fn Machine.circle_about(m: Machine, a: Args, start: u64, center: u64, end: u64, asked: bool) -> mesh.Arc fails { fault.Fault } {
     let p = m.geo.at(start)
     let c = m.geo.at(center)
     let q = m.geo.at(end)
@@ -537,7 +553,7 @@ priv fn Machine.circle_about(m: Machine, a: Args, start: u64, center: u64, end: 
     let doubt1 = doubt(noise, e1)
     let doubt2 = doubt(noise, unit(v))
     if !(r1 > doubt1 && r2 > doubt2 && r1.is_finite() && r2.is_finite()) { fail a.error(.Value, "rayon nul ou non fini") }
-    if !((r1 - r2).abs() <= SAME_RADIUS * std.f64.max(r1, r2)) { fail a.error(.Value, "les deux extremites ne sont pas a la meme distance du centre ($r1 et $r2)") }
+    if asked && mesh.unequal_radii(m.geo, center, start, end, RADIUS_DRIFT) { fail a.error(.Value, "les deux extremites ne sont pas a la meme distance du centre ($r1 et $r2)") }
     let along = e1.dot(v)
     let across = v.minus(e1.times(along))
     let height = length(across)

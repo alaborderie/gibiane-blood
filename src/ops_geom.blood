@@ -1,0 +1,109 @@
+/// `CER3`, `COUT`, `BARY` and `PAVE`: an arc through three points, then what
+/// `weave.blood` makes between other meshes.
+namespace run
+
+pub fn Machine.woven(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    match op {
+        .Cer3 => .Mesh(m.three_point_arc(mut a)?),
+        .Cout => .Mesh(m.sewn(mut a)?),
+        .Bary => m.middle(mut a)?,
+        _ => .Mesh(m.boxed(mut a)?),
+    }
+}
+
+/// `CER3 (N) P1 P2 P3 ('DINI' d1) ('DFIN' d2)`: a line in the place of `P1` goes on along
+/// the arc, one in the place of `P3` follows it, and a line and one point close the line.
+priv fn Machine.three_point_arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    if m.dimension()? == 1 { fail a.error(.Value, "pas d'arc de cercle en dimension 1") }
+    let grading = a.grading()?
+    // What stands before the first point, and after it: their order tells the ends apart.
+    let leads = false
+    for v in a.items {
+        if v is .Point(_) { break }
+        if v is .Mesh(_) { leads = true }
+    }
+    let before: Option<mesh.Mesh> = if leads { a.opt_mesh() } else { .None }
+    let start = a.start(m.geo, before)?
+    let middle = a.point()?
+    let after: Option<mesh.Mesh> = .None
+    let end: u64 = match a.opt_point() {
+        .Some(p) => p,
+        .None => {
+            after = a.opt_mesh()
+            match after {
+                .Some(q) => {
+                    if q.count() == 0 { fail a.error(.Value, "maillage vide : pas de point d'arrivee") }
+                    if !q.is_line() { fail a.error(.Type, "seule une ligne (SEG2 ou SEG3) se prolonge") }
+                    q.ends(m.geo).0
+                },
+                .None => {
+                    let .Some(q) = before else { return fail_missing_end(a)? }
+                    if q.is_closed(m.geo) { fail a.error(.Value, "la ligne est deja fermee") }
+                    q.ends(m.geo).0
+                },
+            }
+        },
+    }
+    let made = m.arc_through(mut a, grading, true, start, middle, end)?
+    if after is .Some(q) { made = made.followed_by(m.geo, q) }
+    match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
+}
+
+priv fn fail_missing_end(a: Args) -> mesh.Mesh fails { fault.Fault } { fail a.error(.Type, "troisieme POINT, ou une ligne a sa place, attendu") }
+
+/// `COUT line line`, or `COUT mesh point`.
+priv fn Machine.sewn(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let first = a.mesh()?
+    if first.count() == 0 { fail a.error(.Value, "maillage vide") }
+    let .Some(second) = a.opt_mesh() else {
+        let apex = a.point()?
+        let made = mesh.star(m.geo, first, apex) catch {
+            mesh.BadStar.Shape { shape: .Qua4 } => fail a.error(.Unsupported, "etoilement d'elements QUA4 (PYR5 absent)"),
+            mesh.BadStar.Shape { shape } => fail a.error(.Type, "maillage de POI1, SEG2 ou TRI3 attendu, pas des elements ${shape.name()}"),
+            mesh.BadStar.Nothing => fail a.error(.Value, "tous les elements touchent deja le point"),
+            mesh.BadStar.Flat { element } => fail a.error(.Value, "l'element $element et le point sont alignes, coplanaires ou confondus"),
+            mesh.BadStar.Folded { element } => fail a.error(.Value, "l'element $element, relie au point, recouvre un element voisin"),
+        }
+        return if first.color == "DEFA" { m.dyed(made) } else { made }
+    }
+    if second.count() == 0 { fail a.error(.Value, "maillage vide") }
+    let made = mesh.seam(mut m.geo, first, second) catch {
+        mesh.BadSeam.NotLines => fail a.error(.Type, "deux lignes attendues, de SEG2 toutes les deux ou de SEG3 toutes les deux"),
+        mesh.BadSeam.Broken { line } => fail a.error(.Value, "la ligne $line n'est pas d'un seul tenant dans un seul sens"),
+        mesh.BadSeam.Touching => fail a.error(.Value, "les deux lignes se touchent ailleurs qu'a leurs deux departs ou a leurs deux arrivees"),
+        mesh.BadSeam.Flat { element } => fail a.error(.Value, "triangle $element d'aire nulle ou non finie"),
+        mesh.BadSeam.Folded { element } => fail a.error(.Value, "triangle $element replie : les deux lignes doivent aller dans le meme sens sans se croiser ni trop se courber"),
+        mesh.BadSeam.Nothing => fail a.error(.Value, "aucun triangle entre deux elements qui ont les memes extremites"),
+        mesh.BadSeam.TooBig => fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements"),
+    }
+    m.dyed(made)
+}
+
+/// `BARY mesh ('ELEM')`: the mean of its points, or that of each of its elements.
+priv fn Machine.middle(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let each = a.flag("ELEM")
+    let q = a.mesh()?
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    if each {
+        if mesh.barycentres(mut m.geo, q) is .Some(made) { return .Mesh(if q.color == "DEFA" { m.dyed(made) } else { made }) }
+    } else if mesh.barycentre(mut m.geo, q.nodes(m.geo)) is .Some(p) { return .Point(p) }
+    fail a.error(.Value, "coordonnee non finie")
+}
+
+/// `PAVE S1 S2 S3 S4 S5 S6`: each face is followed by the one opposite to it.
+priv fn Machine.boxed(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    if m.dimension()? != 3 { fail a.error(.Value, "un volume demande la dimension 3") }
+    let faces: Vec<mesh.Mesh> = []
+    for _ in 0..6 { faces.push(a.mesh()?) }
+    let made = mesh.pave(mut m.geo, faces) catch {
+        mesh.BadBox.NotQuads { face } => fail a.error(.Type, "face $face : des QUA4 seuls, ou des QUA8 seuls sur les six faces, sont attendus"),
+        mesh.BadBox.NotGrid { face } => fail a.error(.Value, "face $face : quadrangles qui ne forment pas les rangees d'un rectangle"),
+        mesh.BadBox.Unequal { face } => fail a.error(.Value, "les faces opposees $face et ${face + 1} n'ont pas les memes nombres d'elements"),
+        mesh.BadBox.Apart { face } => fail a.error(.Value, "face $face : ses cotes ne sont pas ceux des faces voisines (ordre des faces, ou points a confondre par ELIM)"),
+        mesh.BadBox.Flat { element } => fail a.error(.Value, "cube $element de volume nul"),
+        mesh.BadBox.Twisted { element } => fail a.error(.Value, "cube $element retourne"),
+        mesh.BadBox.Endless => fail a.error(.Value, "coordonnee non finie"),
+        mesh.BadBox.TooBig => fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements"),
+    }
+    m.dyed(made)
+}

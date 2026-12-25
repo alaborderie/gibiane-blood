@@ -153,10 +153,10 @@ priv fn facing_of(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> mesh.Vec3 {
     out
 }
 
-/// The Jacobian at `p` of an element that fills its space, the normal of a surface
+/// The Jacobian where the shape functions are `n`, of an element that fills its space, the normal of a surface
 /// of a larger space along the normal of its corners.
-priv fn jacobian(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3, p: RefPoint) -> f64 {
-    let tangent = axes_of(shape, at, 1.0, shaped_at(shape, p), 0)
+priv fn jacobian(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3, n: Vec<Split>) -> f64 {
+    let tangent = axes_of(shape, at, 1.0, n, 0)
     let (_, normal) = dual(tangent)
     if shape.dim() < dim { return normal.dot(facing) / facing.most() }
     if shape.dim() == 2 { normal.z } else { normal.x }
@@ -191,10 +191,25 @@ pub fn edge_turns(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
 
 /// The size of the Jacobian of this element: the most it is at its nodes. What is
 /// nothing is told beside it, so that a thin element is not a flat one.
-priv fn scale(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3) -> f64 {
+priv fn Lattice.scale(q: Lattice, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3) -> f64 {
     let most = 0.0
-    for i in 0..shape.size() { most = std.f64.max(most, jacobian(shape, at, dim, facing, node_point(shape, i)).abs()) }
+    for n in q.ends { most = std.f64.max(most, jacobian(q.shape, at, dim, facing, n).abs()) }
     most
+}
+
+/// What the proof asks of a shape whatever its element: where the Jacobian is taken, and
+/// what turns its values there into coefficients.
+struct Lattice {
+    shape: mesh.Shape
+    share: Vec<Vec<f64>>
+    along: Vec<Vec<f64>>
+    turns: Vec<Vec<Vec<f64>>>
+    /// The element before any cut, and its shape functions on the lattice, at its nodes
+    /// and at its centre.
+    whole: Piece
+    first: Vec<Vec<Split>>
+    ends: Vec<Vec<Split>>
+    middle: Vec<Split>
 }
 
 /// True when the element folds over itself: an edge turns back, or somewhere in
@@ -205,13 +220,26 @@ priv fn overturned(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64) -> bool {
     if shape is .Seg2 | .Tri3 | .Tet4 { return false }
     if edge_turns(shape, at) { return true }
     if shape.dim() == 1 { return false }
-    let facing: mesh.Vec3 = if shape.dim() < dim { facing_of(shape, at) } else { v3(0.0, 0.0, 0.0) }
-    let sign: f64 = 1.0
-    if shape.dim() == dim {
-        let middle: f64 = jacobian(shape, at, dim, facing, centre(shape))
-        if middle < 0.0 { sign = -1.0 }
-    }
-    let least: f64 = SAME * scale(shape, at, dim, facing)
+    Lattice.new(shape).changes_sign(at, dim)
+}
+
+/// Refuses the elements of one shape that a stiffness refuses, and those that fold where
+/// no integration point tells.
+pub struct Inspector { rule: Rule, lattice: Lattice }
+
+pub fn Inspector.new(shape: mesh.Shape) -> Inspector { Inspector { rule: rule_of(shape), lattice: Lattice.new(shape) } }
+
+/// True when the Jacobian keeps one sign in the whole element and the mapping holds at its
+/// nodes and integration points. `at` are its nodes, in sizes of the element.
+pub fn Inspector.accepts(i: Inspector, at: Vec<mesh.Vec3>) -> bool {
+    let held = try {
+        let _ = map_element(i.rule, at, 3)?
+        true
+    } catch { fault.Fault { .. } => false }
+    held && !i.lattice.changes_sign(at, 3)
+}
+
+fn Lattice.new(shape: mesh.Shape) -> Lattice {
     let (flat, degree, others) = degrees(shape)
     let share: Vec<Vec<f64>> = exponents(flat, degree).map { e => e.map { k => if degree == 0 { 1.0 } else { k.to_f64() / degree.to_f64() } } }
     // The lattice of one part, and what turns its values into coefficients along
@@ -232,24 +260,41 @@ priv fn overturned(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64) -> bool {
         }
         along = next
     }
-    let whole: Vec<mesh.Vec3> = if flat == 0 { [] } else { Vec.from_fn(flat + 1) { k => v3(on(k == 1), on(k == 2), on(k == 3)) } }
-    let todo: Vec<Piece> = [Piece { corners: whole, low: Vec.filled(others.len(), 0.0), high: Vec.filled(others.len(), 1.0), cuts: 0 }]
+    let corners: Vec<mesh.Vec3> = if flat == 0 { [] } else { Vec.from_fn(flat + 1) { k => v3(on(k == 1), on(k == 2), on(k == 3)) } }
+    let whole = Piece { corners, low: Vec.filled(others.len(), 0.0), high: Vec.filled(others.len(), 1.0), cuts: 0 }
+    let first: Vec<Vec<Split>> = []
+    for s in share { for a in along { first.push(shaped_at(shape, within_piece(shape, whole, s, a))) } }
+    let ends = Vec.from_fn(shape.size()) { i => shaped_at(shape, node_point(shape, i)) }
+    Lattice { shape, share, along, turns, whole, first, ends, middle: shaped_at(shape, centre(shape)) }
+}
+
+/// True when the Jacobian of a surface or of a volume vanishes or changes sign somewhere.
+priv fn Lattice.changes_sign(q: Lattice, at: Vec<mesh.Vec3>, dim: u64) -> bool {
+    let shape = q.shape
+    let facing: mesh.Vec3 = if shape.dim() < dim { facing_of(shape, at) } else { v3(0.0, 0.0, 0.0) }
+    let sign: f64 = 1.0
+    if shape.dim() == dim {
+        let middle: f64 = jacobian(shape, at, dim, facing, q.middle)
+        if middle < 0.0 { sign = -1.0 }
+    }
+    let least: f64 = SAME * q.scale(at, dim, facing)
+    let todo: Vec<Piece> = [q.whole.clone()]
     let looked: u64 = 0
     while looked < todo.len() {
         let piece = todo[looked]
         looked += 1
         if looked > PARTS { return true }
         let values: Vec<f64> = []
-        for s in share {
-            for a in along {
-                let v = sign * jacobian(shape, at, dim, facing, within_piece(shape, piece, s, a))
+        for s in q.share {
+            for a in q.along {
+                let v = sign * (if looked == 1 { jacobian(shape, at, dim, facing, q.first[values.len()]) } else { jacobian(shape, at, dim, facing, shaped_at(shape, within_piece(shape, piece, s, a))) })
                 if !(v > least) { return true }
                 values.push(v)
             }
         }
         let stride = values.len()
-        for axis in 0..turns.len() {
-            let turn = turns[axis]
+        for axis in 0..q.turns.len() {
+            let turn = q.turns[axis]
             let n = turn.len()
             stride = stride / n
             let next = values.clone()

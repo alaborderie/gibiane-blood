@@ -72,7 +72,7 @@ priv fn covering(told: f64, terms: Vec<Term>) -> f64 {
 }
 
 /// The origin of these terms, which `told` answers for.
-priv fn Origin.covered(move out: Vec<Vec<Term>>, told: Vec3) -> Origin {
+fn Origin.covered(move out: Vec<Vec<Term>>, told: Vec3) -> Origin {
     let told = Vec3 { x: covering(told.x, out[0]), y: covering(told.y, out[1]), z: covering(told.z, out[2]) }
     Origin { x: out[0].clone(), y: out[1].clone(), z: out[2].clone(), told }
 }

@@ -41,7 +41,7 @@ pub fn Vec3.cross_gap(a: Vec3, p: Vec3, b: Vec3, q: Vec3) -> Vec3 {
 }
 
 /// The cross product with every term counted positive.
-priv fn Vec3.crossed(a: Vec3, b: Vec3) -> Vec3 {
+fn Vec3.crossed(a: Vec3, b: Vec3) -> Vec3 {
     Vec3 { x: a.y * b.z + a.z * b.y, y: a.z * b.x + a.x * b.z, z: a.x * b.y + a.y * b.x }
 }
 
@@ -1525,7 +1525,7 @@ priv fn Middles.learn_centre(mut m: Middles, g: Geometry, shape: Shape, ids: Vec
     if !m.centres.contains(key) { m.centres.insert(key, ids[ids.len() - 1]) }
 }
 
-priv fn Middles.find(mut m: Middles, mut g: Geometry, a: u64, b: u64) -> u64 {
+fn Middles.find(mut m: Middles, mut g: Geometry, a: u64, b: u64) -> u64 {
     let key = signature(g, .Seg2, [a, b])
     if m.known.lookup(key) is .Some(id) { return id }
     let id = g.add_mean([a, b], [1.0, 1.0], 2.0, [a, b])

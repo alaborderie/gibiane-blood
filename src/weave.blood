@@ -1,0 +1,798 @@
+/// Meshes made between others: `COUT` sews two lines or joins a mesh to a point, `PAVE`
+/// fills a box from its six faces, `BARY` gives means of points. Every new point is a sum
+/// of points with whole weights, rounded once, whatever its size and the order of its terms.
+namespace mesh
+
+/// `sum weights[k] * values[k] / over`, the nearest real, as `mean` does for any number of
+/// terms: `over` and the sizes of the weights are under 2^31.
+fn share(values: Vec<f64>, weights: Vec<i64>, over: u64) -> Mean {
+    let nowhere = Mean { value: std.f64.NAN, lost: std.f64.INFINITY, above: std.f64.INFINITY }
+    let unit: i64 = 971
+    let highest: i64 = -1074
+    let total: i64 = 0
+    let first: Option<f64> = .None
+    let alike = true
+    for k in 0..values.len() {
+        if weights[k] == 0 { continue }
+        let x = values[k]
+        if !x.is_finite() { return nowhere }
+        if first is .Some(y) { if x != y { alike = false } } else { first = .Some(x) }
+        total += weights[k]
+        let (digits, power) = split(x)
+        if digits == 0 { continue }
+        unit = std.num.min(unit, power)
+        highest = std.num.max(highest, power)
+    }
+    let .Some(one) = first else { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
+    // Zero has one sign.
+    if one == 0.0 && alike { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
+    if alike && total == over.to_i64() { return Mean { value: one, lost: 0.0, above: one.abs() } }
+    // 32 bits a limb, each a signed sum of parts under 2^32: carried once, at the end.
+    let limbs: Vec<i64> = Vec.filled((highest - unit).to_u64() / 32 + 6, 0i64)
+    for k in 0..values.len() {
+        let (digits, power) = split(values[k])
+        if weights[k] == 0 || digits == 0 { continue }
+        let size = weights[k].abs().to_u64()
+        let negative = (values[k] < 0.0) != (weights[k] < 0)
+        let shift = (power - unit).to_u64()
+        let (at, bits) = (shift / 32, (shift % 32).to_u32())
+        let (low, high) = ((digits % LIMB) * size, (digits / LIMB) * size)
+        let middle = low / LIMB + high % LIMB
+        let carry: u64 = 0
+        for (i, part) in [(0u64, low % LIMB), (1, middle % LIMB), (2, high / LIMB + middle / LIMB), (3, 0)] {
+            let moved = (part << bits) + carry
+            carry = moved / LIMB
+            let kept = (moved % LIMB).to_i64()
+            limbs[at + i] += if negative { -kept } else { kept }
+        }
+    }
+    let base = LIMB.to_i64()
+    let carry: i64 = 0
+    let digits: Vec<u64> = []
+    for x in limbs {
+        let sum = x + carry
+        let left = sum % base
+        if left < 0 { left += base }
+        carry = (sum - left) / base
+        digits.push(left.to_u64())
+    }
+    // A negative sum leaves -1: its digits are what a power of the base has more.
+    let negative = carry < 0
+    if negative {
+        let whole = Vec.filled(digits.len(), 0u64)
+        whole.push(1)
+        digits = taken(whole, trimmed(move digits))
+    }
+    digits = trimmed(move digits)
+    if digits.is_empty() { return Mean { value: 0.0, lost: 0.0, above: 0.0 } }
+    // Three limbs more: the quotient has 64 bits at least, and one limb below them tells
+    // whether anything is left.
+    let quotient: Vec<u64> = Vec.filled(digits.len() + 4, 0u64)
+    let rest: u64 = 0
+    for i in 0..(digits.len() + 3) {
+        let k = digits.len() + 2 - i
+        let sum = rest * LIMB + (if k >= 3 { digits[k - 3] } else { 0 })
+        quotient[k + 1] = sum / over
+        rest = sum % over
+    }
+    if rest != 0 { quotient[0] = 1 }
+    // Halved, so that a sum just under the smallest real still rounds to it.
+    Whole { negative, limbs: trimmed(move quotient) }.nearest(unit - 32 * 4 + 1, 2)
+}
+
+/// The smallest real not under the mean of `sizes`, none of them negative.
+priv fn share_above(sizes: Vec<f64>, weights: Vec<i64>, over: u64) -> f64 { share(sizes, weights.map { w => w.abs() }, over).above }
+
+/// The origin of a point made of `parts` with these weights over `over`.
+priv fn Origin.woven(parts: Vec<Origin>, weights: Vec<i64>, over: u64) -> Origin {
+    let out = Vec.from_fn(3) { a =>
+        let rank: Map<u64, u64> = Map.new()
+        let tags: Vec<u64> = []
+        let amounts: Vec<Vec<f64>> = []
+        let counts: Vec<Vec<i64>> = []
+        for k in 0..parts.len() {
+            for t in parts[k].axis(a) {
+                let at: u64 = match rank.lookup(t.tag) { .Some(i) => i, .None => tags.len() }
+                if at == tags.len() {
+                    rank.insert(t.tag, at)
+                    tags.push(t.tag)
+                    amounts.push([])
+                    counts.push([])
+                }
+                amounts[at].push(t.amount)
+                counts[at].push(weights[k])
+            }
+        }
+        let axis: Vec<Term> = []
+        for i in 0..tags.len() { axis.push(Term { tag: tags[i], amount: share(amounts[i], counts[i], over).value }) }
+        axis.sort_by { s, t => s.tag.cmp(t.tag) }
+        nonzero(axis)
+    }
+    let told = Vec.from_fn(3) { a => share_above(parts.map { o => o.told.axis(a) }, weights, over) }
+    Origin.covered(move out, Vec3 { x: told[0], y: told[1], z: told[2] })
+}
+
+priv fn Vec3.is_finite(p: Vec3) -> bool { p.x.is_finite() && p.y.is_finite() && p.z.is_finite() }
+
+/// Adds the sum of the points `ids` with these whole weights over `over`. None, with
+/// nothing added, when a coordinate is not finite.
+priv fn Geometry.add_woven(mut g: Geometry, ids: Vec<u64>, weights: Vec<i64>, over: u64, density: f64) -> Option<u64> {
+    let points = ids.map { id => g.at(id) }
+    let blurs = ids.map { id => g.blur(id) }
+    let exact = blurs.all { b => b.most() == 0.0 }
+    let at: Vec<f64> = []
+    let gap: Vec<f64> = []
+    for a in 0..3 {
+        let made = share(points.map { p => p.axis(a) }, weights, over)
+        if !made.value.is_finite() { return .None }
+        at.push(made.value)
+        gap.push(if exact { made.lost } else { sum_above(share_above(blurs.map { b => b.axis(a) }, weights, over), made.lost) })
+    }
+    let id = g.add_blurred(Vec3 { x: at[0], y: at[1], z: at[2] }, density, Vec3 { x: gap[0], y: gap[1], z: gap[2] })
+    if !g.origins.is_empty() { g.set_origin(id, Origin.woven(ids.map { k => g.origin(k) }, weights, over)) }
+    .Some(id)
+}
+
+/// `BARY`: a new point at the mean of the points `ids`, each of them once. Its density is
+/// the mean of theirs, or none when one of them has none.
+pub fn barycentre(mut g: Geometry, ids: Vec<u64>) -> Option<u64> {
+    let ones: Vec<i64> = Vec.filled(ids.len(), 1i64)
+    let sizes = ids.map { id => g.size_at(id) }
+    let density = if sizes.all({ d => d > 0.0 }) { share(sizes, ones, ids.len()).value } else { 0.0 }
+    g.add_woven(ids, ones, ids.len(), density)
+}
+
+/// `BARY 'ELEM'`: the mean of the points of each element, as POI1 in the order and the
+/// colours of the elements. None, with nothing added, when one is out of range.
+pub fn barycentres(mut g: Geometry, m: Mesh) -> Option<Mesh> {
+    let count = g.coords.len()
+    let dyer = m.dyer()
+    let conn: Vec<u64> = []
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let ids: Vec<u64> = []
+            for k in 0..size {
+                let id = g.rep(p.conn[e * size + k])
+                if !ids.contains(id) { ids.push(id) }
+            }
+            let .Some(made) = barycentre(mut g, ids) else {
+                g.forget_from(count)
+                return .None
+            }
+            dyer.give(conn.len(), .Poi1, 1)
+            conn.push(made)
+        }
+    }
+    .Some(of_part(.Poi1, move conn).dyed_from(m, dyer))
+}
+
+/// Why two lines cannot be sewn.
+@derive(Copy)
+pub enum BadSeam {
+    NotLines
+    /// A line in several pieces, with a branch or with elements that run opposite ways.
+    Broken { line: u64 }
+    /// The lines meet elsewhere than at both their starts or both their ends.
+    Touching
+    /// This triangle of the strip has no area, or a coordinate that is not finite.
+    Flat { element: u64 }
+    /// This one lies back on the one before it, or folds over itself.
+    Folded { element: u64 }
+    /// Two single elements with the same ends.
+    Nothing
+    TooBig
+}
+
+/// The points along a line, from its start to its end, however its elements are stored.
+priv fn run_of(g: Geometry, m: Mesh) -> Option<Vec<u64>> {
+    if chain(g, m) is .Some(run) { return .Some(run) }
+    let .Some(all) = segments(m) else { return .None }
+    let leaving: Map<u64, u64> = Map.new()
+    let reached: Set<u64> = Set.new()
+    for i in 0..all.len() {
+        if leaving.contains(g.rep(all[i][0])) || !reached.insert(g.rep(all[i][all[i].len() - 1])) { return .None }
+        leaving.insert(g.rep(all[i][0]), i)
+    }
+    let (start, _) = m.ends(g)
+    for e in all { if !reached.contains(g.rep(e[0])) { start = g.rep(e[0]) } }
+    let out: Vec<u64> = [start]
+    let at = start
+    for _ in 0..all.len() {
+        let .Some(i) = leaving.lookup(at) else { return .None }
+        for k in 1..all[i].len() { out.push(g.rep(all[i][k])) }
+        at = out[out.len() - 1]
+    }
+    // A closed piece beside an open one, or two closed ones, would be run through twice.
+    let once: Set<u64> = Set.new()
+    for k in 1..out.len() { if !once.insert(out[k]) { return .None } }
+    .Some(out)
+}
+
+/// The distance between two points, squaring nothing that could leave the range of numbers.
+priv fn apart(p: Vec3, q: Vec3) -> f64 {
+    let v = q.minus(p)
+    let most = v.most()
+    if most > 0.0 { most * Vec3 { x: v.x / most, y: v.y / most, z: v.z / most }.norm() } else { 0.0 }
+}
+
+/// How far along the line each corner of `run` stands, from 0 to 1.
+priv fn progress(g: Geometry, run: Vec<u64>, stride: u64) -> Vec<f64> {
+    let steps: Vec<f64> = []
+    let most = 0.0
+    for e in 0..((run.len() - 1) / stride) {
+        let step = 0.0
+        // Halved: the sum of two of the largest lengths is still a number.
+        for k in 0..stride { step += 0.5 * apart(g.at(run[e * stride + k]), g.at(run[e * stride + k + 1])) }
+        steps.push(step)
+        most = std.f64.max(most, step)
+    }
+    let out: Vec<f64> = [0.0]
+    let sum = 0.0
+    for step in steps {
+        sum += step / most
+        out.push(sum)
+    }
+    out.map { x => x / sum }
+}
+
+/// Two steps this close, as a part of the shorter one, are the same.
+const EVEN: f64 = 1.0e-6
+
+/// Two lines to sew. Where they start or end together, the triangle at the common point
+/// takes `(1, 1)`, one element of each line, or else `(0, 2)` or `(2, 0)`, two of the same
+/// one, as an angle of half a turn or more asks for. `(0, 0)` where they are apart.
+struct Strip { left: Vec<u64>, right: Vec<u64>, opens: (u64, u64), closes: (u64, u64) }
+
+/// The strips to try, the best one first.
+priv fn strips(g: Geometry, left: Vec<u64>, right: Vec<u64>, stride: u64) -> Vec<Strip> {
+    let (starts, ends) = (left[0] == right[0], left[left.len() - 1] == right[right.len() - 1])
+    let (n, m) = ((left.len() - 1) / stride, (right.len() - 1) / stride)
+    let out: Vec<Strip> = []
+    // A single element faces the whole of the other line: the strip starts on it and ends
+    // at the farthest corner, each half of the other line being a side.
+    if starts && ends && (n == 1 || m == 1) {
+        let run = if n == 1 { right.clone() } else { left.clone() }
+        let top = summit(g, run, stride)
+        let (rising, falling) = (run.slice(0, top + 1), run.slice(top, run.len()))
+        falling.reverse()
+        out.push(if n == 1 { Strip { left: falling, right: rising, opens: (0, 0), closes: (1, 1) } } else { Strip { left: rising, right: falling, opens: (0, 0), closes: (1, 1) } })
+    }
+    let corner: Vec<(u64, u64)> = [(1, 1), (0, 2), (2, 0)]
+    let apart: Vec<(u64, u64)> = [(0, 0)]
+    for opens in if starts { corner.clone() } else { apart.clone() } {
+        for closes in if ends { corner.clone() } else { apart.clone() } {
+            if opens.0 + closes.0 > n || opens.1 + closes.1 > m { continue }
+            out.push(Strip { left: left.clone(), right: right.clone(), opens, closes })
+        }
+    }
+    out
+}
+
+/// Where the corner of `run` farthest from the line through its ends is listed, the first
+/// one of those as far: the line then turns there.
+priv fn summit(g: Geometry, run: Vec<u64>, stride: u64) -> u64 {
+    let at = normalised(g, run)
+    let last = run.len() - 1
+    let far = Vec.from_fn(run.len()) { k => if k % stride == 0 { at[last].cross(at[k]).norm() } else { 0.0 } }
+    let most = 0.0
+    for d in far { most = std.f64.max(most, d) }
+    for k in 1..last { if k % stride == 0 && far[k] >= most * (1.0 - 1.0e-9) { return k } }
+    stride
+}
+
+/// The triangle on step `i` of the left line and step `j` of the right one, whose third
+/// corner is the next one of the left line when it goes `forward`, else of the right one.
+priv fn Strip.corner(q: Strip, stride: u64, i: u64, j: u64, forward: bool) -> Vec<u64> {
+    [q.left[i * stride], if forward { q.left[(i + 1) * stride] } else { q.right[(j + 1) * stride] }, q.right[j * stride]]
+}
+
+/// The corners of the triangles of a strip. Each line goes forward when the middle of its
+/// next element comes first, by the length run so far; when both come together, the shorter
+/// diagonal is taken.
+priv fn Strip.triangles(q: Strip, g: Geometry, stride: u64) -> Vec<Vec<u64>> {
+    let (left, right) = (q.left.clone(), q.right.clone())
+    let (n, m) = ((left.len() - 1) / stride, (right.len() - 1) / stride)
+    let (s, t) = (progress(g, left, stride), progress(g, right, stride))
+    let out: Vec<Vec<u64>> = []
+    // One of the two steps at a common point spans nothing with it: the other is a triangle.
+    match q.opens { (0, 0) => {}, (0, _) => out.push(q.corner(stride, 0, 1, false)), (_, 0) => out.push(q.corner(stride, 1, 0, true)), _ => out.push(q.corner(stride, 0, 1, true)) }
+    let (i, j) = q.opens
+    let (last_i, last_j) = (n - q.closes.0, m - q.closes.1)
+    while i < last_i || j < last_j {
+        let (p, r) = (left[i * stride], right[j * stride])
+        let forward = j == last_j
+        if i < last_i && j < last_j {
+            let ahead = (s[i] - t[j]) + (s[i + 1] - t[j + 1])
+            if ahead.abs() <= 2.0 * EVEN * std.f64.min(s[i + 1] - s[i], t[j + 1] - t[j]) {
+                let (one, other) = (apart(g.at(left[(i + 1) * stride]), g.at(r)), apart(g.at(p), g.at(right[(j + 1) * stride])))
+                forward = one <= other * (1.0 + EVEN)
+            } else { forward = ahead < 0.0 }
+        }
+        out.push(q.corner(stride, i, j, forward))
+        if forward { i += 1 } else { j += 1 }
+    }
+    match q.closes { (0, 0) => {}, (0, _) => out.push(q.corner(stride, n, m - 2, false)), (_, 0) => out.push(q.corner(stride, n - 2, m, true)), _ => out.push(q.corner(stride, n - 1, m - 1, true)) }
+    out
+}
+
+/// `COUT line line`: a strip of triangles between two lines that run the same way. SEG3
+/// give TRI6, whose new middles are those of straight sides.
+pub fn seam(mut g: Geometry, a: Mesh, b: Mesh) -> Mesh fails { BadSeam } {
+    if !a.is_line() || !b.is_line() { fail .NotLines }
+    let shape = a.parts[0].shape
+    if a.parts.any({ p => p.shape != shape }) || b.parts.any({ p => p.shape != shape }) { fail .NotLines }
+    let .Some(left) = run_of(g, a) else { fail .Broken { line: 1 } }
+    let .Some(right) = run_of(g, b) else { fail .Broken { line: 2 } }
+    let stride = shape.size() - 1
+    if (left.len() - 1) / stride + (right.len() - 1) / stride > MAX_ELEMENTS { fail .TooBig }
+    for id in left { if !g.at(id).is_finite() { fail .Flat { element: 1 } } }
+    for id in right { if !g.at(id).is_finite() { fail .Flat { element: 1 } } }
+    let (starts, ends) = (left[0] == right[0], left[left.len() - 1] == right[right.len() - 1])
+    let own: Set<u64> = Set.new()
+    for id in left { let _ = own.insert(id) }
+    for id in right { if own.contains(id) && !(starts && id == left[0]) && !(ends && id == left[left.len() - 1]) { fail .Touching } }
+    // Two elements with the same ends hold no triangle.
+    if starts && ends && left.len() + right.len() == 2 * (stride + 1) { fail .Nothing }
+    // The sides that are curved already keep their middles.
+    let middles = Middles.new()
+    if stride == 2 { for run in [left.clone(), right.clone()] { for e in 0..((run.len() - 1) / 2) { middles.learn(g, run[2 * e], run[2 * e + 2], run[2 * e + 1]) } } }
+    let why: Option<BadSeam> = .None
+    for strip in strips(g, left, right, stride) {
+        let made: Option<Mesh> = try { .Some(strip.sewn(mut g, middles.clone(), stride)?) } catch { bad => {
+            if why is .None { why = .Some(bad) }
+            .None
+        } }
+        if made is .Some(q) { return q }
+    }
+    fail why ?? .Nothing
+}
+
+/// The triangles of the strip, or why one of them is not sound, with no point added.
+priv fn Strip.sewn(q: Strip, mut g: Geometry, move middles: Middles, stride: u64) -> Mesh fails { BadSeam } {
+    let (left, right) = (q.left.clone(), q.right.clone())
+    let triangles = q.triangles(g, stride)
+    let before: Option<Facing> = .None
+    for k in 0..triangles.len() {
+        let c = triangles[k].clone()
+        if c[0] == c[1] || c[1] == c[2] || c[0] == c[2] { fail .Touching }
+        let here = facing(g, c)
+        if here.is_flat() { fail .Flat { element: k + 1 } }
+        if before is .Some(last) && last.folds(here) { fail .Folded { element: k + 1 } }
+        before = .Some(here)
+    }
+    let last = triangles.len() - 1
+    // Around a closed strip, the last triangle meets the first one.
+    if last > 0 && left[0] == left[left.len() - 1] && right[0] == right[right.len() - 1] && facing(g, triangles[last]).folds(facing(g, triangles[0])) { fail .Folded { element: 1 } }
+    if stride == 1 {
+        let conn: Vec<u64> = []
+        for c in triangles { conn.append_copy(c) }
+        return of_part(.Tri3, move conn)
+    }
+    let count = g.coords.len()
+    let inspector = fem.Inspector.new(.Tri6)
+    let conn: Vec<u64> = []
+    for k in 0..triangles.len() {
+        let c = triangles[k].clone()
+        let ids = Shape.Tri6.layout().map { pair => if pair.0 == pair.1 { c[pair.0] } else { middles.find(mut g, c[pair.0], c[pair.1]) } }
+        if !inspector.accepts(normalised(g, ids)) {
+            g.forget_from(count)
+            fail .Folded { element: k + 1 }
+        }
+        conn.append_copy(ids)
+    }
+    of_part(.Tri6, move conn)
+}
+
+/// The sign of the volume of a tetrahedron: 1 when its fourth corner is on the side its
+/// first three turn about, 0 when it has none or when the doubt of the points hides it.
+priv fn corner_sign(g: Geometry, ids: Vec<u64>) -> i64 {
+    let origin = g.at(ids[0])
+    let arms = Vec.from_fn(3) { k => g.at(ids[k + 1]).minus(origin) }
+    let unit = 0.0
+    for v in arms { unit = std.f64.max(unit, v.most()) }
+    let known = ids.all { id => g.blur(id).most() == 0.0 }
+    if unit > 0.0 && unit.is_finite() {
+        let e = arms.map { v => Vec3 { x: v.x / unit, y: v.y / unit, z: v.z / unit } }
+        let first = g.blur(ids[0])
+        let off = Vec.from_fn(3) { k =>
+            let v = g.blur(ids[k + 1]).plus(first)
+            Vec3 { x: v.x / unit, y: v.y / unit, z: v.z / unit }
+        }
+        let volume = e[0].cross(e[1]).dot(e[2])
+        let size = e[0].abs().crossed(e[1].abs()).dot(e[2].abs())
+        let wide = Vec.from_fn(3) { k => e[k].abs().plus(off[k]) }
+        // The most that the doubts add to a sum of products of three terms.
+        let gap = if known { 0.0 } else { wide[0].crossed(wide[1]).dot(wide[2]) - size }
+        let lost = 1.0e-14 * (if known { size } else { wide[0].crossed(wide[1]).dot(wide[2]) }) + 1.0e-300
+        if volume.abs() > gap + lost { return if volume > 0.0 { 1 } else { -1 } }
+        if !known { return 0 }
+    }
+    volume_sign(g, .Tet4, ids)
+}
+
+/// Why a mesh cannot be joined to a point. Elements are counted in the mesh.
+@derive(Copy)
+pub enum BadStar {
+    Shape { shape: Shape }
+    /// Nothing is left once the elements that hold the point are left out.
+    Nothing
+    Flat { element: u64 }
+    /// The element made from this one covers part of its neighbour's.
+    Folded { element: u64 }
+}
+
+/// `COUT mesh point`: every element that does not hold `apex`, joined to it, in the
+/// colours of the mesh. Tetrahedra get a positive volume. Nothing is added.
+pub fn star(g: Geometry, m: Mesh, apex: u64) -> Mesh fails { BadStar } {
+    let top = g.rep(apex)
+    let out = empty(m.color)
+    let dyer = m.dyer()
+    let rank: u64 = 0
+    // Sides of the tetrahedra through the point, by edge and by the side they lie on.
+    let taken_sides: Set<(u64, u64)> = Set.new()
+    // Triangles by the point they share beside the apex: their other point.
+    let around: Map<u64, Vec<u64>> = Map.new()
+    for p in m.parts {
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        let made: Shape = match p.shape { .Poi1 => .Seg2, .Seg2 => .Tri3, _ => .Tet4 }
+        for e in 0..p.count() {
+            rank += 1
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            if ids.contains(top) { continue }
+            if !(p.shape is .Poi1 | .Seg2 | .Tri3) { fail .Shape { shape: p.shape } }
+            for id in ids { if !g.at(id).is_finite() || !g.at(top).is_finite() { fail .Flat { element: rank } } }
+            ids.push(top)
+            match made {
+                .Seg2 => if g.at(ids[0]).same(g.at(top)) { fail .Flat { element: rank } },
+                .Tri3 => {
+                    if ids[0] == ids[1] || facing(g, ids).is_flat() { fail .Flat { element: rank } }
+                    for (b, far) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+                        let others = around.lookup(b) ?? []
+                        for other in others {
+                            if facing(g, [other, b, top]).folds(facing(g, [b, far, top])) { fail .Folded { element: rank } }
+                        }
+                        others.push(far)
+                        around.insert(b, others)
+                    }
+                },
+                _ => {
+                    let sign = if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] { 0 } else { corner_sign(g, ids) }
+                    if sign == 0 { fail .Flat { element: rank } }
+                    if sign < 0 { ids.swap(0, 1) }
+                    for k in 0..3 {
+                        let (a, b) = (ids[k], ids[(k + 1) % 3])
+                        if !taken_sides.insert((a, b)) { fail .Folded { element: rank } }
+                    }
+                },
+            }
+            conn.append_copy(ids)
+            dyer.give(rank - 1, made, 1)
+        }
+        if !conn.is_empty() { out.parts.push(Part { shape: made, conn }) }
+    }
+    if out.parts.is_empty() { fail .Nothing }
+    out.dyed_from(m, dyer)
+}
+
+/// Why six faces do not bound a grid of cubes. Faces are counted from 1.
+@derive(Copy)
+pub enum BadBox {
+    /// Not made of QUA4 alone or of QUA8 alone, the same on the six faces.
+    NotQuads { face: u64 }
+    /// Not the rows and columns of a rectangle.
+    NotGrid { face: u64 }
+    /// This face and the next one, opposite to it, have other numbers of elements.
+    Unequal { face: u64 }
+    /// This face does not share its sides with those it should meet.
+    Apart { face: u64 }
+    /// A cube without volume, or turned over somewhere.
+    Flat { element: u64 }
+    Twisted { element: u64 }
+    /// A coordinate that is not finite.
+    Endless
+    TooBig
+}
+
+/// The points of a rectangle of quadrangles, row after row, `wide + 1` a row. With
+/// quadratic elements every other point is a middle, and centres are `ABSENT`.
+struct Grid { wide: u64, high: u64, ids: Vec<u64> }
+
+const ABSENT: u64 = 0xffffffffffffffff
+
+fn Grid.get(q: Grid, i: u64, j: u64) -> u64 { q.ids[j * (q.wide + 1) + i] }
+priv fn Grid.row(q: Grid, j: u64) -> Vec<u64> { Vec.from_fn(q.wide + 1) { i => q.get(i, j) } }
+priv fn Grid.column(q: Grid, i: u64) -> Vec<u64> { Vec.from_fn(q.high + 1) { j => q.get(i, j) } }
+
+/// The same grid listed so that its first row is `row`.
+priv fn Grid.aligned(q: Grid, row: Vec<u64>) -> Option<Grid> {
+    for way in 0u64..8 {
+        let (across, back, down) = (way >= 4, way % 2 == 1, (way / 2) % 2 == 1)
+        let (wide, high) = if across { (q.high, q.wide) } else { (q.wide, q.high) }
+        if wide + 1 != row.len() { continue }
+        let ids: Vec<u64> = []
+        let fits = true
+        for j in 0..=high {
+            for i in 0..=wide {
+                let (x, y) = (if back { wide - i } else { i }, if down { high - j } else { j })
+                ids.push(if across { q.get(y, x) } else { q.get(x, y) })
+            }
+            if j == 0 && ids != row { fits = false }
+            if !fits { break }
+        }
+        if !fits { continue }
+        return .Some(Grid { wide, high, ids })
+    }
+    .None
+}
+
+/// The quadrangle on the other side of the edge `a b` of quadrangle `from`.
+priv fn across(edges: Map<(u64, u64), Vec<u64>>, a: u64, b: u64, from: u64) -> Option<u64> {
+    for q in edges.lookup((std.num.min(a, b), std.num.max(a, b))) ?? [] { if q != from { return .Some(q) } }
+    .None
+}
+
+/// Finds the rows and columns of a surface, in whatever order its elements are listed:
+/// from a corner, that a single one holds, along a first row, then row after row.
+priv fn grid_of(g: Geometry, m: Mesh) -> Option<Grid> {
+    let part = m.parts[0].clone()
+    let (size, count) = (part.shape.size(), part.count())
+    let stride: u64 = if part.shape == .Qua8 { 2 } else { 1 }
+    let ids = part.conn.map { id => g.rep(id) }
+    let edges: Map<(u64, u64), Vec<u64>> = Map.new()
+    let held: Map<u64, u64> = Map.new()
+    for q in 0..count {
+        for k in 0..4 {
+            let (a, b) = (ids[q * size + k * stride], ids[q * size + ((k + 1) % 4) * stride])
+            held.insert(a, (held.get(a) ?? 0) + 1)
+            let key = (std.num.min(a, b), std.num.max(a, b))
+            let list = edges.lookup(key) ?? []
+            list.push(q)
+            if a == b || list.len() > 2 { return .None }
+            edges.insert(key, list)
+        }
+    }
+    let begin: Option<(u64, u64)> = .None
+    for q in 0..count { for k in 0..4 { if begin is .None && (held.get(ids[q * size + k * stride]) ?? 0) == 1 { begin = .Some((q, k)) } } }
+    let .Some((first, corner)) = begin else { return .None }
+    // The nodes of each element from its lower left corner, going right first.
+    let rows: Vec<Vec<Vec<u64>>> = []
+    let used: Set<u64> = Set.new()
+    // The next element, and the two points at the bottom of it.
+    let next: Option<(u64, u64, u64)> = .Some((first, ids[first * size + corner * stride], ids[first * size + ((corner + 1) % 4) * stride]))
+    while next is .Some(start) {
+        let row: Vec<Vec<u64>> = []
+        let ranks: Vec<u64> = []
+        let here: Option<(u64, u64, u64)> = .Some(start)
+        while here is .Some((q, a, b)) {
+            if !used.insert(q) { return .None }
+            let turned: Vec<u64> = []
+            for k in 0..4 {
+                for back in [false, true] {
+                    let list = Vec.from_fn(size) { r => ids[q * size + (k * stride + (if back { size - r } else { r })) % size] }
+                    if turned.is_empty() && list[0] == a && list[stride] == b { turned = list }
+                }
+            }
+            if turned.is_empty() { return .None }
+            row.push(turned.clone())
+            ranks.push(q)
+            let (low, up) = (turned[stride], turned[2 * stride])
+            here = .None
+            if across(edges, low, up, q) is .Some(beside) {
+                // Its other point below: the neighbour of `low` that is not `up`.
+                for k in 0..4 {
+                    if ids[beside * size + k * stride] != low { continue }
+                    let (one, two) = (ids[beside * size + ((k + 1) % 4) * stride], ids[beside * size + ((k + 3) % 4) * stride])
+                    here = .Some((beside, low, if one == up { two } else { one }))
+                }
+            }
+        }
+        if !rows.is_empty() && row.len() != rows[0].len() { return .None }
+        let head = row[0].clone()
+        next = match across(edges, head[3 * stride], head[2 * stride], ranks[0]) {
+            .Some(q) => .Some((q, head[3 * stride], head[2 * stride])),
+            .None => .None,
+        }
+        rows.push(row)
+    }
+    if used.len() != count { return .None }
+    let (wide, high) = (rows[0].len() * stride, rows.len() * stride)
+    let out = Grid { wide, high, ids: Vec.filled((wide + 1) * (high + 1), ABSENT) }
+    let round: Vec<(u64, u64)> = if stride == 2 { [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1)] } else { [(0, 0), (1, 0), (1, 1), (0, 1)] }
+    for j in 0..rows.len() {
+        for i in 0..rows[j].len() {
+            for k in 0..size {
+                let at = (j * stride + round[k].1) * (wide + 1) + i * stride + round[k].0
+                let id = rows[j][i][k]
+                // Two elements side by side must agree on what they share.
+                if out.ids[at] != ABSENT && out.ids[at] != id { return .None }
+                out.ids[at] = id
+            }
+        }
+    }
+    let once: Set<u64> = Set.new()
+    for id in out.ids { if id != ABSENT && !once.insert(id) { return .None } }
+    .Some(out)
+}
+
+/// Under this part of what its sides span, the middle of a cube is closed.
+const PINCHED: f64 = 1.0e-12
+
+/// The sign of the volume about the middle of a cube: 0 where its sides cross there, as
+/// when a face is turned half a turn before the one opposite to it.
+priv fn middle_sign(g: Geometry, ids: Vec<u64>) -> i64 {
+    let at = normalised(g, ids)
+    let along: Vec<Vec3> = []
+    let sizes: Vec<Vec3> = []
+    for sides in [[(0u64, 1u64), (3, 2), (4, 5), (7, 6)], [(0, 3), (1, 2), (4, 7), (5, 6)], [(0, 4), (1, 5), (2, 6), (3, 7)]] {
+        let (sum, size) = (ZERO, ZERO)
+        for (a, b) in sides {
+            let side = at[b].minus(at[a])
+            sum = sum.plus(side)
+            size = size.plus(side.abs())
+        }
+        along.push(sum)
+        sizes.push(size)
+    }
+    let (volume, most) = (along[0].cross(along[1]).dot(along[2]), PINCHED * sizes[0].crossed(sizes[1]).dot(sizes[2]))
+    if volume > most { 1 } else if volume < -most { -1 } else { 0 }
+}
+
+/// Checks the corners, the middle and the volume of a cube, `ids` listing its corners.
+priv fn check_cell(g: Geometry, ids: Vec<u64>, element: u64) fails { BadBox } {
+    for k in 0..4 {
+        for (at, one, two, three) in [(k, (k + 1) % 4, (k + 3) % 4, k + 4), (k + 4, (k + 3) % 4 + 4, (k + 1) % 4 + 4, k)] {
+            let sign = corner_sign(g, [ids[at], ids[one], ids[two], ids[three]])
+            if sign == 0 { fail .Flat { element } }
+            if sign < 0 { fail .Twisted { element } }
+        }
+    }
+    let middle = middle_sign(g, ids)
+    if middle == 0 { fail .Flat { element } }
+    if middle < 0 || volume_sign(g, .Cub8, ids) <= 0 { fail .Twisted { element } }
+}
+
+/// The six faces of a box of `n` by `m` by `p` steps, listed alike: `floor` and `top` by
+/// `i` then `j`, `front` and `back` by `i` then `k`, `side` and `end` by `j` then `k`.
+struct Shell { n: u64, m: u64, p: u64, floor: Grid, top: Grid, front: Grid, back: Grid, side: Grid, end: Grid }
+
+/// The point of the faces at step `i j k`, one of which is an end of its axis.
+priv fn Shell.at(s: Shell, i: u64, j: u64, k: u64) -> u64 {
+    if k == 0 { s.floor.get(i, j) } else if k == s.p { s.top.get(i, j) } else if j == 0 { s.front.get(i, k) } else if j == s.m { s.back.get(i, k) } else if i == 0 { s.side.get(j, k) } else { s.end.get(j, k) }
+}
+
+/// Where step `at` of `steps` is read from, and with which weight: from itself, from the
+/// start of the axis or from its end.
+priv fn reading(way: u64, at: u64, steps: u64) -> (u64, u64) { match way { 0 => (at, steps), 1 => (0, steps - at), _ => (steps, at) } }
+
+/// A point inside the box: the blend of the faces, less that of the edges, plus that of
+/// the corners. None when it is out of the range of numbers.
+priv fn Shell.inside(s: Shell, mut g: Geometry, i: u64, j: u64, k: u64) -> Option<u64> {
+    let ids: Vec<u64> = []
+    let weights: Vec<i64> = []
+    for a in 0u64..3 {
+        for b in 0u64..3 {
+            for c in 0u64..3 {
+                if a + b + c == 0 { continue }
+                let (x, y, z) = (reading(a, i, s.n), reading(b, j, s.m), reading(c, k, s.p))
+                let ends = std.num.min(a, 1) + std.num.min(b, 1) + std.num.min(c, 1)
+                let weight = (x.1 * y.1 * z.1).to_i64()
+                ids.push(s.at(x.0, y.0, z.0))
+                weights.push(if ends == 2 { -weight } else { weight })
+            }
+        }
+    }
+    g.add_woven(ids, weights, s.n * s.m * s.p, 0.0)
+}
+
+/// The faces put together. The first one is the floor, its first row and its first column
+/// say which are the front and the side.
+priv fn shell_of(grids: Vec<Grid>) -> Shell fails { BadBox } {
+    let floor = grids[0].clone()
+    let (n, m) = (floor.wide, floor.high)
+    let found: Vec<(Grid, u64)> = []
+    for row in [floor.row(0), floor.column(0)] {
+        let hit: Option<(Grid, u64)> = .None
+        for k in 2u64..6 { if hit is .None && grids[k].aligned(row) is .Some(q) { hit = .Some((q, k)) } }
+        let .Some(one) = hit else { fail .Apart { face: 1 } }
+        found.push(one)
+    }
+    let (front, front_rank) = (found[0].0.clone(), found[0].1)
+    let (side, side_rank) = (found[1].0.clone(), found[1].1)
+    // Ranks 2 and 3 are opposite, and so are 4 and 5.
+    let (back_rank, end_rank) = (front_rank ^ 1, side_rank ^ 1)
+    if side_rank == back_rank || side_rank == front_rank { fail .Apart { face: side_rank + 1 } }
+    let .Some(back) = grids[back_rank].aligned(floor.row(m)) else { fail .Apart { face: back_rank + 1 } }
+    let .Some(end) = grids[end_rank].aligned(floor.column(n)) else { fail .Apart { face: end_rank + 1 } }
+    let p = front.high
+    if side.high != p || front.column(0) != side.column(0) || back.high != p || back.column(0) != side.column(m) { fail .Apart { face: side_rank + 1 } }
+    if end.high != p || front.column(n) != end.column(0) || back.column(n) != end.column(m) { fail .Apart { face: end_rank + 1 } }
+    let .Some(top) = grids[1].aligned(front.row(p)) else { fail .Apart { face: 2 } }
+    if top.high != m || top.row(m) != back.row(p) || top.column(0) != side.row(p) || top.column(n) != end.row(p) { fail .Apart { face: 2 } }
+    Shell { n, m, p, floor, top, front, back, side, end }
+}
+
+/// Step along x and y of corner `c` of a cube, which `flip` lists the other way round.
+priv fn corner_step(c: u64, flip: bool) -> (u64, u64) {
+    match if flip { (4 - c % 4) % 4 } else { c % 4 } { 0 => (0, 0), 1 => (1, 0), 2 => (1, 1), _ => (0, 1) }
+}
+
+/// `PAVE`: cubes inside six rectangular faces, each followed by the one opposite to it.
+/// The faces share the points of their common sides. The points inside are those of
+/// straight lines when the faces are cut alike by straight lines. QUA8 faces give CU20.
+pub fn pave(mut g: Geometry, faces: Vec<Mesh>) -> Mesh fails { BadBox } {
+    let shape = if faces[0].parts.is_empty() { Shape.Qua4 } else { faces[0].parts[0].shape }
+    for k in 0..6 {
+        let q = faces[k].clone()
+        if q.parts.len() != 1 || q.count() == 0 || !(q.parts[0].shape is .Qua4 | .Qua8) || q.parts[0].shape != shape { fail .NotQuads { face: k + 1 } }
+    }
+    let grids: Vec<Grid> = []
+    for k in 0..6 {
+        let .Some(q) = grid_of(g, faces[k]) else { fail .NotGrid { face: k + 1 } }
+        for id in q.ids { if id != ABSENT && !g.at(id).is_finite() { fail .Endless } }
+        grids.push(q)
+    }
+    for k in 0..3 {
+        let (p, q) = (grids[2 * k].clone(), grids[2 * k + 1].clone())
+        if !((p.wide == q.wide && p.high == q.high) || (p.wide == q.high && p.high == q.wide)) { fail .Unequal { face: 2 * k + 1 } }
+    }
+    let s = shell_of(grids)?
+    let (n, m, p) = (s.n, s.m, s.p)
+    let stride: u64 = if shape == .Qua8 { 2 } else { 1 }
+    if (n / stride) * (m / stride) > MAX_ELEMENTS || (n / stride) * (m / stride) * (p / stride) > MAX_ELEMENTS { fail .TooBig }
+    let count = g.coords.len()
+    let slab = (n + 1) * (m + 1)
+    let grid: Vec<u64> = []
+    for k in 0..=p {
+        for j in 0..=m {
+            for i in 0..=n {
+                let outside = i == 0 || i == n || j == 0 || j == m || k == 0 || k == p
+                // No element has a node inside its faces or its volume.
+                let unused = stride == 2 && i % 2 + j % 2 + k % 2 > 1
+                let id: u64 = if unused { ABSENT } else if outside { s.at(i, j, k) } else {
+                    let .Some(made) = s.inside(mut g, i, j, k) else {
+                        g.forget_from(count)
+                        fail .Endless
+                    }
+                    made
+                }
+                grid.push(id)
+            }
+        }
+    }
+    // Seen from inside, the first face may turn either way: the first cube tells.
+    let first = Vec.from_fn(8) { c =>
+        let (x, y) = corner_step(c, false)
+        grid[(c / 4) * stride * slab + y * stride * (n + 1) + x * stride]
+    }
+    let flip = volume_sign(g, .Cub8, first) < 0
+    let made: Shape = if stride == 2 { .Cu20 } else { .Cub8 }
+    let steps = made.layout().map { pair =>
+        let (one, two) = (corner_step(pair.0, flip), corner_step(pair.1, flip))
+        ((pair.0 / 4 + pair.1 / 4) * slab + (one.1 + two.1) * (n + 1) + one.0 + two.0) * stride / 2
+    }
+    let conn: Vec<u64> = []
+    let inspector = fem.Inspector.new(made)
+    let element: u64 = 0
+    for k in 0..(p / stride) {
+        for j in 0..(m / stride) {
+            for i in 0..(n / stride) {
+                element += 1
+                let base = (k * slab + j * (n + 1) + i) * stride
+                let ids = steps.map { step => grid[base + step] }
+                let bad: Option<BadBox> = try {
+                    check_cell(g, corner_nodes(made, ids), element)?
+                    if !inspector.accepts(normalised(g, ids)) { fail BadBox.Twisted { element } }
+                    .None
+                } catch { why => .Some(why) }
+                if bad is .Some(why) {
+                    g.forget_from(count)
+                    fail why
+                }
+                conn.append_copy(ids)
+            }
+        }
+    }
+    of_part(made, move conn)
+}

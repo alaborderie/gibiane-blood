@@ -1,0 +1,787 @@
+/// `CERC` with unequal radii, `CER3`, `COUT`, `BARY` and `PAVE`. Every shape and number
+/// here was made for these tests.
+namespace wave7gb1_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// What a script says on the error stream.
+priv fn warned(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stderr_text()?.trim()
+        } catch { _ => "erreur" }
+    }
+}
+
+priv fn refused(src: str, kind: str, part: str) -> bool {
+    let got = play(src)
+    got.starts_with(kind) && got.contains(part)
+}
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in play(src).replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        try { out.push(std.num.parse_f64(w)?) } catch { _ => return [] }
+    }
+    out
+}
+
+priv fn near(got: Vec<f64>, want: Vec<f64>, slack: f64) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= slack * std.f64.max(want[i].abs(), 1.0e-300)) { return false } }
+    true
+}
+
+priv fn v(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+priv fn same(a: mesh.Vec3, b: mesh.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+priv fn points(at: Vec<mesh.Vec3>) -> mesh.Geometry {
+    let g = mesh.Geometry.new()
+    for p in at { let _ = g.add(p, 0.0) }
+    g
+}
+
+// ---------------------------------------------------------------- CERC
+
+/// Radius and angle of each node of `L`, seen from the origin.
+priv fn polar(src: str, count: u64) -> Vec<(f64, f64)> {
+    let all = "OPTI DIME 2 ELEM SEG2; $src"
+    for i in 1..=count { all.push(" MESS (COOR 1 (POIN L $i)) (COOR 2 (POIN L $i));") }
+    let xs = numbers(all)
+    if xs.len() != 2 * count { return [] }
+    Vec.from_fn(count) { i => ((xs[2 * i] * xs[2 * i] + xs[2 * i + 1] * xs[2 * i + 1]).sqrt(), std.f64.atan2(xs[2 * i + 1], xs[2 * i])) }
+}
+
+const PI: f64 = 3.141_592_653_589_793
+
+test "CERC goes evenly from one radius to the other" {
+    let line = polar("L = CERC 6 (8. 0.) (0. 0.) (0. 7.6);", 7)
+    assert line.len() == 7
+    for i in 0..7 {
+        let t = i.to_f64() / 6.0
+        assert (line[i].0 - (8.0 - 0.4 * t)).abs() < 1.0e-12
+        assert (line[i].1 - t * 1.570_796_326_794_896_6).abs() < 1.0e-12
+    }
+}
+
+test "CERC ends on the points it was given, and is the same line both ways" {
+    let setup = "OPTI DIME 2 ELEM SEG2; O = 0.3 -1.1; A = 7.7 -1.3; B = 2.1 5.9;"
+    assert play("$setup L = CERC 5 A O B; MESS (EGA (POIN L INIT) A) (EGA (POIN L FINA) B) (NBNO L);") == "VRAI VRAI 6"
+    // Both ways, the nodes are at the same places: `ELIM` leaves one line of points.
+    assert play("$setup L = CERC 5 A O B; K = CERC 5 B O A; ELIM 1.E-12 (L ET K); MESS (NBNO (L ET K)) (NBEL (DIFF L K));") == "6 0"
+}
+
+test "CERC with equal radii is the circle, to the last bit" {
+    let a = polar("L = CERC 7 (5. 0.) (0. 0.) (-3. 4.);", 8)
+    assert a.len() == 8
+    for p in a { assert (p.0 - 5.0).abs() < 2.0e-15 * 5.0 }
+    assert warned("OPTI DIME 2 ELEM SEG2; L = CERC 7 (5. 0.) (0. 0.) (-3. 4.);") == ""
+}
+
+test "CERC tells a drift that rounding does not explain" {
+    let start = "OPTI DIME 2 ELEM SEG2; L = CERC 4 (1. 0.) (0. 0.)"
+    assert warned("$start (0. 0.9995);") == ""
+    assert warned("$start (0. 0.97);").contains("AVERTISSEMENT")
+    assert warned("$start (0. 0.97);").contains("0.97")
+}
+
+test "CERC keeps its bound at every scale" {
+    for (r, near_one, far_one) in [("1.E-100", "0.95E-100", "0.93E-100"), ("1.", "0.95", "0.93"), ("1.E100", "0.95E100", "0.93E100")] {
+        for shape in ["SEG2", "SEG3"] {
+            let setup = "OPTI DIME 2 ELEM $shape;"
+            assert play("$setup L = CERC 4 ($r 0.) (0. 0.) (0. $near_one); MESS (NBEL L);") == "4"
+            assert play("$setup L = CERC 4 (0. $near_one) (0. 0.) ($r 0.); MESS (NBEL L);") == "4"
+            assert refused("$setup L = CERC 4 ($r 0.) (0. 0.) (0. $far_one);", "VALEUR", "meme distance")
+            assert refused("$setup L = CERC 4 (0. $far_one) (0. 0.) ($r 0.);", "VALEUR", "meme distance")
+        }
+    }
+}
+
+/// An arc of radius 1 along x, to `end` along y or z, about a centre far along x.
+/// `one` is the centre's abscissa plus 1, so that every coordinate is written whole.
+priv fn moved(dim: str, centre: str, one: str, end: str, swapped: bool) -> str {
+    let flat = if dim == "2" { "" } else { " 0." }
+    let a = "($one 0.$flat)"
+    let b = if dim == "2" { "($centre $end)" } else { "($centre 0. $end)" }
+    let (p, q) = if swapped { (b, a) } else { (a, b) }
+    "OPTI DIME $dim ELEM SEG2; L = CERC 4 $p ($centre 0.$flat) $q; MESS (NBEL L);"
+}
+
+test "CERC keeps its bounds wherever the centre is" {
+    for (centre, one) in [("1.E6", "1000001."), ("-1.E6", "-999999."), ("4.E14", "400000000000001."), ("-4.E14", "-399999999999999.")] {
+        for dim in ["2", "3"] {
+            for swapped in [false, true] {
+                for far in ["0.90625", "0.937499999999"] { assert refused(moved(dim, centre, one, far, swapped), "VALEUR", "meme distance") }
+                for told in ["0.9375", "0.97", "0.998999999999"] {
+                    assert play(moved(dim, centre, one, told, swapped)) == "4"
+                    assert warned(moved(dim, centre, one, told, swapped)).contains("AVERTISSEMENT")
+                }
+                for near_one in ["0.9995", "1."] {
+                    assert play(moved(dim, centre, one, near_one, swapped)) == "4"
+                    assert warned(moved(dim, centre, one, near_one, swapped)) == ""
+                }
+            }
+        }
+    }
+}
+
+/// The same about the origin, at the scale `e`.
+priv fn centred(e: str, near: str, swapped: bool) -> str {
+    let (a, b) = ("(1.$e 0.)", "(0. $near$e)")
+    let (p, q) = if swapped { (b, a) } else { (a, b) }
+    "OPTI DIME 2 ELEM SEG2; L = CERC 4 $p (0. 0.) $q; MESS (NBEL L);"
+}
+
+test "CERC takes a decimal radius at its bounds at every scale" {
+    for e in ["E-300", "E-100", "", "E100", "E300"] {
+        for swapped in [false, true] {
+            assert play(centred(e, "0.9375", swapped)) == "4"
+            assert warned(centred(e, "0.9375", swapped)).contains("AVERTISSEMENT")
+            assert refused(centred(e, "0.937499999999", swapped), "VALEUR", "meme distance")
+            assert play(centred(e, "0.999", swapped)) == "4"
+            assert warned(centred(e, "0.999", swapped)) == ""
+            assert warned(centred(e, "0.998999999999", swapped)).contains("AVERTISSEMENT")
+        }
+    }
+}
+
+test "CERC with a drift still refuses half a turn, a null radius and one direction" {
+    let setup = "OPTI DIME 2 ELEM SEG2; O = 2. 2.; A = 6. 2.;"
+    assert refused("$setup L = CERC 4 A O (-1.9 2.);", "VALEUR", "180 degres")
+    assert refused("$setup L = CERC 4 A O (5.9 2.);", "VALEUR", "confondues")
+    assert refused("$setup L = CERC 4 A O O;", "VALEUR", "rayon nul")
+}
+
+test "a drifting CERC closes a contour that SURF fills" {
+    let setup = "OPTI DIME 2 ELEM QUA4; O = 0. 0.; A = 4. 0.; B = 0. 3.8;"
+    assert near(numbers("$setup S = SURF (O D 5 A CERC 9 O B D 5 O) PLANE; MESS (MESU S);"), numbers("$setup S = COUT (CERC 9 A O B) O; MESS (MESU S);"), 1.0e-12)
+}
+
+// ---------------------------------------------------------------- CER3
+
+const THREE: str = "OPTI DIME 2 ELEM SEG2; A = 6. 1.; B = 1. 6.; C = -4. 1.;"
+
+test "CER3 is on the circle through its points" {
+    // The circle of radius 5 about (1, 1), half a turn by B.
+    let xs = numbers("$THREE L = CER3 4 A B C; MESS (NBEL L) (COOR 1 (POIN L 2)) (COOR 2 (POIN L 2)) (COOR 1 (POIN L 3)) (COOR 2 (POIN L 3));")
+    let h = 5.0 * 0.707_106_781_186_547_5
+    assert near(xs, [4.0, 1.0 + h, 1.0 + h, 1.0, 6.0], 1.0e-14)
+    // The other way, by a point of the lower half.
+    assert near(numbers("$THREE L = CER3 2 A (1. -4.) C; MESS (COOR 1 (POIN L 2)) (COOR 2 (POIN L 2));"), [1.0, -4.0], 1.0e-14)
+    assert play("$THREE L = CER3 4 A B C; K = CERC 4 PASS A B C; ELIM 1.E-13 (L ET K); MESS (NBEL (DIFF L K));") == "0"
+    assert play("OPTI DIME 3 ELEM SEG3; L = CER3 3 (2. 0. 1.) (0. 2. 1.) (0. 0. 3.); MESS (NBEL L) (NBNO L);") == "3 7"
+}
+
+test "CER3 cuts by densities" {
+    // Half a turn is 15.708 long.
+    assert play("$THREE L = CER3 A B C 'DINI' 1. 'DFIN' 1.; MESS (NBEL L);") == "16"
+    assert play("OPTI DIME 2 ELEM SEG2; DENS 5.2; A = 6. 1.; B = 1. 6.; C = -4. 1.; L = CER3 A B C; MESS (NBEL L);") == "3"
+    let xs = numbers("$THREE L = CER3 -3 A B C 'DINI' 1. 'DFIN' 4.; MESS (NBEL L) (MESU (L ELEM 1)) (MESU (L ELEM 3));")
+    // Angles of a seventh and four sevenths of the half turn.
+    assert near(xs, [3.0, 10.0 * (PI / 14.0).sin(), 10.0 * (PI / 3.5).sin()], 1.0e-13)
+    assert refused("$THREE L = CER3 A B C;", "VALEUR", "densite")
+    assert refused("$THREE L = CER3 -3 A B C;", "VALEUR", "densite")
+    assert refused("$THREE L = CER3 0 A B C;", "VALEUR", "nul")
+}
+
+test "CER3 goes on from a line, meets one, or closes it" {
+    let setup = "$THREE D1 = 11. 1.; L1 = D1 D 2 A; L3 = C D 3 (-4. -9.);"
+    for line in ["L1 CER3 4 B C", "CER3 4 L1 B C", "CER3 L1 B C 4"] {
+        assert play("$setup L = $line; MESS (NBEL L) (NBNO L) (EGA (POIN L INIT) D1) (EGA (POIN L FINA) C);") == "6 7 VRAI VRAI"
+    }
+    assert play("$setup L = CER3 4 A B L3; MESS (NBEL L) (NBNO L) (EGA (POIN L INIT) A) (EGA (POIN L FINA) (POIN L3 FINA));") == "7 8 VRAI VRAI"
+    assert play("$setup L = CER3 4 L1 B L3; MESS (NBEL L) (NBNO L) (EGA (POIN L INIT) D1);") == "9 10 VRAI"
+    assert play("$setup L = C D 5 A; K = CER3 4 L B; MESS (NBEL K) (NBNO K) (EGA (POIN K FINA) C); S = SURF K;") == "9 9 VRAI"
+    assert play("$setup L = D1 D 2 A CER3 4 B C D 3 (-4. -9.) COUL VERT; MESS (NBEL L);") == "9"
+    assert refused("$setup K = CER3 4 (CER3 4 (C D 5 A) B) B;", "VALEUR", "deja fermee")
+    assert refused("$setup K = CER3 4 A B;", "TYPE", "troisieme POINT")
+    assert refused("$setup K = CER3 4 (COUT L1 B) B C;", "TYPE", "ligne")
+    assert refused("$setup K = CER3 4 A B (COUT L1 B);", "TYPE", "ligne")
+    assert refused("$setup K = CER3 4 A B (VIDE MAILLAGE);", "VALEUR", "maillage vide")
+}
+
+test "CER3 refuses points that give no circle, at every scale" {
+    for s in ["E-100", "", "E100"] {
+        let dim = "OPTI DIME 2 ELEM SEG2; A = 1.$s 2.$s; B = 4.$s 3.$s; C = 2.$s 5.$s;"
+        assert play("$dim L = CER3 5 A B C; MESS (NBEL L);") == "5"
+        assert refused("$dim L = CER3 5 A B (7.$s 4.$s);", "VALEUR", "alignes")
+        for bad in ["A A C", "A B B", "A B A"] { assert refused("$dim L = CER3 5 $bad;", "VALEUR", "confondus") }
+    }
+    assert refused("OPTI DIME 1; L = CER3 2 (POIN 1.) (POIN 2.) (POIN 3.);", "VALEUR", "dimension 1")
+}
+
+// ---------------------------------------------------------------- COUT, two lines
+
+const FLOOR: str = "OPTI DIME 2 ELEM SEG2; A = -2. 0.; B = 6. 1.; C = -1. 5.; D1 = 5. 4.;"
+
+test "COUT fills the space between two lines whatever their counts" {
+    for (n, m) in [(1u64, 1u64), (1, 7), (6, 6), (4, 9), (13, 5), (40, 3)] {
+        // The polygon A B D1 C, whose area is 28.
+        for (one, two) in [("A D $n B", "C D $m D1"), ("C D $m D1", "A D $n B")] {
+            let xs = numbers("$FLOOR S = COUT ($one) ($two); MESS (NBEL S) (NBNO S) (MESU S) (NBEL (CONT S));")
+            assert near(xs, [(n + m).to_f64(), (n + m + 2).to_f64(), 28.0, (n + m + 2).to_f64()], 1.0e-13)
+        }
+    }
+    assert play("$FLOOR S = COUT (A D 2 B) (C D 3 D1); MESS (NBEL (S ELEM TRI3));") == "5"
+}
+
+test "COUT pairs equal cuts square by square" {
+    let g = points([v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(1.0, 1.0, 0.0), v(2.0, 1.0, 0.0)])
+    let made = try { mesh.seam(mut g, mesh.of_part(.Seg2, [0, 1, 1, 2]), mesh.of_part(.Seg2, [3, 4, 4, 5]))? } catch { _ => mesh.empty("") }
+    assert made.parts.len() == 1 && made.parts[0].conn == [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4]
+}
+
+test "COUT follows the length, not the numbers" {
+    // The short elements of the second line are all at its start.
+    let xs = numbers("$FLOOR L = A D 8 B; K = C D -12 D1 'DINI' 0.1 'DFIN' 1.; S = COUT L K; MESS (NBEL S) (MESU S);")
+    assert near(xs, [20.0, 28.0], 1.0e-13)
+}
+
+test "COUT takes lines stored in any order, closed ones and curved ones" {
+    assert near(numbers("$FLOOR M1 = 2. 0.5; L = (M1 D 3 B) ET (A D 2 M1); S = COUT L (C D 4 D1); MESS (NBEL S) (MESU S);"), [9.0, 28.0], 1.0e-13)
+    let ring = "OPTI DIME 2 ELEM SEG2; O = 0. 0.; L = CERC 9 'ROTA' 360. (1. 0.) O 'ELIM'; K = CERC 14 'ROTA' 360. (3. 0.) O 'ELIM';"
+    let area: f64 = 63.0 * (PI / 7.0).sin() - 4.5 * (PI / 4.5).sin()
+    assert near(numbers("$ring S = COUT L K; MESS (NBEL S) (NBNO S) (MESU S) (NBEL (CONT S));"), [23.0, 23.0, area, 23.0], 1.0e-13)
+    assert refused("$ring S = COUT L (INVE K);", "VALEUR", "replie")
+    // A tube.
+    assert play("OPTI DIME 3 ELEM SEG2; O = 0. 0. 0.; Z = 0. 0. 1.; L = CERC 6 'ROTA' 360. (1. 0. 0.) O Z 'ELIM'; S = COUT L (CERC 8 'ROTA' 360. (1. 0. 4.) O Z 'ELIM'); MESS (NBEL S) (NBNO S) (NBEL (CONT S));") == "14 14 14"
+}
+
+test "COUT closes a corner where the lines start or end together" {
+    let setup = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 5. 0.; C = 1. 4.;"
+    assert near(numbers("$setup S = COUT (A D 4 B) (A D 3 C); MESS (NBEL S) (MESU S);"), [6.0, 10.0], 1.0e-14)
+    assert near(numbers("$setup S = COUT (B D 4 A) (C D 3 A); MESS (NBEL S) (MESU S);"), [6.0, 10.0], 1.0e-14)
+    assert near(numbers("$setup S = COUT (A D 4 B) (A D 2 C D 2 B); MESS (NBEL S) (MESU S);"), [6.0, 10.0], 1.0e-14)
+}
+
+test "COUT refuses lines that cross, touch or go opposite ways, and leaves no point" {
+    assert refused("$FLOOR S = COUT (A D 3 B) (D1 D 3 C);", "VALEUR", "replie")
+    assert refused("$FLOOR S = COUT (A D 3 D1) (C D 3 B);", "VALEUR", "replie")
+    assert refused("$FLOOR L = A D 3 B; S = COUT L L;", "VALEUR", "se touchent")
+    assert refused("$FLOOR L = A D 3 B; S = COUT L (C D 2 (POIN L 2) D 2 D1);", "VALEUR", "se touchent")
+    assert refused("$FLOOR S = COUT (A D 3 B) (B D 3 C);", "VALEUR", "se touchent")
+    assert refused("$FLOOR S = COUT (A D 3 B) ((A PLUS (0. 0.)) D 3 (B PLUS (0. 0.)));", "VALEUR", "aire nulle")
+    assert refused("$FLOOR S = COUT (A D 3 B) ((C D 1 D1) ET (C D 1 (0. 9.)));", "VALEUR", "seul tenant")
+    assert refused("$FLOOR S = COUT (A D 3 B) ((C D 1 (0. 5.)) ET ((1. 5.) D 1 D1));", "VALEUR", "seul tenant")
+    assert refused("$FLOOR S = COUT (A D 3 B) (VIDE MAILLAGE);", "VALEUR", "maillage vide")
+    assert refused("$FLOOR S = COUT (A D 3 B) (COUT (A D 1 B) C);", "TYPE", "deux lignes")
+    assert refused("$FLOOR S = COUT (A D 3 B);", "TYPE", "POINT")
+    assert refused("$FLOOR S = COUT (A D 3 B) (C D 3 D1) A;", "TYPE", "non utilisable")
+    assert refused("OPTI DIME 2 ELEM SEG3; L = (0. 0.) D 2 (3. 0.); OPTI ELEM SEG2; S = COUT L ((0. 1.) D 2 (3. 1.));", "TYPE", "deux lignes")
+}
+
+test "COUT keeps the middles of curved lines" {
+    let ring = "OPTI DIME 2 ELEM SEG3; O = 0. 0.; L = CERC 3 (2. 0.) O (0. 2.); K = CERC 5 (5. 0.) O (0. 5.);"
+    let xs = numbers("$ring S = COUT L K; MESS (NBEL S) (NBNO S) (NBEL (CONT S)) (NBNO (INTE (CONT S) L)) (NBNO (INTE (CONT S) K));")
+    // 18 nodes of the lines, and one middle on each of the 9 sides between them.
+    assert xs == [8.0, 27.0, 10.0, 7.0, 11.0]
+    assert play("$ring S = COUT L K; MESS (NBEL (S ELEM TRI6));") == "8"
+}
+
+test "a refused quadratic COUT leaves no point" {
+    // The middle of the first line is far on the other side of the second one.
+    let g = points([v(0.0, 0.0, 0.0), v(2.0, 6.0, 0.0), v(4.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(2.0, 1.0, 0.0), v(4.0, 1.0, 0.0)])
+    let refusal = try {
+        let _ = mesh.seam(mut g, mesh.of_part(.Seg3, [0, 1, 2]), mesh.of_part(.Seg3, [3, 4, 5]))?
+        false
+    } catch { mesh.BadSeam.Folded { .. } => true, _ => false }
+    assert refusal && g.coords.len() == 6
+}
+
+test "COUT works from 1e-100 to 1e100" {
+    for (s, area) in [("E-100", 2.8e-199f64), ("E100", 2.8e201)] {
+        let xs = numbers("OPTI DIME 2 ELEM SEG2; S = COUT ((-2.$s 0.$s) D 5 (6.$s 1.$s)) ((-1.$s 5.$s) D 3 (5.$s 4.$s)); MESS (NBEL S) (MESU S);")
+        assert near(xs, [8.0, area], 1.0e-13)
+    }
+}
+
+// ---------------------------------------------------------------- COUT, a point
+
+test "COUT joins points, lines and surfaces to a point" {
+    assert near(numbers("OPTI DIME 2; N = (3. 0.) ET (0. 4.); S = COUT N (0. 0.); MESS (NBEL S) (MESU S) (NBNO S);"), [2.0, 7.0, 3.0], 1.0e-15)
+    assert play("OPTI DIME 2; S = COUT ((3. 0.) ET (0. 4.)) (0. 0.); MESS (NBEL (S ELEM SEG2));") == "2"
+    let square = "OPTI DIME 2 ELEM SEG2; L = (0. 0.) D 3 (6. 0.) D 2 (6. 5.) D 3 (0. 5.) D 2;"
+    assert near(numbers("$square S = COUT L (2. 1.); MESS (NBEL S) (NBNO S) (MESU S) (NBEL (CONT S));"), [10.0, 11.0, 30.0, 10.0], 1.0e-14)
+    // A box with corners at (0,0,0) and (3,2,4), from a point inside: every element is upright.
+    let skin = "OPTI DIME 3 ELEM TRI3; S = (((0. 0. 0.) D 2 (3. 0. 0.)) TRAN 2 (0. 2. 0.)); OPTI ELEM CUB8; F = CHAN TRI3 (ENVE (VOLU (((0. 0. 0.) D 2 (3. 0. 0.)) TRAN 2 (0. 2. 0.)) 2 'TRAN' (0. 0. 4.)));"
+    let xs = numbers("$skin T = COUT F (1.1 0.9 1.7); MESS (NBEL F) (NBEL T) (MESU T); U = COUT (INVE F) (1.1 0.9 1.7); MESS (MESU U);")
+    assert near(xs, [48.0, 48.0, 24.0, 24.0], 1.0e-14)
+    assert play("$skin MESS (NBEL ((COUT F (1.1 0.9 1.7)) ELEM TET4));") == "48"
+}
+
+test "COUT gives tetrahedra a positive volume from either side" {
+    for z in [2.0f64, -2.0] {
+        let g = points([v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0), v(0.0, 3.0, 0.0), v(1.0, 1.0, z)])
+        let made = try { mesh.star(g, mesh.of_part(.Tri3, [0, 1, 2]), 3)? } catch { _ => mesh.empty("") }
+        assert made.count() == 1 && made.parts[0].shape == .Tet4
+        assert !mesh.inside_out(g, .Tet4, made.parts[0].conn)
+    }
+}
+
+test "COUT leaves out what holds the point already, merged or not" {
+    let fan = "OPTI DIME 2 ELEM SEG2; L = (0. 0.) D 1 (4. 0.) D 1 (5. 3.) D 1 (2. 6.) D 1 (-1. 3.) D 1;"
+    // Five sides, two of which hold the point: three triangles still fill the polygon.
+    let whole = numbers("$fan S = COUT L (2. 2.); MESS (MESU S);")
+    assert near(numbers("$fan S = COUT L (POIN L 1); MESS (NBEL S) (MESU S);"), [3.0, whole[0]], 1.0e-14)
+    assert near(numbers("$fan P = 1.E-7 0.; ELIM 1.E-5 L P; S = COUT L P; MESS (NBEL S) (NBNO S);"), [3.0, 5.0], 1.0e-14)
+    // The point given and the points of the mesh, both merged into an older one.
+    assert play("OPTI DIME 2 ELEM SEG2; Q = 0. 0.; P = 0. 0.; L = (0. 0.) D 1 (4. 0.) D 1 (4. 4.); ELIM 1.E-5 L Q; ELIM 1.E-5 P Q; S = COUT L P; MESS (NBEL S) (NBNO S);") == "1 3"
+    assert refused("OPTI DIME 2 ELEM SEG2; A = 0. 0.; L = A D 1 (4. 0.); S = COUT L A;", "VALEUR", "touchent deja")
+    // A QUA4 that holds the point is left out before its shape is looked at.
+    assert refused("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; S = (A D 1 (4. 0. 0.)) TRAN 1 (0. 1. 0.); T = COUT S A;", "VALEUR", "touchent deja")
+}
+
+test "COUT refuses flat, overlapping and unknown elements" {
+    assert refused("OPTI DIME 2 ELEM SEG2; S = COUT ((0. 0.) D 3 (3. 1.)) (6. 2.);", "VALEUR", "alignes")
+    // Tenths: aligned but for their rounding.
+    assert refused("OPTI DIME 2 ELEM SEG2; S = COUT ((0.1 0.1) D 3 (0.7 0.7)) (0.3 0.3);", "VALEUR", "l'element")
+    assert refused("OPTI DIME 3 ELEM TRI3; S = ((0. 0. 0.) D 2 (3. 0. 1.)) TRAN 2 (0. 2. 0.); T = COUT S (9. 9. 3.);", "VALEUR", "coplanaires")
+    assert refused("OPTI DIME 2; S = COUT ((1. 2.) ET (3. 4.)) (3. 4.);", "VALEUR", "confondus")
+    // From outside, the near sides cover the far ones.
+    assert refused("OPTI DIME 2 ELEM SEG2; L = (0. 0.) D 1 (4. 0.) D 1 (4. 4.) D 1 (0. 4.) D 1; S = COUT L (9. 1.);", "VALEUR", "recouvre")
+    assert refused("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 4. 0.; S = COUT ((A D 1 B) ET (B D 1 A)) (1. 1.);", "VALEUR", "recouvre")
+    // Two triangles bent towards the point, seen on one side of the edge they share.
+    assert refused("OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 4. 0. 0.; S = (COUT (A D 1 B) (0. 3. 0.)) ET (COUT (A D 1 B) (0. 3. 1.)); T = COUT S (1. -1. 5.);", "VALEUR", "recouvre")
+    assert refused("OPTI DIME 3 ELEM QUA4; S = ((0. 0. 0.) D 2 (3. 0. 1.)) TRAN 2 (0. 2. 0.); T = COUT S (0. 0. 7.);", "NON SUPPORTE", "PYR5")
+    assert refused("OPTI DIME 2 ELEM SEG3; S = COUT ((0. 0.) D 2 (3. 0.)) (0. 1.);", "TYPE", "SEG3")
+    assert refused("OPTI DIME 2; S = COUT (VIDE MAILLAGE) (0. 1.);", "VALEUR", "maillage vide")
+}
+
+test "COUT joins to a point at every scale, and keeps colours" {
+    for (s, volume) in [("E-100", 1.0e-299f64), ("E100", 1.0e301)] {
+        let xs = numbers("OPTI DIME 3 ELEM TRI3; F = COUT ((0. 0. 0.) D 1 (3.$s 0. 0.)) (0. 4.$s 0.); T = COUT F (1.$s 1.$s 5.$s); MESS (NBEL T) (MESU T);")
+        assert near(xs, [1.0, volume], 1.0e-13)
+    }
+    assert play("OPTI DIME 2 ELEM SEG2; L = ((0. 0.) D 1 (4. 0.) COUL ROUG) ET ((4. 0.) D 2 (4. 5.) COUL VERT); S = COUT L (0. 9.); MESS (NBEL (S ELEM ROUG)) (NBEL (S ELEM VERT));") == "1 2"
+    assert play("OPTI DIME 2 ELEM SEG2 COUL BLEU; S = COUT ((0. 0.) D 1 (4. 0.)) (0. 9.) COUL JAUN; MESS (NBEL (S ELEM JAUN));") == "1"
+}
+
+// ---------------------------------------------------------------- BARY
+
+/// The mean that `BARY` gives to points of abscissae `xs`.
+priv fn mean_of(xs: Vec<f64>) -> f64 {
+    let g = points(xs.map { x => v(x, -x, 0.0) })
+    let made = mesh.barycentre(mut g, Vec.from_fn(xs.len()) { k => k }) ?? 0
+    let p = g.at(made)
+    if p.y == -p.x && p.z == 0.0 { p.x } else { std.f64.NAN }
+}
+
+test "BARY rounds the exact mean once, whatever the order" {
+    let least: f64 = 5.0e-324
+    let cases: Vec<(Vec<f64>, f64)> = [
+        ([1.0, 2.0, 4.0, 5.0], 3.0),
+        ([0.1, 0.2, 0.3], 0.2),
+        ([1.0e16, 1.0, -1.0e16], 0.333_333_333_333_333_3),
+        ([1.0e307, 1.7e308, 1.7e308, 1.5e308], 1.25e308),
+        ([1.7e308, -1.7e308, 6.0e-300], 2.0e-300),
+        ([least, least, 0.0], least),
+        ([least, 0.0, 0.0], 0.0),
+        ([-7.0], -7.0),
+    ]
+    for (xs, want) in cases {
+        for turn in 0..xs.len() {
+            let list = Vec.from_fn(xs.len()) { k => xs[(k + turn) % xs.len()] }
+            assert mean_of(list) == want
+            list.reverse()
+            assert mean_of(list) == want
+        }
+    }
+    // More terms than one integer of 64 bits holds.
+    assert mean_of(Vec.from_fn(20_001) { k => k.to_f64() + 0.5 }) == 10_000.5
+    assert mean_of(Vec.from_fn(3000) { k => if k % 3 == 0 { 1.5e308 } else { -7.5e307 } }) == 0.0
+}
+
+test "BARY knows how far its point may be" {
+    let g = points([])
+    for x in [1.0f64, 2.0, 6.0] { let _ = g.add_blurred(v(x, 1.0, 0.0), 0.0, v(0.25, 0.0, 0.0)) }
+    let p = mesh.barycentre(mut g, [0, 1, 2]) ?? 0
+    assert same(g.at(p), v(3.0, 1.0, 0.0))
+    assert g.blur(p).x >= 0.25 && g.blur(p).x < 0.2500001 && g.blur(p).y == 0.0
+}
+
+test "BARY counts each point once" {
+    let setup = "OPTI DIME 2 ELEM SEG2; L = (0. 0.) D 2 (8. 0.) D 1 (8. 9.);"
+    // Four points, though five ends of elements.
+    assert play("$setup G = BARY L; MESS (TYPE G) (COOR 1 G) (COOR 2 G);") == "POINT 5.00000000000000E+00 2.25000000000000E+00"
+    assert play("$setup G = BARY (INVE L); MESS (COOR 1 G) (COOR 2 G);") == play("$setup G = BARY L; MESS (COOR 1 G) (COOR 2 G);")
+    // Two points merged by ELIM are one.
+    assert play("OPTI DIME 1; N = (POIN 0.) ET (POIN 3.) ET (POIN 3.); MESS (COOR 1 (BARY N)); ELIM 1.E-9 N; MESS (COOR 1 (BARY N));") == "2.00000000000000E+00\n 1.50000000000000E+00"
+    assert play("OPTI DIME 2; N = (1.E307 1.7E308) ET (3.E307 1.7E308); G = BARY N; MESS (COOR 1 G) (COOR 2 G);") == "2.00000000000000E+307 1.70000000000000E+308"
+}
+
+test "BARY 'ELEM' gives one point for each element" {
+    let setup = "OPTI DIME 2 ELEM QUA4; S = ((0. 0.) D 3 (6. 0.)) TRAN 2 (0. 8.);"
+    for form in ["BARY S 'ELEM'", "BARY 'ELEM' S", "S BARY ELEM"] {
+        assert play("$setup G = $form; MESS (TYPE G) (NBEL G) (NBNO G) (NBEL (G ELEM POI1));") == "MAILLAGE 6 6 6"
+        assert numbers("$setup G = $form; MESS (COOR 1 (POIN G 2)) (COOR 2 (POIN G 2)) (COOR 1 (POIN G 6)) (COOR 2 (POIN G 6));") == [3.0, 2.0, 5.0, 6.0]
+    }
+    // Elements of two shapes and two colours.
+    assert play("OPTI DIME 2 ELEM SEG2; A = 0. 0.; L = (A D 1 (3. 0.) COUL ROUG) ET (COUT (A D 1 (3. 0.)) (0. 6.) COUL VERT); G = BARY L 'ELEM'; MESS (NBEL G) (NBEL (G ELEM VERT)) (COOR 2 (POIN (G ELEM VERT) 1));") == "2 1 2.00000000000000E+00"
+    // The middle, at 2, took the place of the end at 0: what is left is 2 and 4.
+    assert numbers("OPTI DIME 1 ELEM SEG3; L = (POIN 0.) D 1 (POIN 4.); N = POIN 4.; ELIM 3. (POIN L 2) (POIN L 1); G = BARY L 'ELEM'; MESS (COOR 1 (POIN G 1));") == [3.0]
+}
+
+test "BARY refuses what has no mean" {
+    assert refused("OPTI DIME 2; G = BARY (VIDE MAILLAGE);", "VALEUR", "maillage vide")
+    assert refused("OPTI DIME 2; G = BARY (VIDE MAILLAGE) 'ELEM';", "VALEUR", "maillage vide")
+    assert refused("OPTI DIME 2; G = BARY (1. 2.);", "TYPE", "MAILLAGE")
+    assert refused("OPTI DIME 2; G = BARY ((1. 2.) ET (3. 4.)) 'NOEU';", "TYPE", "NOEU")
+    let g = points([v(1.0, 0.0, 0.0), v(std.f64.INFINITY, 0.0, 0.0)])
+    assert mesh.barycentre(mut g, [0, 1]) is .None
+    assert mesh.barycentres(mut g, mesh.of_part(.Poi1, [0, 1])) is .None
+    assert g.coords.len() == 2
+}
+
+// ---------------------------------------------------------------- PAVE
+
+/// A box between eight corners, cut in `n` by `m` by `p`, its faces in the order `S1` (the
+/// floor), `S2`, `S3` (the front), `S4`, `S5` (the side), `S6`.
+priv fn faces(shape: str, corners: Vec<str>, n: u64, m: u64, p: u64) -> str {
+    let out = "OPTI DIME 3 ELEM $shape;"
+    for k in 0..8 { out.push(" P$k = ${corners[k]};") }
+    for (name, a, b, count) in [("A0", 0u64, 1u64, n), ("A1", 1, 2, m), ("A2", 2, 3, n), ("A3", 3, 0, m), ("B0", 4, 5, n), ("B1", 5, 6, m), ("B2", 6, 7, n), ("B3", 7, 4, m), ("H0", 0, 4, p), ("H1", 1, 5, p), ("H2", 2, 6, p), ("H3", 3, 7, p)] {
+        out.push(" $name = P$a D $count P$b;")
+    }
+    out.push(" S1 = DALL A0 A1 A2 A3; S2 = DALL B0 B1 B2 B3; S3 = DALL A0 H1 B0 H0; S4 = DALL A2 H3 B2 H2; S5 = DALL A3 H0 B3 H3; S6 = DALL A1 H2 B1 H1;")
+    out
+}
+
+const BRICK: [str; 8] = ["0. 0. 0.", "6. 0. 0.", "6. 4. 0.", "0. 4. 0.", "0. 0. 9.", "6. 0. 9.", "6. 4. 9.", "0. 4. 9."]
+const SKEW: [str; 8] = ["0. 0. 0.", "8. 1. 0.", "7. 6. 1.", "1. 5. 0.", "0. 1. 7.", "9. 0. 8.", "8. 7. 9.", "0. 6. 8."]
+
+priv fn boxed(shape: str, corners: [str; 8], n: u64, m: u64, p: u64) -> str { faces(shape, corners.to_vec(), n, m, p) }
+
+test "PAVE fills a brick, linear or quadratic" {
+    for (n, m, p) in [(1u64, 1u64, 1u64), (3, 2, 4), (2, 5, 1), (2, 2, 2)] {
+        let (cells, nodes) = (n * m * p, (n + 1) * (m + 1) * (p + 1))
+        let edges = n * (m + 1) * (p + 1) + (n + 1) * m * (p + 1) + (n + 1) * (m + 1) * p
+        let skin = 2 * (n * m + m * p + n * p)
+        let tail = "V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL V) (NBNO V) (NBEL (ENVE V)) (MESU V);"
+        assert near(numbers("${boxed("CUB8", BRICK, n, m, p)} $tail"), [cells.to_f64(), nodes.to_f64(), skin.to_f64(), 216.0], 1.0e-14)
+        assert near(numbers("${boxed("CU20", BRICK, n, m, p)} $tail"), [cells.to_f64(), (nodes + edges).to_f64(), skin.to_f64(), 216.0], 1.0e-13)
+    }
+    assert play("${boxed("CUB8", BRICK, 2, 1, 1)} V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL (V ELEM CUB8));") == "2"
+    assert play("${boxed("CU20", BRICK, 2, 1, 1)} V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL (V ELEM CU20));") == "2"
+}
+
+test "PAVE rests on the points of its faces" {
+    assert play("${boxed("CUB8", SKEW, 3, 2, 4)} V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL (DIFF (ENVE V) (S1 ET S2 ET S3 ET S4 ET S5 ET S6)));") == "0"
+    // The only point inside is the mean of the eight corners.
+    let xs = numbers("${boxed("CUB8", SKEW, 2, 2, 2)} V = PAVE S1 S2 S3 S4 S5 S6; I = DIFF (CHAN POI1 V) (CHAN POI1 (ENVE V)); MESS (NBEL I) (COOR 1 (POIN I 1)) (COOR 2 (POIN I 1)) (COOR 3 (POIN I 1));")
+    assert xs == [1.0, 4.125, 3.25, 4.125]
+}
+
+/// The box of `faces`, made of points 0 to 7 for its corners, `n` steps along each edge.
+priv fn shell(corner: Vec<mesh.Vec3>, n: u64) -> (mesh.Geometry, Vec<mesh.Mesh>) {
+    let g = points(corner)
+    let edge: Vec<mesh.Mesh> = []
+    for (a, b) in [(0u64, 1u64), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+        edge.push(mesh.line(mut g, a, b, mesh.Layers.even(n), false) ?? mesh.empty(""))
+    }
+    let out: Vec<mesh.Mesh> = []
+    for four in [[0u64, 1, 2, 3], [4, 5, 6, 7], [0, 9, 4, 8], [2, 11, 6, 10], [3, 8, 7, 11], [1, 10, 5, 9]] {
+        out.push(try { mesh.quadrangle(mut g, Vec.from_fn(4) { k => edge[four[k]].clone() }, false)? } catch { _ => mesh.empty("") })
+    }
+    (g, out)
+}
+
+const UPRIGHT: [mesh.Vec3; 8] = [mesh.Vec3 { x: 0.1, y: 0.2, z: 0.0 }, mesh.Vec3 { x: 6.3, y: 0.0, z: 0.1 }, mesh.Vec3 { x: 6.0, y: 4.7, z: 0.0 }, mesh.Vec3 { x: 0.0, y: 4.1, z: 0.3 }, mesh.Vec3 { x: 0.0, y: 0.0, z: 9.1 }, mesh.Vec3 { x: 6.1, y: 0.3, z: 8.0 }, mesh.Vec3 { x: 6.9, y: 4.0, z: 9.0 }, mesh.Vec3 { x: 0.7, y: 4.0, z: 9.9 }]
+
+/// The places of the points that `pave` adds, in order, or none when it refuses.
+priv fn inner(order: Vec<u64>, turned: bool) -> Vec<str> {
+    let (g, six) = shell(UPRIGHT.to_vec(), 4)
+    let count = g.coords.len()
+    let given = order.map { k => if turned { mesh.inverted(six[k]) } else { six[k].clone() } }
+    let made = try { mesh.pave(mut g, given)? } catch { _ => return [] }
+    if made.count() != 64 { return [] }
+    // Every cube is upright, whichever face comes first.
+    for e in 0..64 { if mesh.inside_out(g, .Cub8, made.parts[0].conn.slice(8 * e, 8 * e + 8)) { return [] } }
+    let out: Vec<str> = []
+    for id in count..g.coords.len() {
+        let p = g.at(id)
+        out.push("${p.x} ${p.y} ${p.z}")
+    }
+    out.sort()
+    out
+}
+
+test "PAVE gives the same points to the last bit in any order of the pairs" {
+    let want = inner([0, 1, 2, 3, 4, 5], false)
+    assert want.len() == 27
+    for order in [[1u64, 0, 2, 3, 4, 5], [2, 3, 0, 1, 4, 5], [4, 5, 2, 3, 0, 1], [5, 4, 3, 2, 1, 0], [3, 2, 5, 4, 0, 1]] {
+        assert inner(order.to_vec(), false) == want
+        assert inner(order.to_vec(), true) == want
+    }
+}
+
+test "PAVE keeps the grading of its faces" {
+    // Every edge along z is cut alike, in unequal parts: the points inside line up with them.
+    let graded = boxed("CUB8", BRICK, 2, 2, 3).replace("P0 D 3 P4", "P0 D -3 'DINI' 1. 'DFIN' 4. P4").replace("P1 D 3 P5", "P1 D -3 'DINI' 1. 'DFIN' 4. P5").replace("P2 D 3 P6", "P2 D -3 'DINI' 1. 'DFIN' 4. P6").replace("P3 D 3 P7", "P3 D -3 'DINI' 1. 'DFIN' 4. P7")
+    let xs = numbers("$graded V = PAVE S1 S2 S3 S4 S5 S6; I = DIFF (CHAN POI1 V) (CHAN POI1 (ENVE V)); MESS (NBEL I) (COOR 1 (POIN I 1)) (COOR 2 (POIN I 1)) (COOR 3 (POIN I 1)) (COOR 3 (POIN I 2)) (COOR 3 (POIN H0 2)) (COOR 3 (POIN H0 3));")
+    assert xs.len() == 7 && xs[0] == 2.0
+    assert near([xs[1], xs[2], xs[3], xs[4]], [3.0, 2.0, xs[5], xs[6]], 1.0e-14)
+    // Thicknesses 1, 2 and 4 parts of 7.
+    assert near([xs[5], xs[6]], [9.0 / 7.0, 27.0 / 7.0], 1.0e-14)
+}
+
+test "PAVE follows curved faces" {
+    // A quarter of a ring, against the same swept by VOLU: both have the same polygonal skin.
+    let ring = "OPTI DIME 3 ELEM CUB8; O = 0. 0. 0.; Z = 0. 0. 5.; A = 3. 0. 0.; B = 7. 0. 0.; C = 0. 7. 0.; E = 0. 3. 0.; AB = A D 3 B; BC = CERC 6 B O C; CE = C D 3 E; EA = CERC 6 E O A; S1 = DALL AB BC CE EA; S2 = S1 PLUS Z; S3 = AB TRAN 2 Z; S4 = CE TRAN 2 Z; S5 = EA TRAN 2 Z; S6 = BC TRAN 2 Z; ELIM 1.E-9 (S1 ET S2 ET S3 ET S4 ET S5 ET S6);"
+    let xs = numbers("$ring V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL V) (NBNO V) (MESU V);")
+    assert near(xs, [36.0, 84.0, 5.0 * 0.5 * 40.0 * 6.0 * (PI / 12.0).sin()], 1.0e-13)
+}
+
+test "PAVE refuses faces that do not bound a box" {
+    let setup = boxed("CUB8", BRICK, 3, 2, 4)
+    // Not one after its opposite.
+    assert refused("$setup V = PAVE S1 S3 S2 S4 S5 S6;", "VALEUR", "opposees")
+    let cube = boxed("CUB8", BRICK, 2, 2, 2)
+    assert refused("$cube V = PAVE S1 S3 S2 S4 S5 S6;", "VALEUR", "faces voisines")
+    assert refused("$cube V = PAVE S1 S2 S3 S4 S3 S4;", "VALEUR", "faces voisines")
+    assert refused("$cube V = PAVE S1 S1 S3 S4 S5 S6;", "VALEUR", "faces voisines")
+    // A face apart from the others, until ELIM merges the points.
+    assert refused("$cube T = S2 PLUS (0. 0. 0.); V = PAVE S1 T S3 S4 S5 S6;", "VALEUR", "ELIM")
+    assert play("$cube T = S2 PLUS (0. 0. 0.); ELIM 1.E-9 (S3 ET S4 ET S5 ET S6 ET T); V = PAVE S1 T S3 S4 S5 S6; MESS (NBEL V) (NBNO V);") == "8 27"
+    assert refused("$setup V = PAVE (CHAN TRI3 S1) S2 S3 S4 S5 S6;", "TYPE", "QUA4")
+    assert refused("$setup V = PAVE S1 S2 S3 S4 S5;", "TYPE", "MAILLAGE")
+    assert refused("$setup V = PAVE S1 (S2 ELEM 1) S3 S4 S5 S6;", "VALEUR", "opposees")
+    assert refused("$setup V = PAVE S1 (S2 ELEM (LECT 1 2 3 4 5)) S3 S4 S5 S6;", "VALEUR", "rectangle")
+    assert refused("$setup V = PAVE S1 (VIDE MAILLAGE) S3 S4 S5 S6;", "TYPE", "face 2")
+    assert refused("$setup W = CHAN QUADRATIQUE S2; V = PAVE S1 W S3 S4 S5 S6;", "TYPE", "face 2")
+    assert refused("OPTI DIME 2 ELEM QUA4; S = ((0. 0.) D 1 (1. 0.)) TRAN 1 (0. 1.); V = PAVE S S S S S S;", "VALEUR", "dimension 3")
+}
+
+test "PAVE refuses flat and twisted boxes, and leaves no point" {
+    let square = [v(0.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 4.0, 0.0), v(0.0, 4.0, 0.0)]
+    // The top turned half a turn, then a corner of it pushed under the floor.
+    let twisted = [v(4.0, 4.0, 4.0), v(0.0, 4.0, 4.0), v(0.0, 0.0, 4.0), v(4.0, 0.0, 4.0)]
+    let pushed = [v(0.0, 0.0, 4.0), v(4.0, 0.0, 4.0), v(4.0, 4.0, -9.0), v(0.0, 4.0, 4.0)]
+    for tops in [twisted, pushed] {
+        for n in [1u64, 3] {
+            let (g, six) = shell(Vec.from_fn(8) { k => if k < 4 { square[k] } else { tops[k - 4] } }, n)
+            let count = g.coords.len()
+            let refusal = try {
+                let _ = mesh.pave(mut g, six)?
+                false
+            } catch { mesh.BadBox.Flat { .. } => true, mesh.BadBox.Twisted { .. } => true, _ => false }
+            assert refusal && g.coords.len() == count
+        }
+    }
+}
+
+test "PAVE works from 1e-100 to 1e100" {
+    for (s, volume) in [("E-100", 2.16e-298f64), ("E100", 2.16e302)] {
+        let corners: Vec<str> = []
+        for c in BRICK { corners.push("${c.replace(" ", "$s ")}$s") }
+        assert near(numbers("${faces("CUB8", corners, 3, 2, 4)} V = PAVE S1 S2 S3 S4 S5 S6; MESS (NBEL V) (MESU V);"), [24.0, volume], 1.0e-13)
+    }
+}
+
+test "PAVE works on a model in traction" {
+    let run = "${boxed("CUB8", BRICK, 2, 2, 3)} V = PAVE S1 S2 S3 S4 S5 S6; MO = MODE V MECANIQUE ELASTIQUE; MA = MATE MO YOUN 200. NU 0.; K = RIGI MO MA; B1 = BLOQ UZ S1; B2 = BLOQ UX S5; B3 = BLOQ UY S3; B4 = BLOQ UZ S2; D4 = DEPI B4 0.9; U = RESO (K ET B1 ET B2 ET B3 ET B4) D4; S = SIGM MO MA U; MESS (MAXI (EXCO SMZZ S)) (MINI (EXCO SMZZ S));"
+    assert near(numbers(run), [20.0, 20.0], 1.0e-9)
+}
+
+// ---------------------------------------------------------------- What RIGI must accept
+
+/// A stiffness on the mesh `S`, and a word once it is made.
+const STIFF: str = "MO = MODE S MECANIQUE ELASTIQUE; MA = MATE MO YOUN 200. NU 0.; K = RIGI MO MA; MESS 'RAIDE';"
+
+/// A floor of 4 by 2, and tops turned half a turn above it and spread, by more and more.
+/// The corners and the middle of these cubes are upright: they fold elsewhere.
+const FLOORED: [str; 4] = ["0. 0. 0.", "4. 0. 0.", "4. 2. 0.", "0. 2. 0."]
+const SPREAD: [(f64, f64); 4] = [(4.0, 3.0), (5.0, 3.0), (6.0, 4.0), (8.0, 3.0)]
+
+priv fn spread(shape: str, a: f64, b: f64, n: u64) -> str {
+    let corners: Vec<str> = FLOORED.to_vec()
+    for (x, y) in [(a, b), (-a, b), (-a, -b), (a, -b)] { corners.push("${format.real(2.0 + x)} ${format.real(1.0 + y)} 5.") }
+    faces(shape, corners, n, n, n)
+}
+
+test "PAVE refuses a cube that folds away from its corners and its middle" {
+    for shape in ["CUB8", "CU20"] {
+        for (a, b) in SPREAD {
+            for n in [1u64, 2] {
+                assert refused("${spread(shape, a, b, n)} S = PAVE S1 S2 S3 S4 S5 S6;", "VALEUR", if n == 1 { "retourne" } else { "PAVE : cube" })
+            }
+        }
+    }
+    // The stiffness refuses the last one of them, made by hand.
+    assert refused("${spread("CUB8", 8.0, 3.0, 1)} S = MANU CUB8 P0 P1 P2 P3 P4 P5 P6 P7; $STIFF", "VALEUR", "retourne")
+}
+
+test "PAVE refuses a CU20 whose edge bends through it, and takes a softer bend" {
+    let setup = boxed("CU20", ["0. 0. 0.", "4. 0. 0.", "4. 2. 0.", "0. 2. 0.", "0. 0. 5.", "4. 0. 5.", "4. 2. 5.", "0. 2. 5."], 1, 1, 1)
+    for (by, sound) in [("2.2 1.1", false), ("-0.5 -0.3", true), ("0.9 0.5", true), ("1.5 0.8", true)] {
+        let bent = "${setup.replace("H0 = P0 D 1 P4;", "H0 = CER3 1 P0 ($by 2.5) P4;")} S = PAVE S1 S2 S3 S4 S5 S6;"
+        assert if sound { play("$bent $STIFF") == "RAIDE" } else { refused(bent, "VALEUR", "retourne") }
+    }
+}
+
+test "a refused fold of PAVE leaves no point" {
+    let corner = [v(0.0, 0.0, 0.0), v(4.0, 0.0, 0.0), v(4.0, 2.0, 0.0), v(0.0, 2.0, 0.0), v(8.0, 5.0, 5.0), v(-4.0, 5.0, 5.0), v(-4.0, -3.0, 5.0), v(8.0, -3.0, 5.0)]
+    for n in [1u64, 2, 3] {
+        let (g, six) = shell(corner.to_vec(), n)
+        let count = g.coords.len()
+        let refusal = try {
+            let _ = mesh.pave(mut g, six)?
+            false
+        } catch { mesh.BadBox.Flat { .. } => true, mesh.BadBox.Twisted { .. } => true, _ => false }
+        assert refusal && g.coords.len() == count
+    }
+}
+
+test "every cube of a skewed PAVE gives a stiffness" {
+    for shape in ["CUB8", "CU20"] { assert play("${boxed(shape, SKEW, 2, 3, 2)} S = PAVE S1 S2 S3 S4 S5 S6; $STIFF") == "RAIDE" }
+}
+
+/// `COUT` between an arc of three points, 6 wide and `rise` high, and a line 2 above.
+priv fn under(rise: str, swapped: bool, s: str) -> str {
+    let (arc, top) = ("(CER3 1 (0.$s 0.$s) (3.$s $rise$s) (6.$s 0.$s))", "((0.$s 2.$s) D 1 (6.$s 2.$s))")
+    "OPTI DIME 2 ELEM SEG3; S = COUT ${if swapped { "$top $arc" } else { "$arc $top" }};"
+}
+
+test "COUT refuses a TRI6 that folds, at every scale and in both orders" {
+    for swapped in [false, true] {
+        for s in ["", "E-100", "E100"] {
+            for rise in ["0.5", "0.8", "1.9"] { assert refused(under(rise, swapped, s), "VALEUR", "replie") }
+            assert play("${under("0.3", swapped, s)} MESS (NBEL S) (NBNO S);") == "2 9"
+        }
+        // Two thirds of 6 times 0.3 are taken from 12.
+        for (rise, area) in [("0.3", 10.8f64), ("-0.3", 13.2), ("-1.5", 18.0)] {
+            assert near(numbers("${under(rise, swapped, "")} MESS (MESU S);"), [area], 1.0e-13)
+            assert play("${under(rise, swapped, "")} $STIFF") == "RAIDE"
+        }
+    }
+}
+
+test "a TRI6 folded by a little leaves no point" {
+    // One third of the way down, the four straight pieces of the triangle are upright.
+    let g = points([v(0.0, 0.0, 0.0), v(3.0, 0.8, 0.0), v(6.0, 0.0, 0.0), v(0.0, 2.0, 0.0), v(3.0, 2.0, 0.0), v(6.0, 2.0, 0.0)])
+    let refusal = try {
+        let _ = mesh.seam(mut g, mesh.of_part(.Seg3, [0, 1, 2]), mesh.of_part(.Seg3, [3, 4, 5]))?
+        false
+    } catch { mesh.BadSeam.Folded { .. } => true, _ => false }
+    assert refusal && g.coords.len() == 6
+}
+
+// ---------------------------------------------------------------- COUT, common ends
+
+/// Elements and area of `COUT one two`, then of `COUT two one`; the stiffness is made each time.
+priv fn both_ways(setup: str, one: str, two: str, cells: u64, area: f64) -> bool {
+    let good = true
+    for src in ["$setup S = COUT ($one) ($two);", "$setup S = COUT ($two) ($one);"] {
+        good = good && near(numbers("$src MESS (NBEL S) (MESU S) (NBEL (CONT S));"), [cells.to_f64(), area, (cells + 2).to_f64()], 1.0e-13) && play("$src $STIFF") == "RAIDE"
+    }
+    good
+}
+
+const WEDGE: str = "OPTI DIME 2 ELEM SEG2; A = 1. 2.; B = 7. 2.; C = 1. 11.;"
+
+test "COUT opens and closes a corner between straight lines cut apart" {
+    for (n, m) in [(1u64, 1u64), (1, 2), (1, 9), (2, 7), (5, 5), (12, 3)] {
+        // The triangle A B C, by its corner A.
+        assert both_ways(WEDGE, "A D $n B", "A D $m C", n + m - 1, 27.0)
+        assert both_ways(WEDGE, "B D $n A", "C D $m A", n + m - 1, 27.0)
+    }
+    // Graded lines, whose first elements are far from alike.
+    assert both_ways(WEDGE, "A D -4 'DINI' 0.1 'DFIN' 3. B", "A D -3 'DINI' 4. 'DFIN' 1. C", 6, 27.0)
+}
+
+test "COUT fills a lens between two lines with the same ends" {
+    // Three sides of a triangle, two of which make one line.
+    for (n, p, q) in [(1u64, 1u64, 1u64), (1, 4, 1), (1, 1, 6), (1, 3, 5), (2, 2, 7), (6, 1, 1), (4, 5, 2)] {
+        assert both_ways(WEDGE, "A D $n B", "A D $p C D $q B", n + p + q - 2, 27.0)
+    }
+    // A flat top, between two slopes.
+    assert both_ways("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 8. 0.;", "A D 1 B", "A D 2 (2. 3.) D 4 (5. 3.) D 3 B", 8, 16.5)
+    // Two bows, one on each side of the line that joins their ends.
+    let eye = "OPTI DIME 2 ELEM SEG2; A = -3. 0.; B = 3. 0.; ABOVE = CER3 6 A (0. 2.) B; BELOW = CER3 4 A (0. -1.) B;"
+    let area = numbers("$eye MESS (MESU (SURF (ABOVE ET (INVE BELOW)) 'PLANE'));")
+    assert area.len() == 1 && both_ways(eye, "ABOVE", "BELOW", 8, area[0])
+}
+
+test "COUT fills corners and lenses of curved lines" {
+    let setup = "OPTI DIME 2 ELEM SEG3; A = 0. 0.; B = 6. 0.; C = 0. 5.;"
+    for (n, m) in [(1u64, 1u64), (1, 5), (3, 2)] {
+        assert both_ways(setup, "A D $n B", "A D $m C", n + m - 1, 15.0)
+        assert both_ways(setup, "B D $n A", "C D $m A", n + m - 1, 15.0)
+    }
+    // The triangle, and the arc of one parabola under it: two thirds of 6 times 1.
+    assert both_ways(setup, "CER3 1 A (3. -1.) B", "A D 1 C D 1 B", 1, 19.0)
+    for m in [2u64, 3, 8] { assert play("$setup S = COUT (A D 1 B) (CER3 $m A (3. 2.) B); $STIFF") == "RAIDE" }
+    assert refused("$setup S = COUT (A D 1 B) (CER3 1 A (3. 2.) B);", "VALEUR", "memes extremites")
+}
+
+test "COUT sees the ends that ELIM merged" {
+    let setup = "$WEDGE D1 = 1. 2.; E = 7. 2.; L = A D 1 B; K = D1 D 8 C;"
+    assert refused("$setup S = COUT L K;", "VALEUR", "aire nulle")
+    assert both_ways("$setup ELIM 1.E-9 L K;", "L", "K", 8, 27.0)
+    assert both_ways("$setup K = K D 2 E; ELIM 1.E-9 L K;", "L", "K", 9, 27.0)
+}
+
+test "COUT opens a corner of half a turn or more" {
+    // The lines leave A in opposite ways: no triangle takes the first element of both.
+    let setup = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 5. 0.; C = -3. 0.; T = 0. 6.;"
+    for (n, m) in [(1u64, 4u64), (2, 5), (4, 1), (7, 2)] {
+        assert both_ways(setup, "A D $n B", "A D 1 C D $m T", n + m, 24.0)
+        assert both_ways(setup, "B D $n A", "T D $m C D 1 A", n + m, 24.0)
+    }
+}
+
+// ---------------------------------------------------------------- CERC, exact bounds
+
+/// Whether `CERC` takes ends at `first` and `second` from the origin along x and y, in both
+/// orders, and whether it warns: `yes`, `told`, `no`, or `mixed` when the orders disagree.
+priv fn drift(first: str, second: str) -> str {
+    let out: Vec<str> = []
+    for ends in ["($first 0.) (0. 0.) (0. $second)", "(0. $second) (0. 0.) ($first 0.)"] {
+        let src = "OPTI DIME 2 ELEM SEG2; L = CERC 3 $ends; MESS (NBEL L);"
+        out.push(if refused(src, "VALEUR", "meme distance") { "no" } else if play(src) != "3" { "broken" } else if warned(src).contains("AVERTISSEMENT") { "told" } else { "yes" })
+    }
+    if out[0] == out[1] { out[0].clone() } else { "mixed" }
+}
+
+test "CERC has the same bounds at every scale" {
+    for s in ["", "E-300", "E-100", "E-7", "E-1", "E1", "E33", "E100", "E300"] {
+        for (part, want) in [("1.", "yes"), ("0.9991", "yes"), ("0.999", "yes"), ("0.998999999999", "told"), ("0.95", "told"), ("0.9375", "told"), ("0.937499999999", "no"), ("0.5", "no")] {
+            assert drift("1.$s", "$part$s") == want
+        }
+        // The bound does not ask for round numbers.
+        assert drift("7.2$s", "6.75$s") == "told" && drift("7.2$s", "6.7499999999$s") == "no"
+        assert drift("7.$s", "6.993$s") == "yes" && drift("7.$s", "6.9929999999$s") == "told"
+    }
+}
+
+test "CERC measures its radii from a centre anywhere and in space" {
+    // Radii of 5 and 4.6875, then of a little less.
+    for (x, want) in [("-1.8125 5.75", "4"), ("-1.8124 5.7499", "refus")] {
+        let got = play("OPTI DIME 2 ELEM SEG2; L = CERC 4 (4. 6.) (1. 2.) ($x); MESS (NBEL L);")
+        assert if want == "refus" { got.contains("meme distance") } else { got == want }
+    }
+    assert play("OPTI DIME 3 ELEM SEG2; L = CERC 4 (0. 16.E200 0.) (0. 0. 0.) (0. 0. 15.E200); MESS (NBEL L);") == "4"
+    assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 4 (0. 16.E200 0.) (0. 0. 0.) (0. 0. 14.9999E200);", "VALEUR", "meme distance")
+    // A product rounds too.
+    assert play("OPTI DIME 2 ELEM SEG2; R = 1.E100; L = CERC 4 (R 0.) (0. 0.) (0. (0.9375 * R)); MESS (NBEL L);") == "4"
+}
+
+test "CERC takes no slack from a coordinate that all its points share" {
+    for h in ["0.", "1.E9", "-1.E15"] {
+        assert play("OPTI DIME 3 ELEM SEG2; L = CERC 4 ($h 8.E-9 0.) ($h 0. 0.) ($h 0. 7.5E-9); MESS (NBEL L);") == "4"
+        assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 4 ($h 8.E-9 0.) ($h 0. 0.) ($h 0. 7.4999E-9);", "VALEUR", "meme distance")
+    }
+}

@@ -654,9 +654,9 @@ priv fn Machine.next_operator(m: Machine, items: Vec<syntax.Expr>, from: u64, sa
         if m.callee(items[i]) is .Some(name) {
             if Operator.parse(name) is .Some(o) {
                 if same is .None { return i }
-                if o is .Droi | .Cerc && same is .Some(.Droi) | .Some(.Cerc) { return i }
+                if o is .Droi | .Cerc | .Cer3 && same is .Some(.Droi) | .Some(.Cerc) | .Some(.Cer3) { return i }
                 if o == .Coul && same is .Some(maker) && maker.makes_mesh() { return i }
-                if o == .Tran && same is .Some(.Droi) | .Some(.Cerc) | .Some(.Tran) { return i }
+                if o == .Tran && same is .Some(.Droi) | .Some(.Cerc) | .Some(.Cer3) | .Some(.Tran) { return i }
             }
         }
     }

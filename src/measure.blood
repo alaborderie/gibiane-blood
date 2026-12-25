@@ -106,6 +106,8 @@ fn WholeVec.zero() -> WholeVec {
 
 fn WholeVec.plus(a: WholeVec, b: WholeVec) -> WholeVec { WholeVec { x: a.x.plus(b.x), y: a.y.plus(b.y), z: a.z.plus(b.z) } }
 
+priv fn WholeVec.minus(a: WholeVec, b: WholeVec) -> WholeVec { WholeVec { x: a.x.minus(b.x), y: a.y.minus(b.y), z: a.z.minus(b.z) } }
+
 priv fn WholeVec.cross(a: WholeVec, b: WholeVec) -> WholeVec {
     WholeVec {
         x: a.y.times(b.z).minus(a.z.times(b.y)),
@@ -133,10 +135,7 @@ priv fn whole_vec(p: Vec3, unit: i64) -> WholeVec { WholeVec { x: whole(p.x, uni
 /// The points seen from the first one, in units of two to the power `unit`.
 priv fn from_first(points: Vec<Vec3>, unit: i64) -> Vec<WholeVec> {
     let o = whole_vec(points[0], unit)
-    points.map { p =>
-        let at = whole_vec(p, unit)
-        WholeVec { x: at.x.minus(o.x), y: at.y.minus(o.y), z: at.z.minus(o.z) }
-    }
+    points.map { p => whole_vec(p, unit).minus(o) }
 }
 
 /// The points `ids` seen from the first one, in a unit common to all.
@@ -263,6 +262,38 @@ fn frame_of(g: Geometry, ids: Vec<u64>) -> Option<Frame> {
 fn Frame.seen(f: Frame, p: Vec3) -> WholeVec {
     let at = whole_vec(p, f.unit)
     WholeVec { x: at.x.minus(f.low.x), y: at.y.minus(f.low.y), z: at.z.minus(f.low.z) }
+}
+
+/// The square of the distance between two points, in units of two to the power `2 * unit`,
+/// and how far it may be, their coordinates being off by `slack`, which is little beside
+/// their distance. An axis along which they are not apart adds nothing, wherever they are.
+priv fn squared_distance(p: Vec3, q: Vec3, slack: Vec3, unit: i64) -> (Whole, Whole) {
+    let v = whole_vec(p, unit).minus(whole_vec(q, unit)).size()
+    let off = whole_vec(slack, unit)
+    (v.dot(v), v.plus(v).dot(off))
+}
+
+/// The last digit, on each axis, of `p` seen from `centre`, which reading a decimal
+/// loses. It is that of the radius: where the circle stands adds nothing to it.
+priv fn reading_gap(p: Vec3, centre: Vec3) -> Vec3 {
+    let off = Vec.from_fn(3) { k =>
+        let d = (p.axis(k) - centre.axis(k)).abs()
+        if d > 0.0 { std.f64.max(std.f64.EPSILON * d, LEAST) } else { 0.0 }
+    }
+    Vec3 { x: off[0], y: off[1], z: off[2] }
+}
+
+/// True when the distances from `centre` to `a` and to `b` differ by more than one part in
+/// `share` of the larger, give or take the last digit of each radius. Squares
+/// are compared, as whole numbers: `(share - 1)^2 max > share^2 min`.
+pub fn unequal_radii(g: Geometry, centre: u64, a: u64, b: u64, share: i64) -> bool {
+    let (o, p, q) = (g.at(centre), g.at(a), g.at(b))
+    let (near, far) = (reading_gap(p, o), reading_gap(q, o))
+    let unit = common_unit([o, p, q, near, far])
+    let (first, second) = (squared_distance(p, o, near, unit), squared_distance(q, o, far, unit))
+    let (long, short) = if compared(first.0.limbs, second.0.limbs) >= 0 { (first, second) } else { (second, first) }
+    let (less, whole) = (Whole.of((share - 1) * (share - 1)), Whole.of(share * share))
+    long.0.minus(long.1).times(less).minus(short.0.plus(short.1).times(whole)).sign() > 0
 }
 
 fn Whole.of(k: i64) -> Whole { Whole { negative: k < 0, limbs: if k == 0 { [] } else { [k.abs().to_u64()] } } }

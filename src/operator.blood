@@ -15,6 +15,7 @@ pub enum Operator {
     Ega, Neg, Et, Ou
     Lire, Vide, Inve, Uniq, Orie, Sort, Defo, Aret, Rege, Vect, Mesu
     Sauv, Rest, Redu, IntComp, Venv, Tass, Brui
+    Cer3, Cout, Bary, Pave
 }
 
 pub fn Operator.parse(name: str) -> Option<Operator> {
@@ -146,6 +147,10 @@ pub fn Operator.parse(name: str) -> Option<Operator> {
         "VENV" => .Venv,
         "TASS" => .Tass,
         "BRUI" => .Brui,
+        "CER3" => .Cer3,
+        "COUT" => .Cout,
+        "BARY" => .Bary,
+        "PAVE" => .Pave,
         _ => return .None,
     }
     .Some(op)
@@ -157,7 +162,7 @@ pub fn Operator.stands_alone(op: Operator) -> bool { op is .Tabl | .Prog | .Lect
 /// Gives a mesh, that a `COUL` written after its arguments colours. `ELEM` and `MANU`
 /// take colours of their own.
 pub fn Operator.makes_mesh(op: Operator) -> bool {
-    op is .Droi | .Cerc | .Dall | .Tran | .Plus | .Moin | .Volu | .Rota | .Regl | .Surf | .Cont | .Enve | .Face | .Cote | .Syme | .Homo | .Tour | .Aret | .Rege | .Diff | .Inte | .Inve | .Chan
+    op is .Droi | .Cerc | .Dall | .Tran | .Plus | .Moin | .Volu | .Rota | .Regl | .Surf | .Cont | .Enve | .Face | .Cote | .Syme | .Homo | .Tour | .Aret | .Rege | .Diff | .Inte | .Inve | .Chan | .Cer3 | .Cout | .Bary | .Pave
 }
 
 /// Reads `n * x` as `n` copies of `x`.
@@ -211,6 +216,7 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
         .IntComp => [m.interpolate_field(mut a)?],
         .Tass => [m.packed(mut a)?],
         .Brui => [m.noisy(mut a)?],
+        .Cer3 | .Cout | .Bary | .Pave => [m.woven(op, mut a)?],
         // `values` handles these two: their operands are names, not values.
         .Oubl => fail a.error(.Syntax, "OUBLIER s'emploie seul, suivi d'un nom d'objet"),
         .Sauv => fail a.error(.Syntax, "SAUV s'ecrit en tete d'instruction, suivi des noms d'objets"),
