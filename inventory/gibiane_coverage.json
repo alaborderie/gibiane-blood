@@ -39,16 +39,16 @@
  },
  "evidence_runs": [
   {
-   "id": "m5",
-   "summary": "evidence/m5-all/summary.json",
-   "sha256": "eabc8fd45e3950ac8948baebfb7d1cf036468f37f513d0dff26105359f8628f0",
-   "git_commit": "9730e36001a1f9f4f75ce257828e4eb233799b0c"
+   "id": "m6",
+   "summary": "evidence/m6-all/summary.json",
+   "sha256": "072c6111f6c40a6ecbd332863a41270746a5f651184e828fcb424f610a688acd",
+   "git_commit": "97d7c395fe3350b779227988bed5cc7a130c7ee6"
   },
   {
-   "id": "holdout_m5",
-   "summary": "evidence/m5-holdout/summary.json",
-   "sha256": "8d6b1dfb8e75ad0111a45db220a320dae43f9276b42147ea5553db9fd2c70200",
-   "git_commit": "9730e36001a1f9f4f75ce257828e4eb233799b0c"
+   "id": "holdout_m6",
+   "summary": "evidence/m6-holdout/summary.json",
+   "sha256": "d146df98c9a4b49f3056f82433777579226a1942ad54ace1e3e8c3c577e23d6b",
+   "git_commit": "97d7c395fe3350b779227988bed5cc7a130c7ee6"
   }
  ],
  "domains": [
@@ -88,6 +88,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -129,6 +138,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -168,6 +181,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -238,6 +260,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -311,6 +342,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -382,6 +422,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -414,6 +463,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -453,6 +506,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -484,7 +546,16 @@
     },
     {
      "name": "SAUT",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "assignment",
@@ -518,6 +589,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -559,6 +639,10 @@
        "division_by_zero",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_missing_object",
        "neg_oob_extr",
@@ -599,6 +683,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -670,6 +763,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -712,6 +814,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -753,6 +859,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -824,6 +939,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -866,6 +990,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -907,6 +1035,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -978,6 +1115,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -1020,6 +1166,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -1061,6 +1211,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -1114,6 +1273,11 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_lang_surface",
+       "m6_thin_shells",
        "nonlinear_plastic_bar",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -1132,6 +1296,7 @@
        "w6d_dini_face_intcomp"
       ],
       "in_negative_deck": [
+       "m6_neg_incompatible_supports",
        "neg_missing_object",
        "unknown_operator"
       ]
@@ -1148,6 +1313,11 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_lang_surface",
+      "m6_thin_shells",
       "nonlinear_plastic_bar",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -1218,7 +1388,16 @@
     },
     {
      "name": "operator_shadowing",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "CHAI",
@@ -1235,7 +1414,16 @@
     },
     {
      "name": "MOT",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "TEXT",
@@ -1280,15 +1468,18 @@
      "name": "ABS",
      "exposure": {
       "blood_analytical_pass": [
-       "lang_math_truncation"
+       "lang_math_truncation",
+       "m6_lang_surface"
       ]
      },
      "witness": [
-      "lang_math_truncation"
+      "lang_math_truncation",
+      "m6_lang_surface"
      ],
      "status": "blocked",
      "cases": [
-      "lang_math_truncation"
+      "lang_math_truncation",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1358,11 +1549,35 @@
     },
     {
      "name": "TAN",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "witness": [
+      "m6_lang_surface"
+     ],
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "ATG",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "witness": [
+      "m6_lang_surface"
+     ],
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "**",
@@ -1429,13 +1644,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_listmots_ops",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_vibr_modes"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_listmots_ops",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_vibr_modes"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1443,11 +1660,15 @@
      "name": "NBNO",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
        "w5_select_cerc"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
       "w5_select_cerc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -1456,6 +1677,8 @@
      "name": "NBEL",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
        "w5_mesh_topo",
        "w5_select_cerc",
        "w5g_list_resu",
@@ -1465,6 +1688,8 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
       "w5_mesh_topo",
       "w5_select_cerc",
       "w5g_list_resu",
@@ -1479,7 +1704,16 @@
     },
     {
      "name": "TEMP",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_lang_surface"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_lang_surface"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "ARGU",
@@ -1498,11 +1732,13 @@
      "name": "real_table_keys",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
        "w6c_redu_manu_keys"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
       "w6c_redu_manu_keys"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -1521,6 +1757,7 @@
        "lang_listmots_ops",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_vibr_modes",
        "w5_select_cerc"
       ]
      },
@@ -1530,6 +1767,7 @@
       "lang_listmots_ops",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_vibr_modes",
       "w5_select_cerc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -1563,6 +1801,7 @@
        "lang_listmots_ops",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_vibr_modes",
        "w5_select_cerc"
       ]
      },
@@ -1572,6 +1811,7 @@
       "lang_listmots_ops",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_vibr_modes",
       "w5_select_cerc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -1581,13 +1821,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_control_flow",
-       "lang_tables_lists_evol"
+       "lang_tables_lists_evol",
+       "m6_field_table"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_control_flow",
-      "lang_tables_lists_evol"
+      "lang_tables_lists_evol",
+      "m6_field_table"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1596,13 +1838,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_control_flow",
-       "lang_tables_lists_evol"
+       "lang_tables_lists_evol",
+       "m6_field_table"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_control_flow",
-      "lang_tables_lists_evol"
+      "lang_tables_lists_evol",
+      "m6_field_table"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1650,13 +1894,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_control_flow",
-       "lang_tables_lists_evol"
+       "lang_tables_lists_evol",
+       "m6_field_table"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_control_flow",
-      "lang_tables_lists_evol"
+      "lang_tables_lists_evol",
+      "m6_field_table"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1692,13 +1938,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_math_truncation",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_lang_surface"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_math_truncation",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1707,13 +1955,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_math_truncation",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_lang_surface"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_math_truncation",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1737,13 +1987,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_math_truncation",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_lang_surface"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_math_truncation",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1752,13 +2004,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_math_truncation",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_lang_surface"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_math_truncation",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -1841,6 +2095,8 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_field_table",
+       "m6_vibr_modes",
        "w5_select_cerc"
       ]
      },
@@ -1851,6 +2107,8 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_field_table",
+      "m6_vibr_modes",
       "w5_select_cerc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -1887,6 +2145,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -1927,6 +2194,9 @@
        "division_by_zero",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_missing_object",
        "neg_oob_extr",
@@ -1966,6 +2236,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2009,12 +2288,14 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_control_flow",
+       "m6_field_table",
        "w5_select_cerc"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_control_flow",
+      "m6_field_table",
       "w5_select_cerc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -2051,6 +2332,15 @@
        "lang_math_truncation",
        "lang_procedures_recursion",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2093,6 +2383,10 @@
        "inc4_neg_axis_dime3",
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_file",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "neg_erre_5",
        "neg_missing_object",
@@ -2134,6 +2428,15 @@
       "lang_math_truncation",
       "lang_procedures_recursion",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2201,6 +2504,11 @@
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
        "lang_listmots_ops",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2238,6 +2546,9 @@
       ],
       "in_negative_deck": [
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness"
       ]
@@ -2268,6 +2579,11 @@
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
       "lang_listmots_ops",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2332,6 +2648,14 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2371,6 +2695,8 @@
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness",
        "type_mismatch"
@@ -2401,6 +2727,14 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2466,6 +2800,12 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2500,6 +2840,9 @@
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness"
       ]
@@ -2529,6 +2872,12 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2589,6 +2938,11 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2621,6 +2975,8 @@
        "w6c_redu_manu_keys"
       ],
       "in_negative_deck": [
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "singular_stiffness"
       ]
      },
@@ -2649,6 +3005,11 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2709,6 +3070,10 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
        "nonlinear_plastic_bar",
        "orthotropic_2d_traction",
        "plane_strain_compression",
@@ -2762,6 +3127,10 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
       "nonlinear_plastic_bar",
       "orthotropic_2d_traction",
       "plane_strain_compression",
@@ -2815,6 +3184,11 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2843,6 +3217,8 @@
        "w6a_multifrontal_3d"
       ],
       "in_negative_deck": [
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "singular_stiffness"
       ]
      },
@@ -2871,6 +3247,11 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2907,6 +3288,8 @@
        "lang_listmots_ops",
        "lang_math_truncation",
        "lang_tables_lists_evol",
+       "m6_field_table",
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped",
        "w6b_sauv_rest",
@@ -2918,6 +3301,8 @@
       "lang_listmots_ops",
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_field_table",
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped",
       "w6b_sauv_rest",
@@ -2954,6 +3339,9 @@
       "blood_analytical_pass": [
        "lang_math_truncation",
        "lang_tables_lists_evol",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -2972,6 +3360,9 @@
      "cases": [
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -2990,6 +3381,8 @@
       "blood_analytical_pass": [
        "inc4_axis_solid_tension",
        "lang_listmots_ops",
+       "m6_capa_diffusion",
+       "m6_field_table",
        "w5_postproc_fields"
       ]
      },
@@ -2997,6 +3390,8 @@
      "cases": [
       "inc4_axis_solid_tension",
       "lang_listmots_ops",
+      "m6_capa_diffusion",
+      "m6_field_table",
       "w5_postproc_fields"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -3014,6 +3409,7 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_tables_lists_evol",
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped",
        "w5_sort_svg"
@@ -3022,6 +3418,7 @@
      "status": "blocked",
      "cases": [
       "lang_tables_lists_evol",
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped",
       "w5_sort_svg"
@@ -3049,12 +3446,14 @@
      "name": "CHARGEME",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped"
      ],
@@ -3077,13 +3476,15 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_math_truncation",
-       "lang_procedures_recursion"
+       "lang_procedures_recursion",
+       "m6_lang_surface"
       ]
      },
      "status": "blocked",
      "cases": [
       "lang_math_truncation",
-      "lang_procedures_recursion"
+      "lang_procedures_recursion",
+      "m6_lang_surface"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     }
@@ -3120,6 +3521,14 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -3159,6 +3568,8 @@
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness",
        "type_mismatch"
@@ -3189,6 +3600,14 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -3265,6 +3684,7 @@
        "inc4_ortho_off_axis",
        "inc4_ortho_plane_strain",
        "lame_cylinder_axis",
+       "m6_mesh_ops",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -3297,6 +3717,7 @@
       "inc4_ortho_off_axis",
       "inc4_ortho_plane_strain",
       "lame_cylinder_axis",
+      "m6_mesh_ops",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -3318,7 +3739,16 @@
     },
     {
      "name": "SURF",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "REGL",
@@ -3337,6 +3767,10 @@
      "name": "TRAN",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
        "solid_3d_traction_cub8",
        "w5_mesh_topo",
        "w5_postproc_fields",
@@ -3348,11 +3782,16 @@
        "w6d_dini_face_intcomp"
       ],
       "in_negative_deck": [
-       "inc4_neg_timo_on_surface"
+       "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
       "solid_3d_traction_cub8",
       "w5_mesh_topo",
       "w5_postproc_fields",
@@ -3367,12 +3806,23 @@
     },
     {
      "name": "ROTA",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "VOLU",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
+       "m6_mesh_shapes",
        "solid_3d_traction_cub8",
        "w5_mesh_topo",
        "w6a_multifrontal_3d",
@@ -3381,6 +3831,8 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
+      "m6_mesh_shapes",
       "solid_3d_traction_cub8",
       "w5_mesh_topo",
       "w6a_multifrontal_3d",
@@ -3390,7 +3842,16 @@
     },
     {
      "name": "PAVE",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "COTE",
@@ -3407,7 +3868,16 @@
     },
     {
      "name": "CONT",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "ENVE",
@@ -3443,12 +3913,17 @@
      "name": "MANU",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_shapes",
        "w5_select_cerc",
        "w6d_dini_face_intcomp"
+      ],
+      "in_negative_deck": [
+       "m6_neg_invalid_mesh"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_mesh_shapes",
       "w5_select_cerc",
       "w6d_dini_face_intcomp"
      ],
@@ -3458,6 +3933,7 @@
      "name": "ELEM",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_shapes",
        "w5_mesh_topo",
        "w6a_multifrontal_3d",
        "w6c_redu_manu_keys"
@@ -3465,6 +3941,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_mesh_shapes",
       "w5_mesh_topo",
       "w6a_multifrontal_3d",
       "w6c_redu_manu_keys"
@@ -3481,6 +3958,10 @@
        "inc4_ortho_isotropic_limit",
        "inc4_ortho_off_axis",
        "inc4_ortho_plane_strain",
+       "m6_capa_diffusion",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -3510,6 +3991,10 @@
       "inc4_ortho_isotropic_limit",
       "inc4_ortho_off_axis",
       "inc4_ortho_plane_strain",
+      "m6_capa_diffusion",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -3551,7 +4036,16 @@
     },
     {
      "name": "INTE",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "FER_boundary",
@@ -3559,12 +4053,24 @@
     },
     {
      "name": "CHAN",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_shapes",
+       "m6_thin_shells"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_shapes",
+      "m6_thin_shells"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "PLUS",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_ops",
        "w5_mesh_topo",
        "w6a_multifrontal_3d",
        "w6d_dini_face_intcomp"
@@ -3572,6 +4078,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_mesh_ops",
       "w5_mesh_topo",
       "w6a_multifrontal_3d",
       "w6d_dini_face_intcomp"
@@ -3580,11 +4087,29 @@
     },
     {
      "name": "MOIN",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "HOMO",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "AFFI",
@@ -3592,19 +4117,55 @@
     },
     {
      "name": "SYME",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "TOUR",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "DEPL_move",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "DENS",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_ops"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_ops"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "SEG2",
@@ -3624,6 +4185,11 @@
        "inc4_rela_slider_45",
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -3638,6 +4204,7 @@
       ],
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
+       "m6_neg_missing_material",
        "singular_stiffness",
        "type_mismatch"
       ]
@@ -3658,6 +4225,11 @@
       "inc4_rela_slider_45",
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -3724,6 +4296,10 @@
        "inc4_ortho_off_axis",
        "inc4_ortho_plane_strain",
        "lame_cylinder_axis",
+       "m6_hand_fields",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -3746,6 +4322,8 @@
       ],
       "in_negative_deck": [
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
        "neg_bad_elem_mode"
       ]
      },
@@ -3760,6 +4338,10 @@
       "inc4_ortho_off_axis",
       "inc4_ortho_plane_strain",
       "lame_cylinder_axis",
+      "m6_hand_fields",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -3786,11 +4368,13 @@
      "name": "QUA8",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_hand_fields",
        "quad_qua8_pure_bending"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_hand_fields",
       "quad_qua8_pure_bending"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -3799,6 +4383,7 @@
      "name": "CUB8",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
        "solid_3d_traction_cub8",
        "w5_mesh_topo",
        "w6a_multifrontal_3d",
@@ -3810,6 +4395,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
       "solid_3d_traction_cub8",
       "w5_mesh_topo",
       "w6a_multifrontal_3d",
@@ -3819,19 +4405,55 @@
     },
     {
      "name": "CU20",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_shapes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_shapes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "TET4",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_shapes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_shapes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "TE10",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_shapes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_shapes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "PRI6",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_mesh_shapes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_mesh_shapes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "PYR5",
@@ -3977,6 +4599,10 @@
        "lang_listmots_ops",
        "lang_math_truncation",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
        "nonlinear_plastic_bar",
        "orthotropic_2d_traction",
        "plane_strain_compression",
@@ -4036,6 +4662,10 @@
       "lang_listmots_ops",
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
       "nonlinear_plastic_bar",
       "orthotropic_2d_traction",
       "plane_strain_compression",
@@ -4090,6 +4720,10 @@
       "lang_listmots_ops",
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
       "nonlinear_plastic_bar",
       "orthotropic_2d_traction",
       "plane_strain_compression",
@@ -4124,6 +4758,8 @@
      "name": "EXCO",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -4147,6 +4783,8 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -4174,6 +4812,7 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_listmots_ops",
+       "m6_field_table",
        "w5_postproc_fields",
        "w5_sort_svg",
        "w6c_redu_manu_keys"
@@ -4182,6 +4821,7 @@
      "status": "blocked",
      "cases": [
       "lang_listmots_ops",
+      "m6_field_table",
       "w5_postproc_fields",
       "w5_sort_svg",
       "w6c_redu_manu_keys"
@@ -4199,6 +4839,11 @@
        "inc4_axis_solid_tension",
        "lang_listmots_ops",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_mesh_ops",
        "nonlinear_plastic_bar",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -4231,6 +4876,11 @@
       "inc4_axis_solid_tension",
       "lang_listmots_ops",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_mesh_ops",
       "nonlinear_plastic_bar",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -4256,6 +4906,11 @@
       "inc4_axis_solid_tension",
       "lang_listmots_ops",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_mesh_ops",
       "nonlinear_plastic_bar",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -4286,6 +4941,11 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
+       "m6_mesh_ops",
        "plane_strain_compression",
        "plane_stress_traction",
        "plane_stress_tri3_traction",
@@ -4304,6 +4964,11 @@
      },
      "witness": [
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
       "plane_strain_compression",
       "plane_stress_traction",
       "plane_stress_tri3_traction",
@@ -4315,6 +4980,11 @@
      "status": "blocked",
      "cases": [
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
+      "m6_mesh_ops",
       "plane_strain_compression",
       "plane_stress_traction",
       "plane_stress_tri3_traction",
@@ -4380,7 +5050,18 @@
     },
     {
      "name": "XTY",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_capa_diffusion",
+       "m6_field_table"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_capa_diffusion",
+      "m6_field_table"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "YTX",
@@ -4392,6 +5073,8 @@
       "blood_analytical_pass": [
        "inc4_axis_solid_tension",
        "lang_listmots_ops",
+       "m6_capa_diffusion",
+       "m6_field_table",
        "w5_postproc_fields"
       ]
      },
@@ -4399,6 +5082,8 @@
      "cases": [
       "inc4_axis_solid_tension",
       "lang_listmots_ops",
+      "m6_capa_diffusion",
+      "m6_field_table",
       "w5_postproc_fields"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -4409,6 +5094,9 @@
       "blood_analytical_pass": [
        "lang_math_truncation",
        "lang_tables_lists_evol",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_lang_surface",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -4427,6 +5115,9 @@
      "cases": [
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_lang_surface",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -4467,6 +5158,7 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_tables_lists_evol",
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped",
        "w5_sort_svg"
@@ -4475,6 +5167,7 @@
      "status": "blocked",
      "cases": [
       "lang_tables_lists_evol",
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped",
       "w5_sort_svg"
@@ -4527,16 +5220,25 @@
      "name": "COOR",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_mesh_ops",
        "w5_postproc_fields",
        "w5_select_cerc",
        "w5_sort_svg",
        "w6b_sauv_rest",
        "w6c_redu_manu_keys",
        "w6d_dini_face_intcomp"
+      ],
+      "in_negative_deck": [
+       "m6_neg_incompatible_supports"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_mesh_ops",
       "w5_postproc_fields",
       "w5_select_cerc",
       "w5_sort_svg",
@@ -4577,7 +5279,16 @@
     },
     {
      "name": "MANU_CHML",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_hand_fields"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_hand_fields"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "PROI",
@@ -4629,7 +5340,16 @@
     },
     {
      "name": "PVEC",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_field_table"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_field_table"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "TRAN_matrix",
@@ -4637,7 +5357,19 @@
     },
     {
      "name": "CHAN_CHAM",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_hand_fields"
+      ],
+      "in_negative_deck": [
+       "m6_neg_incompatible_supports"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_hand_fields"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "POIN_select",
@@ -4649,6 +5381,8 @@
        "inc4_ortho_isotropic_limit",
        "inc4_ortho_off_axis",
        "inc4_ortho_plane_strain",
+       "m6_capa_diffusion",
+       "m6_thin_shells",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -4676,6 +5410,8 @@
       "inc4_ortho_isotropic_limit",
       "inc4_ortho_off_axis",
       "inc4_ortho_plane_strain",
+      "m6_capa_diffusion",
+      "m6_thin_shells",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -4703,6 +5439,8 @@
        "lang_listmots_ops",
        "lang_math_truncation",
        "lang_tables_lists_evol",
+       "m6_field_table",
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped",
        "w6b_sauv_rest",
@@ -4714,6 +5452,8 @@
       "lang_listmots_ops",
       "lang_math_truncation",
       "lang_tables_lists_evol",
+      "m6_field_table",
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped",
       "w6b_sauv_rest",
@@ -4723,7 +5463,16 @@
     },
     {
      "name": "INDE",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_field_table"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_field_table"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "DERI",
@@ -4768,6 +5517,7 @@
       "blood_analytical_pass": [
        "lang_listmots_ops",
        "lang_tables_lists_evol",
+       "m6_field_table",
        "w5_lire_csv",
        "w5_postproc_fields",
        "w5_select_cerc"
@@ -4776,6 +5526,7 @@
      "witness": [
       "lang_listmots_ops",
       "lang_tables_lists_evol",
+      "m6_field_table",
       "w5_lire_csv",
       "w5_postproc_fields",
       "w5_select_cerc"
@@ -4784,6 +5535,7 @@
      "cases": [
       "lang_listmots_ops",
       "lang_tables_lists_evol",
+      "m6_field_table",
       "w5_lire_csv",
       "w5_postproc_fields",
       "w5_select_cerc"
@@ -4794,12 +5546,14 @@
      "name": "CHAR",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped"
      ],
@@ -4810,6 +5564,7 @@
      "exposure": {
       "blood_analytical_pass": [
        "lang_listmots_ops",
+       "m6_field_table",
        "thermal_transient_lumped",
        "thermo_mech_clamped_bar",
        "thermo_mech_free_expansion",
@@ -4822,6 +5577,7 @@
      "status": "blocked",
      "cases": [
       "lang_listmots_ops",
+      "m6_field_table",
       "thermal_transient_lumped",
       "thermo_mech_clamped_bar",
       "thermo_mech_free_expansion",
@@ -4855,6 +5611,7 @@
       "blood_analytical_pass": [
        "beam_2d_pure_bending",
        "lame_cylinder_axis",
+       "m6_thin_shells",
        "quad_qua8_pure_bending",
        "w5_postproc_fields"
       ]
@@ -4863,6 +5620,7 @@
      "cases": [
       "beam_2d_pure_bending",
       "lame_cylinder_axis",
+      "m6_thin_shells",
       "quad_qua8_pure_bending",
       "w5_postproc_fields"
      ],
@@ -4897,6 +5655,13 @@
        "lame_cylinder_axis",
        "lang_control_flow",
        "lang_tables_lists_evol",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -4958,6 +5723,13 @@
       "lame_cylinder_axis",
       "lang_control_flow",
       "lang_tables_lists_evol",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -4997,16 +5769,22 @@
      "name": "MESU",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_mesh_ops",
+       "m6_mesh_shapes",
        "w5_mesh_topo",
        "w5_select_cerc"
       ]
      },
      "witness": [
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
       "w5_mesh_topo",
       "w5_select_cerc"
      ],
      "status": "blocked",
      "cases": [
+      "m6_mesh_ops",
+      "m6_mesh_shapes",
       "w5_mesh_topo",
       "w5_select_cerc"
      ],
@@ -5058,6 +5836,9 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_thin_shells",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -5110,6 +5891,9 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_thin_shells",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -5162,6 +5946,9 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_thin_shells",
        "orthotropic_2d_traction",
        "plane_strain_compression",
        "plane_stress_traction",
@@ -5211,6 +5998,9 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_thin_shells",
       "orthotropic_2d_traction",
       "plane_strain_compression",
       "plane_stress_traction",
@@ -5313,6 +6103,10 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -5365,6 +6159,10 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -5415,6 +6213,7 @@
        "inc4_rela_offset_ratio",
        "inc4_rela_slider_45",
        "inc4_timo_three_point_xz",
+       "m6_capa_diffusion",
        "plane_strain_compression",
        "plane_stress_traction",
        "plane_stress_tri3_traction",
@@ -5441,6 +6240,7 @@
       "inc4_rela_offset_ratio",
       "inc4_rela_slider_45",
       "inc4_timo_three_point_xz",
+      "m6_capa_diffusion",
       "plane_strain_compression",
       "plane_stress_traction",
       "plane_stress_tri3_traction",
@@ -5479,6 +6279,11 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -5532,6 +6337,11 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -5568,6 +6378,7 @@
        "inc4_maxi_open_stop",
        "inc4_maxi_two_stops",
        "inc4_rela_offset_ratio",
+       "m6_capa_diffusion",
        "thermal_1d",
        "thermal_1d_flux_bc",
        "thermal_1d_k50",
@@ -5583,6 +6394,7 @@
       "inc4_maxi_open_stop",
       "inc4_maxi_two_stops",
       "inc4_rela_offset_ratio",
+      "m6_capa_diffusion",
       "thermal_1d",
       "thermal_1d_flux_bc",
       "thermal_1d_k50",
@@ -5658,6 +6470,11 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -5683,6 +6500,9 @@
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness"
       ]
@@ -5709,6 +6529,11 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -5775,7 +6600,16 @@
     },
     {
      "name": "VMIS_kinematic",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_kinematic_plasticity"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_kinematic_plasticity"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "CHABOCHE",
@@ -5852,6 +6686,11 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -5884,6 +6723,8 @@
        "w6c_redu_manu_keys"
       ],
       "in_negative_deck": [
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "singular_stiffness"
       ]
      },
@@ -5912,6 +6753,11 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -5995,6 +6841,12 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_capa_diffusion",
+       "m6_field_table",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -6029,6 +6881,9 @@
       "in_negative_deck": [
        "inc4_neg_coq4_on_line",
        "inc4_neg_timo_on_surface",
+       "m6_neg_incompatible_supports",
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "neg_bad_elem_mode",
        "singular_stiffness"
       ]
@@ -6058,6 +6913,12 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_capa_diffusion",
+      "m6_field_table",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -6118,6 +6979,9 @@
        "inc4_timo_moment_torsion",
        "inc4_timo_three_point_xz",
        "lame_cylinder_axis",
+       "m6_hand_fields",
+       "m6_thin_shells",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam",
@@ -6138,6 +7002,8 @@
        "w6a_multifrontal_3d"
       ],
       "in_negative_deck": [
+       "m6_neg_invalid_mesh",
+       "m6_neg_missing_material",
        "singular_stiffness"
       ]
      },
@@ -6166,6 +7032,9 @@
       "inc4_timo_moment_torsion",
       "inc4_timo_three_point_xz",
       "lame_cylinder_axis",
+      "m6_hand_fields",
+      "m6_thin_shells",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam",
@@ -6197,6 +7066,8 @@
        "axial_bar_n20",
        "beam_2d_pure_bending",
        "lame_cylinder_axis",
+       "m6_field_table",
+       "m6_thin_shells",
        "plane_strain_compression",
        "plane_stress_traction",
        "plane_stress_tri3_traction",
@@ -6219,6 +7090,8 @@
       "axial_bar_n20",
       "beam_2d_pure_bending",
       "lame_cylinder_axis",
+      "m6_field_table",
+      "m6_thin_shells",
       "plane_strain_compression",
       "plane_stress_traction",
       "plane_stress_tri3_traction",
@@ -6306,6 +7179,9 @@
        "inc4_rela_offset_ratio",
        "inc4_rela_slider_45",
        "inc4_timo_three_point_xz",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_thin_shells",
        "nonlinear_plastic_bar",
        "orthotropic_2d_traction",
        "plane_strain_compression",
@@ -6344,6 +7220,9 @@
       "inc4_rela_offset_ratio",
       "inc4_rela_slider_45",
       "inc4_timo_three_point_xz",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_thin_shells",
       "nonlinear_plastic_bar",
       "orthotropic_2d_traction",
       "plane_strain_compression",
@@ -6364,12 +7243,14 @@
      "exposure": {
       "blood_analytical_pass": [
        "inc4_timo_moment_torsion",
+       "m6_thin_shells",
        "plate_coq4_pure_bending"
       ]
      },
      "status": "blocked",
      "cases": [
       "inc4_timo_moment_torsion",
+      "m6_thin_shells",
       "plate_coq4_pure_bending"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -6381,6 +7262,7 @@
        "inc4_axis_cylinder_external",
        "inc4_axis_solid_tension",
        "lame_cylinder_axis",
+       "m6_thin_shells",
        "w6a_multifrontal_3d"
       ]
      },
@@ -6389,6 +7271,7 @@
       "inc4_axis_cylinder_external",
       "inc4_axis_solid_tension",
       "lame_cylinder_axis",
+      "m6_thin_shells",
       "w6a_multifrontal_3d"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -6412,6 +7295,9 @@
        "w5_postproc_fields",
        "w5_sort_svg",
        "w6c_redu_manu_keys"
+      ],
+      "in_negative_deck": [
+       "m6_neg_invalid_mesh"
       ]
      },
      "status": "blocked",
@@ -6436,6 +7322,9 @@
       "blood_analytical_pass": [
        "inc4_ortho_plane_strain",
        "plane_strain_compression"
+      ],
+      "in_negative_deck": [
+       "m6_neg_incompatible_supports"
       ]
      },
      "status": "blocked",
@@ -6451,7 +7340,8 @@
       "blood_analytical_pass": [
        "inc4_axis_cylinder_external",
        "inc4_axis_solid_tension",
-       "lame_cylinder_axis"
+       "lame_cylinder_axis",
+       "m6_thin_shells"
       ],
       "in_negative_deck": [
        "inc4_neg_axis_dime3"
@@ -6461,7 +7351,8 @@
      "cases": [
       "inc4_axis_cylinder_external",
       "inc4_axis_solid_tension",
-      "lame_cylinder_axis"
+      "lame_cylinder_axis",
+      "m6_thin_shells"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
@@ -6473,12 +7364,14 @@
      "name": "3D_solid",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_field_table",
        "solid_3d_traction_cub8",
        "w6a_multifrontal_3d"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_field_table",
       "solid_3d_traction_cub8",
       "w6a_multifrontal_3d"
      ],
@@ -6496,6 +7389,9 @@
        "inc4_maxi_two_stops",
        "inc4_rela_offset_ratio",
        "inc4_rela_slider_45",
+       "m6_hand_fields",
+       "m6_kinematic_plasticity",
+       "m6_vibr_modes",
        "modal_axial_bar",
        "nonlinear_plastic_bar",
        "rela_tied_bars",
@@ -6505,6 +7401,7 @@
        "unilateral_contact_gap"
       ],
       "in_negative_deck": [
+       "m6_neg_missing_material",
        "singular_stiffness"
       ]
      },
@@ -6518,6 +7415,9 @@
       "inc4_maxi_two_stops",
       "inc4_rela_offset_ratio",
       "inc4_rela_slider_45",
+      "m6_hand_fields",
+      "m6_kinematic_plasticity",
+      "m6_vibr_modes",
       "modal_axial_bar",
       "nonlinear_plastic_bar",
       "rela_tied_bars",
@@ -6580,11 +7480,29 @@
     },
     {
      "name": "COQ2",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_thin_shells"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_thin_shells"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "COQ3",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_thin_shells"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_thin_shells"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "COQ4",
@@ -6608,7 +7526,16 @@
     },
     {
      "name": "DKT",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_thin_shells"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_thin_shells"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "DST",
@@ -6652,7 +7579,16 @@
     },
     {
      "name": "INVA",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_field_table"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_field_table"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "VMIS_stress",
@@ -6687,12 +7623,14 @@
      "name": "PASAPAS",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped"
      ],
@@ -6702,12 +7640,14 @@
      "name": "PASAPAS_time_stepping",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar",
        "thermal_transient_lumped"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar",
       "thermal_transient_lumped"
      ],
@@ -6733,11 +7673,13 @@
      "name": "plasticity",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_kinematic_plasticity",
        "nonlinear_plastic_bar"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_kinematic_plasticity",
       "nonlinear_plastic_bar"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -6817,6 +7759,7 @@
      "name": "COND",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
        "thermal_1d",
        "thermal_1d_flux_bc",
        "thermal_1d_k50",
@@ -6828,6 +7771,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
       "thermal_1d",
       "thermal_1d_flux_bc",
       "thermal_1d_k50",
@@ -6842,6 +7786,7 @@
      "name": "steady_conduction",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
        "thermal_1d",
        "thermal_1d_flux_bc",
        "thermal_1d_k50",
@@ -6853,6 +7798,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
       "thermal_1d",
       "thermal_1d_flux_bc",
       "thermal_1d_k50",
@@ -6882,7 +7828,16 @@
     },
     {
      "name": "CAPA",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_capa_diffusion"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_capa_diffusion"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "convection",
@@ -6907,11 +7862,13 @@
      "name": "source_volumic",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
        "thermal_1d_source_parabolic"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
       "thermal_1d_source_parabolic"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -6920,11 +7877,13 @@
      "name": "SOUR",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
        "thermal_1d_source_parabolic"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
       "thermal_1d_source_parabolic"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -6933,11 +7892,13 @@
      "name": "FLUX",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_capa_diffusion",
        "thermal_1d_flux_bc"
       ]
      },
      "status": "blocked",
      "cases": [
+      "m6_capa_diffusion",
       "thermal_1d_flux_bc"
      ],
      "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
@@ -7002,6 +7963,7 @@
      "name": "MASS",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam"
@@ -7009,6 +7971,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam"
@@ -7021,16 +7984,35 @@
     },
     {
      "name": "VIBR_simultaneous",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_vibr_modes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_vibr_modes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "VIBR_interval",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_vibr_modes"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_vibr_modes"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "modal_basis",
      "exposure": {
       "blood_analytical_pass": [
+       "m6_vibr_modes",
        "modal_axial_bar",
        "modal_cantilever_beam",
        "modal_simply_supported_beam"
@@ -7038,6 +8020,7 @@
      },
      "status": "blocked",
      "cases": [
+      "m6_vibr_modes",
       "modal_axial_bar",
       "modal_cantilever_beam",
       "modal_simply_supported_beam"
@@ -7156,7 +8139,16 @@
     },
     {
      "name": "diffusion_species",
-     "status": "untested"
+     "exposure": {
+      "blood_analytical_pass": [
+       "m6_capa_diffusion"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_capa_diffusion"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "fluid_EQEX",
@@ -7333,6 +8325,9 @@
      "exposure": {
       "blood_analytical_pass": [
        "w5_lire_csv"
+      ],
+      "in_negative_deck": [
+       "m6_neg_missing_file"
       ]
      },
      "status": "blocked",
@@ -7585,11 +8580,29 @@
     },
     {
      "name": "missing_material",
-     "status": "untested"
+     "exposure": {
+      "expected_refusal": [
+       "m6_neg_missing_material"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_neg_missing_material"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "incompatible_supports",
-     "status": "untested"
+     "exposure": {
+      "expected_refusal": [
+       "m6_neg_incompatible_supports"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_neg_incompatible_supports"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "out_of_bounds_EXTR",
@@ -7606,11 +8619,29 @@
     },
     {
      "name": "missing_file",
-     "status": "untested"
+     "exposure": {
+      "expected_refusal": [
+       "m6_neg_missing_file"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_neg_missing_file"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "invalid_mesh",
-     "status": "untested"
+     "exposure": {
+      "expected_refusal": [
+       "m6_neg_invalid_mesh"
+      ]
+     },
+     "status": "blocked",
+     "cases": [
+      "m6_neg_invalid_mesh"
+     ],
+     "reason": "Blood seul conforme (analytique ou refus attendu); oracle Cast3M indisponible"
     },
     {
      "name": "nonconvergence",
@@ -7718,399 +8749,520 @@
  ],
  "case_ledger": {
   "axial_bar": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/axial_bar.dgibi",
    "input_sha256": "3377fda2e60c43c74b22b46f43e25a57f60c8a8595db2928bfad05688362d4c0",
-   "output_sha256": "b863d18f81cfa2d623771976cbf377c38bc32426188f168ecdbdf2475bdbb34c",
+   "output_sha256": "2d82b50fb0658aa2c021ba047fd13d43c2c43237cde982beb3223d3c7f89fb8c",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "axial_bar_e70_f25k": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/axial_bar_e70_f25k.dgibi",
    "input_sha256": "5b6d59ff490e9d655f3584b580541df504424a7f5d11fda9aafddabf74b15888",
-   "output_sha256": "082435878d7449571501ade7250796b43c0bdc7db6d21e53d0acfa044f19294f",
+   "output_sha256": "b041c8b69cca7266b28c5600b5e5f6b3d86007f9f3bedf0b7e236a0fa28ef903",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "axial_bar_n10": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/axial_bar_n10.dgibi",
    "input_sha256": "c3ffb737d637c940e98ec88f489e2288cbe1895410d245d28b945e6c3cda8dd9",
-   "output_sha256": "1a22450d79ae5acf250ef963df9ff6ff0544d2471a51188dca57657c3a825232",
+   "output_sha256": "a51f36d187614d395a12249ecf50aee9d79b5e6706e5e37810573695fdd41200",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "axial_bar_n20": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/axial_bar_n20.dgibi",
    "input_sha256": "5ac0a38c87fbfd8a498a66d9cd8d0a3ea0728415c524b4a775c569ded3855048",
-   "output_sha256": "0c03a01d8fb6cf1ed25bbbcf943f90fb52b6d7029a116556dd5cafa49b142aa1",
+   "output_sha256": "9d24963fa4e33e7d74021b563964030481bda8c68bf1446da7e5869fbf986af8",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "bar_axial": {
-   "run": "m5",
+   "run": "m6",
    "input": "~/.local/share/gibiane-benchmark/corpus-v1/bar_axial.dgibi",
    "input_sha256": "b64dec1a4e199738dcaff9f23d62739b65a238b8914a4bc60bda930ed6b23331",
-   "output_sha256": "8848bd18fec11724612253c53cce9407eff7265efe78af27d0603facc7efa248",
+   "output_sha256": "f2a34aee039f3332c1bb7ef51c27bb2d53b349effff3c2d5eebe739c7cf24bd0",
    "repeats": 3,
    "result": "unverifiable_external",
    "blood_vs_cast3m": "BLOCKED",
    "deck_in_repo": false
   },
   "beam_2d_pure_bending": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/mechanics_2d/beam_2d_pure_bending.dgibi",
    "input_sha256": "dd86b8fc4513290222d112bd01562d7b0c535c0b31b7bcac9b4d1a05340eafa5",
-   "output_sha256": "e9251083c1e6d6c894bf20982bb412009d2d096f649fd982ce06076ee6d26e86",
+   "output_sha256": "a60edac0f6b1406a352d3ea2d348db8daaf768c676d85bad109218ea576c4976",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "beam_cantilever": {
-   "run": "m5",
+   "run": "m6",
    "input": "~/.local/share/gibiane-benchmark/corpus-v1/beam_cantilever.dgibi",
    "input_sha256": "9ab3a6b0fb29b9a82faf9dca4c8f2719da75b9abf5be0f5ce5c604fd169417d0",
-   "output_sha256": "7c9ee032c27424dc1e6972a83a21037dd5c8d5a9de6c771def4ab8d5c5e7d650",
+   "output_sha256": "b51721ae3331dedb44412251fce1be1594b3c89dd958daf51e612687107af41f",
    "repeats": 3,
    "result": "unverifiable_external",
    "blood_vs_cast3m": "BLOCKED",
    "deck_in_repo": false
   },
   "cantilever_beam": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/cantilever_beam.dgibi",
    "input_sha256": "2058bcdecb9308ec5c5432924c528bb94ae2c958b920dbc1c2725c277f52b798",
-   "output_sha256": "a30e3d4799a583d63d805aeadfc8638eea2afde4f750a27f0577122cb221fa2b",
+   "output_sha256": "a90d1397ffbed2de810fb4534e02147d1b4d773bd84e9820a9a15c55ec0a3179",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "cantilever_beam_l3_f500": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/cantilever_beam_l3_f500.dgibi",
    "input_sha256": "829655569535a5dbbaf16f88e2e8f130fba635aecd66e8b70d13d1e39a2df4ee",
-   "output_sha256": "3736b30c14c93cd7aa103277790c7de8d15737b384e73e3c40f3dbf0f9269d6c",
+   "output_sha256": "e67fee33f3e7e19965c690a1625407dc65aef2950c0b7b35bf908fc988384e33",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "cantilever_beam_n10": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/cantilever_beam_n10.dgibi",
    "input_sha256": "885a1d65c282aabd142778d4a2f01d15a91b7f799c71d37ec71bf7572899de65",
-   "output_sha256": "b34b76fc2c1ad7cf4bb7e2e2046724e8bc1786ebb75d9c2eef67e78fcdb8ee5b",
+   "output_sha256": "782c0b05042b929c04be32ac189d8f4947dce8099743ab50dd76c58752c2f5ef",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "cantilever_beam_n20": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/cantilever_beam_n20.dgibi",
    "input_sha256": "2acf2ecba9596ab35379a61d3a631b6f0061ca8e7e58ce4fe34b36508c54de14",
-   "output_sha256": "b8fcf50fdc9f8de31f83bbcc09460ff312d668363db432bf748a8d803c8bd6e7",
+   "output_sha256": "98c5a9ad3acd0e766b5715f0dfbd6d97430cf6a045cb9dd206bd66466b0c7dc5",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "corpus-v1.thermal_1d": {
-   "run": "m5",
+   "run": "m6",
    "input": "~/.local/share/gibiane-benchmark/corpus-v1/thermal_1d.dgibi",
    "input_sha256": "57368a17d2cc29ba7e729823a3ad9655450dcbcde87dcf3e1efcb01f57e6c3d0",
-   "output_sha256": "f336bd509d015c15c661328709b7f7d77942dd392b76ed15866ac472198a02ab",
+   "output_sha256": "42b1397a759d8bf8f5c3c9e065eab8ac1cbf39e270c74fd0bb4141ed945e6eca",
    "repeats": 3,
    "result": "unverifiable_external",
    "blood_vs_cast3m": "BLOCKED",
    "deck_in_repo": false
   },
   "division_by_zero": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/negative/division_by_zero.dgibi",
    "input_sha256": "375be7b29ae40bf6e03c1843e237f94e2ea4af8e67d390a78694c059529a0328",
-   "output_sha256": "452818334db0fb5c7358c7eab250ae0afc383687257e3059b74f07328c8846d4",
+   "output_sha256": "d17cd8c289ad2396c5bd80b1e61675d457988156b126fe554c7a8dc25e61c8fd",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [DIVISION PAR ZERO] division_by_zero.dgibi:3 : division de 1.0 par zero"
   },
   "inc4_axis_cylinder_external": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/axisymmetric/inc4_axis_cylinder_external.dgibi",
    "input_sha256": "d0611def9d2f21dbd18e3643314dd8e32420d8e00c0bd8077e7ae697691dcd71",
-   "output_sha256": "e5ccde3a99084985342f02478d05640ea9f61646a7b49bc4e37fc6493a308b9c",
+   "output_sha256": "4dc20a68d3e3afa020adac08600433383ff9b5c06841c13d551cc2c00d92516e",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_axis_solid_tension": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/axisymmetric/inc4_axis_solid_tension.dgibi",
    "input_sha256": "baf57221e2b41f45579ed47fd2b765df388050171247324738fb6006557c3cb7",
-   "output_sha256": "810e37ffb56e0a8c5e861be49f478a947b5c624a05c35ca1fc95588d0388c633",
+   "output_sha256": "cd577ced1268c9b399c2d06e2c525121fa8903d5a29c12b0c218bbf9d1023d38",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_coq4_corner_twist": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/shells/inc4_coq4_corner_twist.dgibi",
    "input_sha256": "806e9459ddcd028d12de3c20361ad04472431b03d727841b09e74d1f216b0591",
-   "output_sha256": "e7845b9cd702fae3b881e582ca812e5199f8869bd6e11061ce94d44fc3e16264",
+   "output_sha256": "a6fb13335516d774374e13e25dde786d42cbf82d9aadf55b486515131102decb",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_coq4_tilted_membrane": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/shells/inc4_coq4_tilted_membrane.dgibi",
    "input_sha256": "aabcbc764b84a71a89dc5068747d53504c1c97f9f4dcf180b2062f9eb1394cd3",
-   "output_sha256": "c070f961843537eab4361fecb3f924dc328862daa32d32deb6ed1d65ff3cfc42",
+   "output_sha256": "923c6736a2cb4b92dd313dd09eaa982fdefe478a49efd6ea157ac879a50dfa9b",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_maxi_open_stop": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/unilateral/inc4_maxi_open_stop.dgibi",
    "input_sha256": "8a2739507ead3c24559a454ca8009fed013008bc7a6b42cd4ea971520c0d197b",
-   "output_sha256": "2c8ee301a55dedfe56e29fc8d253282c81066a1e3dd370bf19b5b7751adfe2da",
+   "output_sha256": "2be34b73a0ff5aefba53afb1239ab3711edf210dae8cdcc888be8a02a77ab099",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_maxi_two_stops": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/unilateral/inc4_maxi_two_stops.dgibi",
    "input_sha256": "351a60990f3edc46051e37360e0143ef94eef89a43230b72d14da054d99d3bdc",
-   "output_sha256": "05989c87caa20e7818f692321e7abd1767f80b26dcc6bf50d5b9566684e39d02",
+   "output_sha256": "0907b6dca7edfd0b6d3ab638fda5e0a34aadbf429ef47e4542f61a88e7ec3d06",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_neg_axis_dime3": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/negative/inc4_neg_axis_dime3.dgibi",
    "input_sha256": "3cdcc32d713b4e15897bed358b061dc12b148169da25787a8da5a126422ab56d",
-   "output_sha256": "540cec952d1db21e919ea86fa1e6b2fc1fd2d330cd692c3d52211ce7189e9500",
+   "output_sha256": "37a22575484f2440ffcfdb2f3a30f653c2ca5076c34c127488910a1c6bf58e5a",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [VALEUR] inc4_neg_axis_dime3.dgibi:3 : OPTI : MODE AXIS demande DIME 2 (dimension courante : 3)"
   },
   "inc4_neg_coq4_on_line": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/negative/inc4_neg_coq4_on_line.dgibi",
    "input_sha256": "3df0f26ad4c62731756923ec0b1828506e5f953f93a971f8a7be2436ebe2e432",
-   "output_sha256": "613182eba96d11a1023065b147d0a4ea1024bf93f51e87629f54fab5c9d20823",
+   "output_sha256": "a783b4a948829121e24cecc2e81459e76e2db62012196d5925553ce1c86e242f",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [TYPE] inc4_neg_coq4_on_line.dgibi:5 : MODE : elements SEG2 incompatibles avec ce modele en dimension 3"
   },
   "inc4_neg_timo_on_surface": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/negative/inc4_neg_timo_on_surface.dgibi",
    "input_sha256": "74dbabce6a5cba6a85f03e645f0818221a5e98117faa02ee7fea5ab5aaa75c00",
-   "output_sha256": "661f07c043f5ef74e8258b8ff483f004a12ede198e4d969685e0f3fbc7cb3c81",
+   "output_sha256": "1a47297c5748065de3cb090862594dc014900467e39172e8ff26232675acba80",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [TYPE] inc4_neg_timo_on_surface.dgibi:8 : MODE : elements QUA4 incompatibles avec ce modele en dimension 3"
   },
   "inc4_ortho_isotropic_limit": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/materials/inc4_ortho_isotropic_limit.dgibi",
    "input_sha256": "a94d4c89261a9ace8ff4a3fa6f18a8076c12322a6a560e012581fcba9ef6a9b8",
-   "output_sha256": "c64cbf68c02e2ae96de5ae9b470edaeb67562ac664a5b50c4ff12bdcb971af39",
+   "output_sha256": "c465f06e1426ad0ac5f341857d1572d77c1e9fd2fbaec6ae42bc9d74e029235a",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_ortho_off_axis": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/materials/inc4_ortho_off_axis.dgibi",
    "input_sha256": "a4e4ad209c065ff4bed013d7cc845500f405c95bebd4afe7cd9ad679946fb468",
-   "output_sha256": "46d29880e1795d1ee8863db365f21324d86e43d62bc37560e3340d000e849df3",
+   "output_sha256": "6598b45dfcd60ce6d20c680c03a3106d124485f5e2b49336da1b572ffd826f94",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_ortho_plane_strain": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/materials/inc4_ortho_plane_strain.dgibi",
    "input_sha256": "4f24bc9f234325efcf4c7ede76c3850c9861266e6091afb387c7e51d368e340f",
-   "output_sha256": "48e71ba0130836e7ff1e8497d1e4e342a172055c971503f1d704d05f6f144c80",
+   "output_sha256": "5d0b78539401d96efbe7d880052f10b8a601880f315abb41a73e9ad37c532c4a",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_rela_offset_ratio": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/relations/inc4_rela_offset_ratio.dgibi",
    "input_sha256": "c098d3437b91e18e9619ee4f7fc635fbf8b581c1945646bd64010c2c848d7c5a",
-   "output_sha256": "b3d82b4ff64ba01f6b8a558b570fd583f53d7a0b03479daa35c2bf38e5d98bde",
+   "output_sha256": "5334cc99107f4367bd27144f86e32bb605ae7eb6b108594df61f4bca5edc22bc",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_rela_slider_45": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/relations/inc4_rela_slider_45.dgibi",
    "input_sha256": "b7e0c66f071c8c99033898359f2ec2817fb2bbc9f8bb6af07c2a65c0c2c6127b",
-   "output_sha256": "142a7ea1d1d71b754011bde3bfb449d31ed33bb96fa2a23a727e5e06f100af22",
+   "output_sha256": "59a4a6d50dfe333ec186ea4b41d853df0cbacc1da5fd084601e7d2f61e7d97f5",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_timo_moment_torsion": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/beams/inc4_timo_moment_torsion.dgibi",
    "input_sha256": "6a6fcb5d6456f21bd830da6dc86c4c20366d95ec632aa590f1504397e9580459",
-   "output_sha256": "403cb039fec2d1bb5eb717f4d7004ada207e9398269738f48b1ca777c242f52e",
+   "output_sha256": "928d05549c85c87abdc86e589e0a9e6c8adc39a1826c35d26cad2f85fab2181b",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "inc4_timo_three_point_xz": {
-   "run": "holdout_m5",
+   "run": "holdout_m6",
    "input": "corpus/holdout_inc4/beams/inc4_timo_three_point_xz.dgibi",
    "input_sha256": "d02b3d64195f9eeffa95e3ca6e30cb619c34694166fd8fbd0091d13f63cfe14f",
-   "output_sha256": "e43722fa4e240d9b739ca082788a71c3c8f6f5dd252d6ff728249ee806f0115e",
+   "output_sha256": "b014cf4b8cde01cbe89f239d6710eeb337daf44f85dbfa9ae4deff127d010319",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lame_cylinder_axis": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/axisymmetric/lame_cylinder_axis.dgibi",
    "input_sha256": "fc9c695efe3312faa3a42dd86af054e3003d8561b24242a1fb90f7840a21896c",
-   "output_sha256": "ecfd33f66a85d831fde0f269d8f37a469e8d57766ec57f50ab2804c6268002cb",
+   "output_sha256": "1335a6e194a93d98ebf5d139f200e2c8636d69d50774cd4022c09e78db8a74cf",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lang_control_flow": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/language/lang_control_flow.dgibi",
    "input_sha256": "b25ab87eaa76f659cef6662192d0f57eae845160df66ed97cdfd74fc0d4e48f4",
-   "output_sha256": "e485c9c35d54aad34836daeff3417fc3df78dd3ab107dd845a95aa848b6e9a2f",
+   "output_sha256": "5790b4550d68c20f7c7a6e303ca9af9ff112cddb3625f1c6f24f8e1cff842d87",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lang_listmots_ops": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/language_adv/lang_listmots_ops.dgibi",
    "input_sha256": "d0407d4fa776fd569ab1574ba8444d670b97e690a2513094649ef6503e1a91b7",
-   "output_sha256": "e094647c6ff41ff1717e886884c6f8b4e3ef5d2fa2a8d5df3e3271dc0e2a713c",
+   "output_sha256": "5487ab8acb4b481df50cabdff97a8f33ca414ba461906c73ef0e96f4afb73ea0",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lang_math_truncation": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/language/lang_math_truncation.dgibi",
    "input_sha256": "62d0f7a7261fd62310c55b747cb3bc8720e0499e351dfb266823df760c575a1a",
-   "output_sha256": "399f40fcb935d7bb9f79c4afb413e6762d5063e629cfb400adae1c3498e331e9",
+   "output_sha256": "cc524fd5c6a2a1ee1af8721619d5a22f46ef8afd07dadc65bbdd7b1025c8fd6d",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lang_procedures_recursion": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/language/lang_procedures_recursion.dgibi",
    "input_sha256": "e787e7348834d73b0eea046e2137ee3292422379b0b568870e5212384886bd33",
-   "output_sha256": "1d4bf273e886ec4659ddc0def52db00dc020fad86093fdc6ae2bc8c9ceafaaab",
+   "output_sha256": "f3b1846d30b8cc5483b2ff5df9f1c9d34ce39102f6113329765fa97db97f452c",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "lang_tables_lists_evol": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/language/lang_tables_lists_evol.dgibi",
    "input_sha256": "45d36a6ce73364b0e5d7a2552ffb411678f4575233be7c1f15cf54e85ef707f7",
-   "output_sha256": "9c722524bc5cdd34ca33eee8c959652e28bb42a3eef0432b71fd0c6a36656e6c",
+   "output_sha256": "5a1d3aede58d43cc9f779dbfa34b0178ecc9c1d23c5befe362447a51106443a2",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_capa_diffusion": {
+   "run": "m6",
+   "input": "corpus/m6/m6_capa_diffusion.dgibi",
+   "input_sha256": "716b1c7f4f92410a38c33e31f516ce742fff3a2af866a7725f5d56b1bfd7e0b4",
+   "output_sha256": "2bc17abf6276ed398b275a5b067c471b732c62e10fbb935e7d2ae646500655e3",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_field_table": {
+   "run": "m6",
+   "input": "corpus/m6/m6_field_table.dgibi",
+   "input_sha256": "7886b75547ca14144d8ad2111c660348d1564a266531f97dee5a5e75c667503b",
+   "output_sha256": "ae63a7654613159a7bea4af661aa4997558db0693cb9727151a5966e6cc1ee0b",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_hand_fields": {
+   "run": "m6",
+   "input": "corpus/m6/m6_hand_fields.dgibi",
+   "input_sha256": "56d3c1e69eb67c56100233e99223a7b31f10a00875d6a0680d5e169d7e35d2dd",
+   "output_sha256": "a09b07a5af6f06341c327c379f6c983f3a0f22fe27514c9630a94f27949bdda5",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_kinematic_plasticity": {
+   "run": "m6",
+   "input": "corpus/m6/m6_kinematic_plasticity.dgibi",
+   "input_sha256": "d25cf6778c6b2c7b79319e865cf554521ae50a2d4f50c6d34baf8006e6db6d3f",
+   "output_sha256": "a60ea519a0b202c3f621b0c71f2866215a151d85f1af7d555ec90698425b57b1",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_lang_surface": {
+   "run": "m6",
+   "input": "corpus/m6/m6_lang_surface.dgibi",
+   "input_sha256": "d430e64968e0c2060434eb5d7435327aa5fc85dc2642553be371bcfcb8319001",
+   "output_sha256": "9c7fb5c1479531533e64d334f1a2e783e0464206537f4b2a2f8fbc72a5079e65",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_mesh_ops": {
+   "run": "m6",
+   "input": "corpus/m6/m6_mesh_ops.dgibi",
+   "input_sha256": "d98fa7e02df20f2820cf3c6bf21206f954bd5d5a909c96f116582b40a1c6c531",
+   "output_sha256": "ed8d3d0ce0b2ddd4b338f1db05dd16bc90d7a346fcf61cd447e451db66be2f89",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_mesh_shapes": {
+   "run": "m6",
+   "input": "corpus/m6/m6_mesh_shapes.dgibi",
+   "input_sha256": "ce947f14f72bdf09e40b9a2503e337c08ca16af49ffa6da67887585cb0a16403",
+   "output_sha256": "453c14b23ea831c0165bb0090f3ffffdfb4c008ff199d87b73882fb67ee5b4ff",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_neg_incompatible_supports": {
+   "run": "m6",
+   "input": "corpus/m6/m6_neg_incompatible_supports.dgibi",
+   "input_sha256": "ee84010fd0dac8bb5b00be667875e476d8d01251a17b32c9099a8389d01df9e8",
+   "output_sha256": "aa35482bc0076713f490c93a1e216ac3174f650f77276d21d4b333ab871760dd",
+   "repeats": 3,
+   "result": "expected_refusal",
+   "blood_vs_cast3m": "BLOCKED",
+   "diagnostic": "***** ERREUR [TYPE] m6_neg_incompatible_supports.dgibi:11 : '+' entre deux MCHAML de supports ou composantes differents"
+  },
+  "m6_neg_invalid_mesh": {
+   "run": "m6",
+   "input": "corpus/m6/m6_neg_invalid_mesh.dgibi",
+   "input_sha256": "ab7c9a4287d5a87fef1b41986939060d0656b0ace83ebd19c23131d7416a2060",
+   "output_sha256": "f46650727e6d93fddf645e33df1283f150736463aaa70b5748fb3208b3236163",
+   "repeats": 3,
+   "result": "expected_refusal",
+   "blood_vs_cast3m": "BLOCKED",
+   "diagnostic": "***** ERREUR [VALEUR] m6_neg_invalid_mesh.dgibi:11 : element QUA4 degenere, croise ou retourne"
+  },
+  "m6_neg_missing_file": {
+   "run": "m6",
+   "input": "corpus/m6/m6_neg_missing_file.dgibi",
+   "input_sha256": "c45da4338cc9ce9514aff8000a6b4097d15128e9a9e652423a811694950fcf34",
+   "output_sha256": "a869f2f80abe0c6ac36692e8495aa76aae576e914a8d4d9f07197723ea8eac16",
+   "repeats": 3,
+   "result": "expected_refusal",
+   "blood_vs_cast3m": "BLOCKED",
+   "diagnostic": "***** ERREUR [ENTREE-SORTIE] m6_neg_missing_file.dgibi:3 : LIRE : fichier absent du repertoire de donnees : 'm6_nowhere.csv'"
+  },
+  "m6_neg_missing_material": {
+   "run": "m6",
+   "input": "corpus/m6/m6_neg_missing_material.dgibi",
+   "input_sha256": "448b6723ebacb82d061fc91fdbbebc587302bae8f1a3ad148c5e7530553035b7",
+   "output_sha256": "f096618f2c2dd897cffb2069ade9e6d9f16454e81755cd3a9bbe6189b1d47ccc",
+   "repeats": 3,
+   "result": "expected_refusal",
+   "blood_vs_cast3m": "BLOCKED",
+   "diagnostic": "***** ERREUR [VALEUR] m6_neg_missing_material.dgibi:9 : propriete 'YOUN' absente du materiau ou des caracteristiques"
+  },
+  "m6_thin_shells": {
+   "run": "m6",
+   "input": "corpus/m6/m6_thin_shells.dgibi",
+   "input_sha256": "2b2278e563cd06d24ad5ef4950dea5755bd093732cef0bc82a4707ab86b7170e",
+   "output_sha256": "7dcf77e97fe189a966ffb483f462dd37fb25eb5dce26e8a89af2cb3284cd32e2",
+   "repeats": 3,
+   "result": "blood_analytical_pass",
+   "blood_vs_cast3m": "BLOCKED"
+  },
+  "m6_vibr_modes": {
+   "run": "m6",
+   "input": "corpus/m6/m6_vibr_modes.dgibi",
+   "input_sha256": "02888775649ec489e941454d4f6a6cffcf81481b38e5d0f8188467fa52e94613",
+   "output_sha256": "63d5a4405582c0d8b015eeac233b6364166d960823862beb8603e7af7514338b",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "modal_axial_bar": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/dynamics/modal_axial_bar.dgibi",
    "input_sha256": "f62eafe58dca7a2ede7cbe42577b857b220d94ec1095af7fc9e7271c9e56a4fe",
-   "output_sha256": "b418b11bc2ef3190f093ada5d9df959e49bbebd5d156147c3ea5e670ad965dfe",
+   "output_sha256": "e448bb97bfd048b21b0fb13710bb66bd98b8cb9d6a3f0dbfb2140c90406cf8df",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "modal_cantilever_beam": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/dynamics/modal_cantilever_beam.dgibi",
    "input_sha256": "1d2ec3e59483a126bea1973f6fcc3bdc9ba61082cc92718ed935b53931c2c480",
-   "output_sha256": "4e127b0ff650c967312fbebd3b18539e14dc06173c00e309edefcdc851c4f576",
+   "output_sha256": "351410ef8880bdb22c5e1e391286afb8ac7f01bf63f37ef03ac83f7b6b42b77a",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "modal_simply_supported_beam": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/transient/modal_simply_supported_beam.dgibi",
    "input_sha256": "1ef40e513eb887ac04661d6aee1b1d292e1229e97b00ba8e4b9991f0e03d1c79",
-   "output_sha256": "395c28ac5f66b16e56971a6b01b3d42ee5897c6a53cb29ab3a92a8b03443d205",
+   "output_sha256": "1f31d49cd7c2641770d20f1acc00bb4bf90f5da3f9ff10f57dda86d6c9b512f4",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "neg_bad_elem_mode": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/negative/neg_bad_elem_mode.dgibi",
    "input_sha256": "9a028bc93fdc9787cbc2c91444ac9ba10bcbf1fbfcc98043cf18a12d64eb3db0",
-   "output_sha256": "14dfb8c141b827e214d76ca3400263d3328e8b166d7898e3eb0e9af884033f2e",
+   "output_sha256": "aaeaad8e0ab952ce5c190c11e36350e52b69f9baed1e5e016282535c42d3f3fb",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [TYPE] neg_bad_elem_mode.dgibi:13 : MODE : elements QUA4 incompatibles avec ce modele en dimension 2"
   },
   "neg_erre_5": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/negative/neg_erre_5.dgibi",
    "input_sha256": "f0e890a772ac327b5754fd1258d243eb1707ef6dcfcaa0ac597ca95cdbf985a0",
-   "output_sha256": "0425a6b15faf8595998870ea324d80079fb0c6c111e7d98fc8a5a722bc94d28d",
+   "output_sha256": "2a99e3c9450da7e1b8fd84b4244d1c98cc3720bc59040281af4f429d28a5a8ab",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [ERREUR UTILISATEUR] neg_erre_5.dgibi:3 : erreur 5"
   },
   "neg_missing_object": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/negative/neg_missing_object.dgibi",
    "input_sha256": "c47b3a4c251f9aaf2888ce2c88f08876f7758dd4febd7d443be879f12d303f92",
-   "output_sha256": "21d1ef9e3aea722f7c323ea0aae8736acba8e856ef2bccc16354d6d1d7b66721",
+   "output_sha256": "f72cbf0696f68dcd9df762056cee38d868a16a09dcaa79b36c3cec1d971b7f5c",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [TYPE] neg_missing_object.dgibi:3 : operation '+' impossible entre MOT et FLOTTANT (nom(s) sans objet affecte, lu(s) comme MOT : NOSUCH)"
   },
   "neg_oob_extr": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/negative/neg_oob_extr.dgibi",
    "input_sha256": "7bdf5c3d4b1206ff2f40c7bae17c912dc5ecf46f3bcda8d15a44fb0ddab0a770",
-   "output_sha256": "0174d180fff1d07b48ad542b431b186a694cf2fcac47d28f4bb09c32769ee1ff",
+   "output_sha256": "7328fa716a6bfb73b9ae7a998728b929c162a5d8db607b737d451fe66a9603c1",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [VALEUR] neg_oob_extr.dgibi:4 : EXTR : indice 7 hors limites (1 a 3)"
   },
   "neg_unclosed_si": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/negative/neg_unclosed_si.dgibi",
    "input_sha256": "122a4ad1cc96836eb0b4f2a963375a02160b188d6d054929c77393c599dedc59",
-   "output_sha256": "19d39a287139873d9c488e7feba4745d36807b10b81b25a86c79367f47b2fc38",
+   "output_sha256": "1aa06fd1c41576d5ea619ca622d1bf020051ab16ae99e438eee968b9cda6aa7c",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
@@ -8118,110 +9270,110 @@
    "unparsed": true
   },
   "nonlinear_plastic_bar": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/nonlinear/nonlinear_plastic_bar.dgibi",
    "input_sha256": "c33e20d0c2814b14b86c2c551a513a8e08ffd5e82e7a963703d9f29dfc449c23",
-   "output_sha256": "e31c15f08180ba2e78d006b67351e0a1801cfb5d86a1e465de15970113bbc20b",
+   "output_sha256": "c5fe85aa3fe7891380fe32d8ac5d2029f25c87918a3affe94b6a004b8a964c9f",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "orthotropic_2d_traction": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/materials/orthotropic_2d_traction.dgibi",
    "input_sha256": "0d74d5657abc120e470c49dbfd8a9c28533dce25fa25e2e3ad9cd8cf522a46e4",
-   "output_sha256": "e0350ae8adc053d77db142da1143f04be7122817d3e299ddf6c780a3d6642594",
+   "output_sha256": "7b87a7db3209baeb1d257834955708979832706b6881d9c60648817cbceb46b1",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "plane_strain_compression": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/mechanics_2d/plane_strain_compression.dgibi",
    "input_sha256": "327e5ac3e3cc51de4ef91b6e4fb1144dc2148d4b650b0aae6784c245d762fd20",
-   "output_sha256": "e95cf50d406f1bba42ba6b1603beb06dc5b0754fcb472187b9d099ad2d1cee00",
+   "output_sha256": "e01a536274b0b8d03f8eb1e7db043ef41c7ee7283402f05f1ef249b9f5211904",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "plane_stress_traction": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/mechanics_2d/plane_stress_traction.dgibi",
    "input_sha256": "7ef667c45b000230eaecfc6e29b69274cadddbdbf984821e5ffde79863cd0709",
-   "output_sha256": "726ac1c0f7d6bc8e15d06f839b8f8f26e824209d66deb4d6d023242116499945",
+   "output_sha256": "d2ba35f37c0b0663f0d53488d79a2e6f02157dae1197d9b26142c0ca8961d095",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "plane_stress_tri3_traction": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/mechanics_2d/plane_stress_tri3_traction.dgibi",
    "input_sha256": "6bc4a23ebb90ebdd58a14ef2fb0d301a009dc6b64bdf4d33e4236bca3c9b5512",
-   "output_sha256": "726ac1c0f7d6bc8e15d06f839b8f8f26e824209d66deb4d6d023242116499945",
+   "output_sha256": "d2ba35f37c0b0663f0d53488d79a2e6f02157dae1197d9b26142c0ca8961d095",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "plate_coq4_pure_bending": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/shells/plate_coq4_pure_bending.dgibi",
    "input_sha256": "762c1ed2358fbdd8f1c97e08e748e6d0b088ff4c3b22dbaa4602c8e265d73774",
-   "output_sha256": "74ce066cffa66c90a4e60c5f2608e4f16eb4eb0e9e0f22149908814fafcac5dd",
+   "output_sha256": "db19245f605f00e69e672ba86eada45912126fc11553919fc6f2d95f96bb586d",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "quad_qua8_pure_bending": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/quadratic/quad_qua8_pure_bending.dgibi",
    "input_sha256": "9286d5e50b17c4f9404a8342db500f4ad33c381a095d4526bceb23c3663277b9",
-   "output_sha256": "bbb7fc33f5ef1bd06a9d3dd9a1102ddf8fb0b938cc478b027d46f045bb9621d2",
+   "output_sha256": "11b9f3671dcf2424f1bdf5e7e2790141eaef15a4fded7dc213cb66981509add0",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "quad_tri6_traction": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/quadratic/quad_tri6_traction.dgibi",
    "input_sha256": "b5791ecb19c7318561096e9d4892a5087dcd05e16fb3735c951b5362d14ea4e1",
-   "output_sha256": "b91724763694807fd33aac347a2bb28b78ae8a685f2559f6f303cfde3e846551",
+   "output_sha256": "bca66690835858fc8d2314b395c8ee72121e1ff297c6dfbcc4718898e1a10fa3",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "rela_tied_bars": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/constraints/rela_tied_bars.dgibi",
    "input_sha256": "26250182573f08c98554bd5409b048d420a1598e3f082be2c3e5f7d69946d41f",
-   "output_sha256": "846e0894c09d344706bc37a600da636d5a75cfdcdfd2ab4090bc5933fdee7cb1",
+   "output_sha256": "2ba10dc7ee3d82f1cf0d762b66fe9ff3d97b5ea8352ba379f7b0f6adcbc66835",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "singular_stiffness": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/negative/singular_stiffness.dgibi",
    "input_sha256": "2c563793136c38395bb78f3fa9e34db0215560573549c6424da24c8514b0e7d4",
-   "output_sha256": "5c568b6a8d5c532b4f3849787d5d1677314296c26e3c9c6e1be991b09fee7944",
+   "output_sha256": "11afd205fea3fcbf38bf94d1e05de58708c4595ea2b94f0c625254940653af7c",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [MATRICE SINGULIERE] singular_stiffness.dgibi:10 : RESO : matrice singuliere ou trop mal conditionnee, verifier les blocages (UY au noeud 1, pivot relatif 0.0E+00)"
   },
   "solid_3d_traction_cub8": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/mechanics_3d/solid_3d_traction_cub8.dgibi",
    "input_sha256": "c0c417c0711e25db403036130b03ddad9ad54fc335ae7fa2e010353e4f1c89f2",
-   "output_sha256": "16c26228b20fa2ab21489838d089a65c057cf4e4d5bd91131757eb2fc12ebacc",
+   "output_sha256": "5b4ceeb214b1fd7c2fd4d088734436e2e942a22b7079a14c5433bdf9da871850",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "syntax_error": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/negative/syntax_error.dgibi",
    "input_sha256": "808b1e0ff7e6011ace23d7b726b3f361f375c2b49fd40b535b1e7290f4bfdc29",
-   "output_sha256": "59df1ffc0adc4673206c45c6f1f8a8f45bdc9930be27c3c2d913111223eae82e",
+   "output_sha256": "25434db707fb3f81d7cac6acfbcddb62428574c3214db832d100c53b9cf89956",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
@@ -8229,228 +9381,228 @@
    "unparsed": true
   },
   "thermal_1d": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/thermal_1d.dgibi",
    "input_sha256": "1029c51e9c661b79eaaa9d2b956ae93dde2e94c9d609c920a837811bf237c9bd",
-   "output_sha256": "473f337a4a98ef451a3c5a0e0140905eea65fcf33fd659862e13df279554a594",
+   "output_sha256": "893f5e458c9eb6b8045b477ca1f39a3ab5a8e403e18354de719c5293a072cf92",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_flux_bc": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/thermal/thermal_1d_flux_bc.dgibi",
    "input_sha256": "86179e646dbd27894baeadce64ac767d171586724d76303f2de5ed7eb6596b68",
-   "output_sha256": "446b470513229f898641578e763e23075815a7aa7015b3da867eb7ee826d4864",
+   "output_sha256": "fa777676daffcb16398f5c459b55395d80303e071fe657db541da5c2b7010f6d",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_k50": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/thermal_1d_k50.dgibi",
    "input_sha256": "e355a4c22842cbe6f243bda5c9a384136ba299c8fbdb4d37e24f6fe81b7077aa",
-   "output_sha256": "e0f37ca984dc53b68e06721633298438ca027c70267e31f3b1d25909e783b677",
+   "output_sha256": "a0cbf814747fc08113e51eecc0abe5638c66a53a8d83c20ff305fe8e4ec72a4b",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_n10": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/thermal_1d_n10.dgibi",
    "input_sha256": "245217b9c58f1c3e9a58bbddd4611db9d88a230c56299ea2d2800659555dd472",
-   "output_sha256": "1d1a35113974b308cacca1a7c1b61646a55f08d48038bd1cc77f0e2d8914137f",
+   "output_sha256": "3cee72ba79585e1c13d8c1d44a7ceab6075110d4196acb4dca8bb85c40d356bf",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_n40": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/analytical/thermal_1d_n40.dgibi",
    "input_sha256": "bd9ba8ce23c632f61644e9eeb3cad6551393c8fd89877b34036743df2901f04d",
-   "output_sha256": "1a5af78e15408464f52bcbed4bfbef52d8f14e94058e5f22d2054251db4bb5d7",
+   "output_sha256": "6548db0fa10475aab2604027757f37959841a66c6025bc66845fefc438cead99",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_robin_convection": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/thermal/thermal_1d_robin_convection.dgibi",
    "input_sha256": "6e55f770b050580d7a50a3844e9340b2497ddfe39e6347fe359c81d73fc6ec67",
-   "output_sha256": "4b77da87a064ab96e480d34435ad469c32e8d2ad44884a4923e0bc3512ad0f09",
+   "output_sha256": "c05109f37882bca9b6c4c6e67abcedea21247bbf8fe5f8f6b3234dc14fff3c24",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_1d_source_parabolic": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/thermal/thermal_1d_source_parabolic.dgibi",
    "input_sha256": "9acb15f8dc2c3bdfd474351528fb1ee34d693a550ca8887a0e4acf05f788e371",
-   "output_sha256": "d8da924f9280531d4fcb1e738d3d80c11a116fb2406400f3e00388bdff24f839",
+   "output_sha256": "320ba106a4ca90f7deda320d4acb17abb23d869c5c5e77f86d12bb471344ec82",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermal_transient_lumped": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/transient/thermal_transient_lumped.dgibi",
    "input_sha256": "18b7cc62befd2484ee5f33a763cf23faaca48f771ae1d101893e73c9018071b2",
-   "output_sha256": "45ccaec8f4174536358395a98a78beb720dc899f9e5268cbc09934e39369c36b",
+   "output_sha256": "e13a982670f0be12ff4b032a69bc025c6b335cd51997097d6a5adde7a10322fa",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermo_mech_clamped_bar": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/couplings/thermo_mech_clamped_bar.dgibi",
    "input_sha256": "732688efc95ef62cfd6605fa1fa86c098cd0f22c8f57e50be776d997e2948e9f",
-   "output_sha256": "6b11532bc9e4e2744099d4c6313107cff62d5f275913b202fb6cb154b84f7531",
+   "output_sha256": "82a0a1b5287d976c3d6fcc79b6d66cb8192899e545bc520faed1a9c10b48530d",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "thermo_mech_free_expansion": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/extended/couplings/thermo_mech_free_expansion.dgibi",
    "input_sha256": "9b9d1a809615639d6b0e93d6fcffdf0e6cbe504ff7ec76045ca429e4b3bff8a1",
-   "output_sha256": "a19e2e3140fa03716fbd8108e36c698f7751b2fc550a208d2771a375eb1165c4",
+   "output_sha256": "9b46554ab642195b18dfa35eefd0b5ae4c44fe8c8240182c5ed64e0fb93e831f",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "timoshenko_cantilever": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/beams/timoshenko_cantilever.dgibi",
    "input_sha256": "5add2ae31c5370d5af9328f4c5863c7192a9e59ee1894b099b8d89fcdf22bace",
-   "output_sha256": "d3706faf52f663e16fc1d4fad28f003f078ea85d32e050535b98f2ff63945a81",
+   "output_sha256": "f2eadc668b213529cb848a645ff8d4fd51b0af37e64149d881dbcb170468c899",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "truss_2d_two_bar": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/beams/truss_2d_two_bar.dgibi",
    "input_sha256": "490f19e5abfa1e37fe03eab6f9601b301e2c453af9bd7c7feaccf948efe3e11a",
-   "output_sha256": "0223d0abbf2f53e5b87fe00bcfb601495be97488d6bf1e877107e49767e2694b",
+   "output_sha256": "403fa21d006821bfaeb05113de356989c1597ee1b7b291541a6860a66642cbd8",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "type_mismatch": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/negative/type_mismatch.dgibi",
    "input_sha256": "b90ece24a003156dd73a3bd2fad8ff3c4438f96691f3b65cfeb71c06b0bba45c",
-   "output_sha256": "e22d0dbb49d4b764973919604ba2fb870f9c35efbe02002e163c4a677ec50310",
+   "output_sha256": "522d071c983aec3f4fb149706635e45a52266d3a23de0c38b29f6c0a80f6d316",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [TYPE] type_mismatch.dgibi:4 : DROI : argument de type POINT attendu (arguments restants : ENTIER, MOT, MOT)"
   },
   "unilateral_contact_gap": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/advanced/constraints/unilateral_contact_gap.dgibi",
    "input_sha256": "102cd50c260568ac51a06ee0585533c7a7b1d78cab830ddbe02140d040963186",
-   "output_sha256": "92c863ead62ab4ad77aaf005d7fe13bd2aef298caab0ab2a569300bc72201bb3",
+   "output_sha256": "1b54024b19e9265eaab51abaded9ab289e141b0480580f6ee3e130197e4d01f8",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "unknown_operator": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/negative/unknown_operator.dgibi",
    "input_sha256": "cf85ae0b71a74bb9f35fb77300045fc2d3da5ad9f08552bed377e185189af1d2",
-   "output_sha256": "cddf6db2051754aa60d8df5fc1d1826b7356bcd29bad72c99c7604e35959c2c6",
+   "output_sha256": "f0f6934145055cd4e238ac9115a8a741688ff5c7f79925938cb5b066fe0467a7",
    "repeats": 3,
    "result": "expected_refusal",
    "blood_vs_cast3m": "BLOCKED",
    "diagnostic": "***** ERREUR [OPERATEUR INCONNU] unknown_operator.dgibi:3 : 'ZZNOOP' n'est ni un operateur, ni une procedure, ni un objet connu"
   },
   "w5_lire_csv": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5_lire_csv.dgibi",
    "input_sha256": "53ac4e4e8b4e1d87628144ac4ec3d0422d3dbda365094e39f7aba616464ad9df",
-   "output_sha256": "ff3291b76d8e6f4401b8650d02dd820377e633dbc3daad5b0b861afd375e90ce",
+   "output_sha256": "65c9e429d290cdf9a5aee0bd89ef3aa7796926df12018703ee919689fbaacb4b",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w5_mesh_topo": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5_mesh_topo.dgibi",
    "input_sha256": "d157d68f627719c1589805f00084e1f46c6d06e1cd939613da33a4a491a2ba6c",
-   "output_sha256": "6599f83856f5ff76608a9bbf705207607d7d47dcf6a0dcebabff6e8bb2b42cd4",
+   "output_sha256": "4cc092b7d63849b8ac94f55731bf956a8771930d224024f0464c79807ca7012d",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w5_postproc_fields": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5_postproc_fields.dgibi",
    "input_sha256": "a9844a6d801b36a213e1b40b02e442c658540e97d9dbb88ba3a51be75e21018d",
-   "output_sha256": "0eb83582ec810cd722bb38fc3dff3b3c2dd0d3e86ab1d248b4ca76e3ced6c9a4",
+   "output_sha256": "eaf485e809728271cfcf60d25fc7ebb81507e6a1d6b84b93ed8323f723eb6811",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w5_select_cerc": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5_select_cerc.dgibi",
    "input_sha256": "721f5160521f2dbfb5ed35e465fef21cb9b6be4ef553b547689f4106a0a48833",
-   "output_sha256": "398fa7b76f12c3fedef20008fea1090fa5e06995ab8a7c41454066470e484988",
+   "output_sha256": "3aaa665a248415ccdb7f37291302722ea2c1ef51671cf8781163d3c195e2830a",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w5_sort_svg": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5_sort_svg.dgibi",
    "input_sha256": "46f3af82cdbf936c50b2d132779e8eeda95566761d68aacc5d4942f9164405d3",
-   "output_sha256": "c78cfad1068e7db5f46a6da6decf120055725518463ef7651162b4347f2c0bdc",
+   "output_sha256": "a54e84aca32fac2839432ae11b8702c8a5bec1fc6406e514686800aa7271814c",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w5g_list_resu": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w5g_list_resu.dgibi",
    "input_sha256": "3ebdf5907243aca87f4821ae3bba48370e35a89e1bc2277c65ddc22bd377f940",
-   "output_sha256": "b85baa4b1f3585654d9176059e08029cf2651af0f1d0c7845d019f7ccaacd363",
+   "output_sha256": "9df8cf8bcf77953b22a1d4762a010b02e4349313df952d74b3f3a3cb4afc5d84",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w6a_multifrontal_3d": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w6a_multifrontal_3d.dgibi",
    "input_sha256": "6abe38cad8062ac91385d4d32fc5138e8495ce175ac51d035f05067105adecb8",
-   "output_sha256": "678b6da523cc87d2b71d55da4dee9b4ffe1ea7fe779875770f9df782511c403c",
+   "output_sha256": "4d5c149a2641c591b1dbe6a2f2709981e5fd1c286001290aedc91e962a9a1046",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w6b_sauv_rest": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w6b_sauv_rest.dgibi",
    "input_sha256": "f7a10add8562b530eb3d0a6f5d8e4a1ac08a00f030893fd748d072c1a6c8f641",
-   "output_sha256": "cf54f4fceb2880528d2d816885e3a3620dd256cacde28edde1237cef09b9a6cf",
+   "output_sha256": "d18904a9e51f2164cd8a04319f48011dc46f8b56b12d9f2989b2fb1935260b44",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w6c_redu_manu_keys": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w6c_redu_manu_keys.dgibi",
    "input_sha256": "a3f5b1bbfd2466bb2c763dee0924518d58deb3e0816ff8e4c1fceb3474117276",
-   "output_sha256": "a45c057485fb421f126392f18823ecb953aca0aaec3d3f6225c43a637fde2cea",
+   "output_sha256": "0c2420fa42e137e9955fb120f51e06144decb3523558d379f8bf37021a472bc7",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"
   },
   "w6d_dini_face_intcomp": {
-   "run": "m5",
+   "run": "m6",
    "input": "corpus/wave56/w6d_dini_face_intcomp.dgibi",
    "input_sha256": "7c37ac13e1608678dc38663176963a78b7a56e93bc6f8909567f2cfb4daa4d5a",
-   "output_sha256": "0549955ff6eab4039c55b4620be88fc3dd79cb8b50ffe03cdc2e9cf2868ec7d7",
+   "output_sha256": "1dddb328051ded1d22a9101c099a1d4d34b93f8320ee0a4ee25f21d9c09e8066",
    "repeats": 3,
    "result": "blood_analytical_pass",
    "blood_vs_cast3m": "BLOCKED"

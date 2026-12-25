@@ -139,7 +139,7 @@ class CoverageInventoryTest(unittest.TestCase):
         result = run_script(REPO, "--check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "373 items (0 passed, 0 failed, 208 blocked, 165 untested)",
+            "373 items (0 passed, 0 failed, 248 blocked, 125 untested)",
             result.stdout)
 
     def test_dropping_items_below_minimum_fails(self):
@@ -565,7 +565,7 @@ class CoverageInventoryTest(unittest.TestCase):
                        f"{counts['failed']} | {counts['blocked']} | "
                        f"{counts['untested']} | {len(items)} |")
                 self.assertIn(row, text)
-            self.assertIn("| **total** | 0 | 0 | 208 | 165 | 373 |", text)
+            self.assertIn("| **total** | 0 | 0 | 248 | 125 | 373 |", text)
             self.assertIn("0/373 (0.0%)", text)
             self.assertIn("1,578", text)
             self.assertIn("1,457", text)
@@ -769,7 +769,9 @@ class OperatorVariantTest(unittest.TestCase):
 
     def test_committed_chpo_decks_do_not_count_for_chml(self):
         items = ledger_and_items(load_coverage(REPO))[1]
-        self.assertEqual(items["operators/MANU_CHML"]["status"], "untested")
+        # Only the deck that writes MANU 'CHML' counts, not the MANU 'CHPO' ones.
+        self.assertEqual(items["operators/MANU_CHML"]["cases"],
+                         ["m6_hand_fields"])
         self.assertIn("thermal_transient_lumped",
                       items["operators/MANU_CHPO"]["cases"])
 

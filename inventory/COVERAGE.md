@@ -12,24 +12,24 @@ Item list written from working knowledge of Cast3M, not audited against the offi
 
 | domain | passed / total | failed | blocked | untested | excluded |
 |---|---|---|---|---|---|
-| language | 0/38 (0.0%) | 0 | 28 | 10 | 0 |
+| language | 0/38 (0.0%) | 0 | 34 | 4 | 0 |
 | control_flow | 0/12 (0.0%) | 0 | 10 | 2 | 0 |
 | procedures | 0/12 (0.0%) | 0 | 9 | 3 | 0 |
 | objects | 0/24 (0.0%) | 0 | 18 | 6 | 0 |
-| meshing | 0/52 (0.0%) | 0 | 29 | 23 | 0 |
-| operators | 0/43 (0.0%) | 0 | 31 | 12 | 0 |
+| meshing | 0/52 (0.0%) | 0 | 45 | 7 | 0 |
+| operators | 0/43 (0.0%) | 0 | 36 | 7 | 0 |
 | solvers | 0/17 (0.0%) | 0 | 10 | 7 | 0 |
-| materials | 0/21 (0.0%) | 0 | 5 | 16 | 0 |
-| linear_mechanics | 0/31 (0.0%) | 0 | 20 | 11 | 0 |
+| materials | 0/21 (0.0%) | 0 | 6 | 15 | 0 |
+| linear_mechanics | 0/31 (0.0%) | 0 | 24 | 7 | 0 |
 | nonlinear | 0/20 (0.0%) | 0 | 4 | 16 | 0 |
-| thermal | 0/18 (0.0%) | 0 | 9 | 9 | 0 |
-| dynamics | 0/18 (0.0%) | 0 | 3 | 15 | 0 |
-| couplings | 0/12 (0.0%) | 0 | 1 | 11 | 0 |
+| thermal | 0/18 (0.0%) | 0 | 10 | 8 | 0 |
+| dynamics | 0/18 (0.0%) | 0 | 5 | 13 | 0 |
+| couplings | 0/12 (0.0%) | 0 | 2 | 10 | 0 |
 | io | 0/22 (0.0%) | 0 | 11 | 11 | 0 |
 | visualization | 0/13 (0.0%) | 0 | 8 | 5 | 0 |
-| negative | 0/13 (0.0%) | 0 | 8 | 5 | 0 |
+| negative | 0/13 (0.0%) | 0 | 12 | 1 | 0 |
 | third_party | 0/7 (0.0%) | 0 | 4 | 3 | 0 |
-| **total** | 0/373 (0.0%) | 0 | 208 | 165 | 0 |
+| **total** | 0/373 (0.0%) | 0 | 248 | 125 | 0 |
 
 ## Evidence by domain
 
@@ -37,22 +37,22 @@ Items per kind of deck they occur in. One item can count in several columns. Cas
 
 | domain | blood analytical pass | expected refusal | refusal non probative | in failed deck | in negative deck | agrees with Cast3M |
 |---|---|---|---|---|---|---|
-| language | 28 | 0 | 0 | 0 | 8 | 0 |
+| language | 34 | 0 | 0 | 0 | 8 | 0 |
 | control_flow | 10 | 1 | 0 | 0 | 0 | 0 |
 | procedures | 9 | 0 | 0 | 0 | 0 | 0 |
 | objects | 18 | 0 | 0 | 0 | 9 | 0 |
-| meshing | 29 | 0 | 0 | 0 | 6 | 0 |
-| operators | 31 | 0 | 0 | 0 | 2 | 0 |
+| meshing | 45 | 0 | 0 | 0 | 7 | 0 |
+| operators | 36 | 0 | 0 | 0 | 4 | 0 |
 | solvers | 9 | 1 | 0 | 0 | 1 | 0 |
-| materials | 5 | 0 | 0 | 0 | 2 | 0 |
-| linear_mechanics | 20 | 0 | 0 | 0 | 8 | 0 |
+| materials | 6 | 0 | 0 | 0 | 2 | 0 |
+| linear_mechanics | 24 | 0 | 0 | 0 | 10 | 0 |
 | nonlinear | 4 | 0 | 0 | 0 | 0 | 0 |
-| thermal | 9 | 0 | 0 | 0 | 0 | 0 |
-| dynamics | 3 | 0 | 0 | 0 | 0 | 0 |
-| couplings | 1 | 0 | 0 | 0 | 0 | 0 |
-| io | 11 | 0 | 0 | 0 | 0 | 0 |
+| thermal | 10 | 0 | 0 | 0 | 0 | 0 |
+| dynamics | 5 | 0 | 0 | 0 | 0 | 0 |
+| couplings | 2 | 0 | 0 | 0 | 0 | 0 |
+| io | 11 | 0 | 0 | 0 | 1 | 0 |
 | visualization | 8 | 0 | 0 | 0 | 0 | 0 |
-| negative | 0 | 8 | 0 | 0 | 0 | 0 |
+| negative | 0 | 12 | 0 | 0 | 0 | 0 |
 | third_party | 1 | 0 | 0 | 0 | 1 | 0 |
 
 ## Items with a witness in a pinned deck
@@ -60,30 +60,32 @@ Items per kind of deck they occur in. One item can count in several columns. Cas
 Still not passed: no Cast3M run exists.
 
 - `language/ENTI`: `lang_math_truncation`
-- `language/ABS`: `lang_math_truncation`
+- `language/ABS`: `lang_math_truncation`, `m6_lang_surface`
 - `language/EXP`: `lang_math_truncation`
 - `language/LOG`: `lang_math_truncation`
 - `language/SIN`: `lang_math_truncation`
 - `language/COS`: `lang_math_truncation`
-- `operators/EXTR`: `axial_bar`, `axial_bar_e70_f25k`, `axial_bar_n10`, `axial_bar_n20`, `beam_2d_pure_bending`, `cantilever_beam`, `cantilever_beam_l3_f500`, `cantilever_beam_n10`, `cantilever_beam_n20`, `inc4_axis_cylinder_external`, `inc4_axis_solid_tension`, `inc4_coq4_corner_twist`, `inc4_coq4_tilted_membrane`, `inc4_maxi_open_stop`, `inc4_maxi_two_stops`, `inc4_ortho_isotropic_limit`, `inc4_ortho_off_axis`, `inc4_ortho_plane_strain`, `inc4_rela_offset_ratio`, `inc4_rela_slider_45`, `inc4_timo_moment_torsion`, `inc4_timo_three_point_xz`, `lame_cylinder_axis`, `lang_listmots_ops`, `lang_math_truncation`, `lang_tables_lists_evol`, `nonlinear_plastic_bar`, `orthotropic_2d_traction`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `plate_coq4_pure_bending`, `quad_qua8_pure_bending`, `quad_tri6_traction`, `rela_tied_bars`, `solid_3d_traction_cub8`, `thermal_1d`, `thermal_1d_flux_bc`, `thermal_1d_k50`, `thermal_1d_n10`, `thermal_1d_n40`, `thermal_1d_robin_convection`, `thermal_1d_source_parabolic`, `thermal_transient_lumped`, `thermo_mech_clamped_bar`, `thermo_mech_free_expansion`, `timoshenko_cantilever`, `truss_2d_two_bar`, `unilateral_contact_gap`, `w6a_multifrontal_3d`, `w6d_dini_face_intcomp`
-- `operators/MAXI`: `axial_bar`, `axial_bar_e70_f25k`, `axial_bar_n10`, `axial_bar_n20`, `inc4_axis_solid_tension`, `lang_listmots_ops`, `lang_tables_lists_evol`, `nonlinear_plastic_bar`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `quad_tri6_traction`, `solid_3d_traction_cub8`, `thermal_1d_flux_bc`, `thermal_1d_source_parabolic`, `truss_2d_two_bar`, `w5_postproc_fields`, `w5_sort_svg`, `w6a_multifrontal_3d`, `w6b_sauv_rest`, `w6c_redu_manu_keys`, `w6d_dini_face_intcomp`
-- `operators/MINI`: `lang_tables_lists_evol`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `quad_tri6_traction`, `solid_3d_traction_cub8`, `thermal_1d_flux_bc`, `truss_2d_two_bar`
+- `language/TAN`: `m6_lang_surface`
+- `language/ATG`: `m6_lang_surface`
+- `operators/EXTR`: `axial_bar`, `axial_bar_e70_f25k`, `axial_bar_n10`, `axial_bar_n20`, `beam_2d_pure_bending`, `cantilever_beam`, `cantilever_beam_l3_f500`, `cantilever_beam_n10`, `cantilever_beam_n20`, `inc4_axis_cylinder_external`, `inc4_axis_solid_tension`, `inc4_coq4_corner_twist`, `inc4_coq4_tilted_membrane`, `inc4_maxi_open_stop`, `inc4_maxi_two_stops`, `inc4_ortho_isotropic_limit`, `inc4_ortho_off_axis`, `inc4_ortho_plane_strain`, `inc4_rela_offset_ratio`, `inc4_rela_slider_45`, `inc4_timo_moment_torsion`, `inc4_timo_three_point_xz`, `lame_cylinder_axis`, `lang_listmots_ops`, `lang_math_truncation`, `lang_tables_lists_evol`, `m6_capa_diffusion`, `m6_hand_fields`, `m6_kinematic_plasticity`, `m6_thin_shells`, `nonlinear_plastic_bar`, `orthotropic_2d_traction`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `plate_coq4_pure_bending`, `quad_qua8_pure_bending`, `quad_tri6_traction`, `rela_tied_bars`, `solid_3d_traction_cub8`, `thermal_1d`, `thermal_1d_flux_bc`, `thermal_1d_k50`, `thermal_1d_n10`, `thermal_1d_n40`, `thermal_1d_robin_convection`, `thermal_1d_source_parabolic`, `thermal_transient_lumped`, `thermo_mech_clamped_bar`, `thermo_mech_free_expansion`, `timoshenko_cantilever`, `truss_2d_two_bar`, `unilateral_contact_gap`, `w6a_multifrontal_3d`, `w6d_dini_face_intcomp`
+- `operators/MAXI`: `axial_bar`, `axial_bar_e70_f25k`, `axial_bar_n10`, `axial_bar_n20`, `inc4_axis_solid_tension`, `lang_listmots_ops`, `lang_tables_lists_evol`, `m6_capa_diffusion`, `m6_field_table`, `m6_hand_fields`, `m6_kinematic_plasticity`, `m6_mesh_ops`, `nonlinear_plastic_bar`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `quad_tri6_traction`, `solid_3d_traction_cub8`, `thermal_1d_flux_bc`, `thermal_1d_source_parabolic`, `truss_2d_two_bar`, `w5_postproc_fields`, `w5_sort_svg`, `w6a_multifrontal_3d`, `w6b_sauv_rest`, `w6c_redu_manu_keys`, `w6d_dini_face_intcomp`
+- `operators/MINI`: `lang_tables_lists_evol`, `m6_capa_diffusion`, `m6_hand_fields`, `m6_kinematic_plasticity`, `m6_lang_surface`, `m6_mesh_ops`, `plane_strain_compression`, `plane_stress_traction`, `plane_stress_tri3_traction`, `quad_tri6_traction`, `solid_3d_traction_cub8`, `thermal_1d_flux_bc`, `truss_2d_two_bar`
 - `operators/SOMM`: `lang_tables_lists_evol`, `w5_lire_csv`, `w5_postproc_fields`, `w5_select_cerc`, `w6b_sauv_rest`, `w6c_redu_manu_keys`
 - `operators/IPOL`: `lang_tables_lists_evol`
 - `operators/NORM`: `lang_listmots_ops`
 - `operators/INTG_EVOL`: `lang_tables_lists_evol`
-- `operators/DIME`: `lang_listmots_ops`, `lang_tables_lists_evol`, `w5_lire_csv`, `w5_postproc_fields`, `w5_select_cerc`
-- `operators/MESU`: `w5_mesh_topo`, `w5_select_cerc`
+- `operators/DIME`: `lang_listmots_ops`, `lang_tables_lists_evol`, `m6_field_table`, `w5_lire_csv`, `w5_postproc_fields`, `w5_select_cerc`
+- `operators/MESU`: `m6_mesh_ops`, `m6_mesh_shapes`, `w5_mesh_topo`, `w5_select_cerc`
 
 Pinned runs:
 
-- `evidence/m5-all/summary.json` commit `9730e36`, sha256 `eabc8fd45e3950ac8948baebfb7d1cf036468f37f513d0dff26105359f8628f0`
-- `evidence/m5-holdout/summary.json` commit `9730e36`, sha256 `8d6b1dfb8e75ad0111a45db220a320dae43f9276b42147ea5553db9fd2c70200`
+- `evidence/m6-all/summary.json` commit `97d7c39`, sha256 `072c6111f6c40a6ecbd332863a41270746a5f651184e828fcb424f610a688acd`
+- `evidence/m6-holdout/summary.json` commit `97d7c39`, sha256 `d146df98c9a4b49f3056f82433777579226a1942ad54ace1e3e8c3c577e23d6b`
 
 ## Language core
 
-- blocked: `OPTI`, `MESS`, `FIN`, `assignment`, `comments`, `quoted_strings`, `integer_float_literals`, `arithmetic`, `comparisons`, `logicals`, `name_truncation`, `CHAI`, `ENTI`, `FLOT`, `ABS`, `EXP`, `LOG`, `SIN`, `COS`, `**`, `OUBL`, `LIST`, `TYPE`, `EXIS`, `NBNO`, `NBEL`, `ARGU`, `real_table_keys`
-- untested: `SAUT`, `operator_shadowing`, `MOT`, `TEXT`, `EVAL`, `TAN`, `ATG`, `LIRE_keyboard`, `MENA`, `TEMP`
+- blocked: `OPTI`, `MESS`, `FIN`, `SAUT`, `assignment`, `comments`, `quoted_strings`, `integer_float_literals`, `arithmetic`, `comparisons`, `logicals`, `name_truncation`, `operator_shadowing`, `CHAI`, `MOT`, `ENTI`, `FLOT`, `ABS`, `EXP`, `LOG`, `SIN`, `COS`, `TAN`, `ATG`, `**`, `OUBL`, `LIST`, `TYPE`, `EXIS`, `NBNO`, `NBEL`, `TEMP`, `ARGU`, `real_table_keys`
+- untested: `TEXT`, `EVAL`, `LIRE_keyboard`, `MENA`
 
 ## Control flow
 
@@ -102,13 +104,13 @@ Pinned runs:
 
 ## Meshing
 
-- blocked: `DROI`, `CERC`, `DALL`, `REGL`, `TRAN`, `VOLU`, `COTE`, `ENVE`, `ELIM`, `MANU`, `ELEM`, `POIN`, `DIFF`, `PLUS`, `SEG2`, `SEG3`, `TRI3`, `TRI6`, `QUA4`, `QUA8`, `CUB8`, `VIDE`, `INVE`, `UNIQ`, `ORIE`, `ARET`, `REGE`, `FACE`, `DINI_DFIN`
-- untested: `COURBE`, `SPLINE`, `PARABOLE`, `SURF`, `ROTA`, `PAVE`, `CONT`, `INCL`, `INTE`, `FER_boundary`, `CHAN`, `MOIN`, `HOMO`, `AFFI`, `SYME`, `TOUR`, `DEPL_move`, `DENS`, `CU20`, `TET4`, `TE10`, `PRI6`, `PYR5`
+- blocked: `DROI`, `CERC`, `DALL`, `SURF`, `REGL`, `TRAN`, `ROTA`, `VOLU`, `PAVE`, `COTE`, `CONT`, `ENVE`, `ELIM`, `MANU`, `ELEM`, `POIN`, `DIFF`, `INTE`, `CHAN`, `PLUS`, `MOIN`, `HOMO`, `SYME`, `TOUR`, `DEPL_move`, `DENS`, `SEG2`, `SEG3`, `TRI3`, `TRI6`, `QUA4`, `QUA8`, `CUB8`, `CU20`, `TET4`, `TE10`, `PRI6`, `VIDE`, `INVE`, `UNIQ`, `ORIE`, `ARET`, `REGE`, `FACE`, `DINI_DFIN`
+- untested: `COURBE`, `SPLINE`, `PARABOLE`, `INCL`, `FER_boundary`, `AFFI`, `PYR5`
 
 ## Field and algebra operators
 
-- blocked: `EXTR`, `EXCO`, `NOMC`, `MAXI`, `MINI`, `SOMM`, `RESU`, `MOTS`, `PROG`, `LECT`, `EVOL`, `IPOL`, `INSE`, `ENLE`, `COOR`, `NORM`, `REDU`, `GRAD`, `PSCA`, `POIN_select`, `TABL`, `INTG_EVOL`, `COLI`, `DIME`, `CHAR`, `MANU_CHPO`, `CHAN_NOEUD`, `CHAN_CHPO`, `ET`, `MESU`, `INT_COMP`
-- untested: `XTY`, `YTX`, `MANU_CHML`, `PROI`, `INTG`, `DIVE`, `PVEC`, `TRAN_matrix`, `CHAN_CHAM`, `INDE`, `DERI`, `ORDO`
+- blocked: `EXTR`, `EXCO`, `NOMC`, `MAXI`, `MINI`, `SOMM`, `RESU`, `XTY`, `MOTS`, `PROG`, `LECT`, `EVOL`, `IPOL`, `INSE`, `ENLE`, `COOR`, `NORM`, `REDU`, `MANU_CHML`, `GRAD`, `PSCA`, `PVEC`, `CHAN_CHAM`, `POIN_select`, `TABL`, `INDE`, `INTG_EVOL`, `COLI`, `DIME`, `CHAR`, `MANU_CHPO`, `CHAN_NOEUD`, `CHAN_CHPO`, `ET`, `MESU`, `INT_COMP`
+- untested: `YTX`, `PROI`, `INTG`, `DIVE`, `TRAN_matrix`, `DERI`, `ORDO`
 
 ## Linear solvers
 
@@ -117,13 +119,13 @@ Pinned runs:
 
 ## Materials
 
-- blocked: `ELAS_isotropic`, `ELAS_orthotropic`, `VMIS_isotropic`, `MATE`, `TRAC_curve`
-- untested: `ELAS_anisotropic`, `temperature_dependent`, `VMIS_kinematic`, `CHABOCHE`, `DRUCKER_PRAGER`, `MOHR_COULOMB`, `GURSON`, `NORTON_creep`, `LEMAITRE_damage`, `MAZARS`, `concrete`, `viscoelasticity`, `viscoplasticity`, `composite`, `user_UMAT_MFront`, `VARI`
+- blocked: `ELAS_isotropic`, `ELAS_orthotropic`, `VMIS_isotropic`, `VMIS_kinematic`, `MATE`, `TRAC_curve`
+- untested: `ELAS_anisotropic`, `temperature_dependent`, `CHABOCHE`, `DRUCKER_PRAGER`, `MOHR_COULOMB`, `GURSON`, `NORTON_creep`, `LEMAITRE_damage`, `MAZARS`, `concrete`, `viscoelasticity`, `viscoplasticity`, `composite`, `user_UMAT_MFront`, `VARI`
 
 ## Linear mechanics
 
-- blocked: `MODE`, `RIGI`, `SIGM`, `EPSI`, `BSIG`, `THET`, `FORC`, `MOME`, `PRES`, `plane_stress`, `plane_strain`, `axisymmetric`, `3D_solid`, `BARR`, `POUT`, `TIMO`, `COQ4`, `thermal_strain`, `PRIN`, `VMIS_stress`
-- untested: `CNEQ`, `Fourier`, `TUYA`, `COQ2`, `COQ3`, `DKT`, `DST`, `joints`, `incompressible`, `INVA`, `ENER`
+- blocked: `MODE`, `RIGI`, `SIGM`, `EPSI`, `BSIG`, `THET`, `FORC`, `MOME`, `PRES`, `plane_stress`, `plane_strain`, `axisymmetric`, `3D_solid`, `BARR`, `POUT`, `TIMO`, `COQ2`, `COQ3`, `COQ4`, `DKT`, `thermal_strain`, `PRIN`, `INVA`, `VMIS_stress`
+- untested: `CNEQ`, `Fourier`, `TUYA`, `DST`, `joints`, `incompressible`, `ENER`
 
 ## Nonlinear
 
@@ -132,18 +134,18 @@ Pinned runs:
 
 ## Thermal
 
-- blocked: `COND`, `steady_conduction`, `transient_conduction`, `convection`, `source_volumic`, `SOUR`, `FLUX`, `PASAPAS_thermal`, `CONV`
-- untested: `DUPONT_theta`, `CAPA`, `radiation`, `nonlinear_conductivity`, `phase_change`, `view_factors`, `FFOR`, `advection_diffusion`, `WAAM_element_activation`
+- blocked: `COND`, `steady_conduction`, `transient_conduction`, `CAPA`, `convection`, `source_volumic`, `SOUR`, `FLUX`, `PASAPAS_thermal`, `CONV`
+- untested: `DUPONT_theta`, `radiation`, `nonlinear_conductivity`, `phase_change`, `view_factors`, `FFOR`, `advection_diffusion`, `WAAM_element_activation`
 
 ## Dynamics
 
-- blocked: `MASS`, `modal_basis`, `VIBR_proche`
-- untested: `LUMP`, `VIBR_simultaneous`, `VIBR_interval`, `DYNE`, `Newmark`, `central_difference`, `AMOR`, `DFOU`, `spectral_response`, `SPEC`, `harmonic_response`, `PJBA`, `local_nonlinearities`, `rotor_dynamics`, `BGMO`
+- blocked: `MASS`, `VIBR_simultaneous`, `VIBR_interval`, `modal_basis`, `VIBR_proche`
+- untested: `LUMP`, `DYNE`, `Newmark`, `central_difference`, `AMOR`, `DFOU`, `spectral_response`, `SPEC`, `harmonic_response`, `PJBA`, `local_nonlinearities`, `rotor_dynamics`, `BGMO`
 
 ## Couplings
 
-- blocked: `thermo_mechanics`
-- untested: `thermo_metallurgy`, `hydro_mechanics`, `porous_media`, `fluid_structure`, `electrostatics`, `magnetostatics`, `diffusion_species`, `fluid_EQEX`, `fluid_EXEC`, `NS_navier_stokes`, `LIAI_mesh_tying`
+- blocked: `thermo_mechanics`, `diffusion_species`
+- untested: `thermo_metallurgy`, `hydro_mechanics`, `porous_media`, `fluid_structure`, `electrostatics`, `magnetostatics`, `fluid_EQEX`, `fluid_EXEC`, `NS_navier_stokes`, `LIAI_mesh_tying`
 
 ## I/O formats
 
@@ -157,8 +159,8 @@ Pinned runs:
 
 ## Negative cases
 
-- blocked: `syntax_error`, `unknown_operator`, `division_by_zero`, `singular_stiffness`, `type_mismatch`, `missing_object`, `out_of_bounds_EXTR`, `incompatible_element_model`
-- untested: `missing_material`, `incompatible_supports`, `missing_file`, `invalid_mesh`, `nonconvergence`
+- blocked: `syntax_error`, `unknown_operator`, `division_by_zero`, `singular_stiffness`, `type_mismatch`, `missing_object`, `missing_material`, `incompatible_supports`, `out_of_bounds_EXTR`, `missing_file`, `invalid_mesh`, `incompatible_element_model`
+- untested: `nonconvergence`
 
 ## Unseen and third-party cases
 

@@ -36,14 +36,14 @@ Deck, four = READER.Deck, READER.four
 # The runs the inventory rests on. They live in code, not in the JSON, so a
 # regeneration cannot forget one. Replace a run only by one holding its cases.
 REGISTERED_RUNS = (
-    {"id": "m5",
-     "summary": "evidence/m5-all/summary.json",
-     "sha256": "eabc8fd45e3950ac8948baebfb7d1cf036468f37f513d0dff26105359f8628f0",
-     "git_commit": "9730e36001a1f9f4f75ce257828e4eb233799b0c"},
-    {"id": "holdout_m5",
-     "summary": "evidence/m5-holdout/summary.json",
-     "sha256": "8d6b1dfb8e75ad0111a45db220a320dae43f9276b42147ea5553db9fd2c70200",
-     "git_commit": "9730e36001a1f9f4f75ce257828e4eb233799b0c"},
+    {"id": "m6",
+     "summary": "evidence/m6-all/summary.json",
+     "sha256": "072c6111f6c40a6ecbd332863a41270746a5f651184e828fcb424f610a688acd",
+     "git_commit": "97d7c395fe3350b779227988bed5cc7a130c7ee6"},
+    {"id": "holdout_m6",
+     "summary": "evidence/m6-holdout/summary.json",
+     "sha256": "d146df98c9a4b49f3056f82433777579226a1942ad54ace1e3e8c3c577e23d6b",
+     "git_commit": "97d7c395fe3350b779227988bed5cc7a130c7ee6"},
 )
 MANIFESTS = tuple(f"corpus/{d}manifest.json" for d in (
     "", "extended/", "advanced/", "holdout_inc4/", "wave56/", "m6/"))

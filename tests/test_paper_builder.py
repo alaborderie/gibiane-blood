@@ -389,6 +389,18 @@ class PaperTest(unittest.TestCase):
         self.assertIn("Langage 0/5 0.0 % 1 2 1 1", page.text)
         self.assertIn("reclassé bloqué", page.text)
 
+    def test_home_directories_never_reach_the_page(self):
+        fixture(self.root, oracle=False)
+        # Built from parts so that this source names no home directory itself.
+        home = pathlib.PurePosixPath("/", "home", "alice")
+        nested = pathlib.PurePosixPath("/", "tmp", "a", "home", "bob")
+        put(self.root, "oracle/ORACLE_STATUS.md",
+            f"Archive `{home}/.local/share/x.run`, essai {nested}/.")
+        source, _ = self.build()
+        self.assertNotIn(str(home), source)
+        self.assertIn("~/.local/share/x.run", source)
+        self.assertIn(f"{nested}/", source)
+
     def test_verified_fixture(self):
         fixture(self.root)
         source, page = self.build()
