@@ -62,11 +62,155 @@ fn local(p: mesh.Vec3, origin: mesh.Vec3, unit: f64) -> mesh.Vec3 {
     mesh.Vec3 { x: d.x / unit, y: d.y / unit, z: d.z / unit }
 }
 
-/// `ORIE surface 'POINT' P` or `'DIRECTION' V`: turns over the elements whose
-/// normal points away from `P`, or against `V`.
+/// `ORIE mesh`: numbers the lines of a line towards increasing x, the areas of
+/// the plane counterclockwise and the solids of space with a positive volume.
+/// Other elements are kept as they are.
+priv fn Machine.orient_reference(m: Machine, a: Args, q: mesh.Mesh) -> mesh.Mesh fails { fault.Fault } {
+    let dim = m.dimension()?
+    let out = mesh.empty(q.color)
+    let turned = false
+    for p in q.parts {
+        if p.shape.dim() != dim {
+            out.parts.push(p.clone())
+            continue
+        }
+        turned = true
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        for e in 0..p.count() {
+            let element = p.conn.slice(e * size, (e + 1) * size)
+            let right = match dim {
+                1 => m.runs_forward(a, element, e)?,
+                2 => m.turns_left(a, p.shape, element, e)?,
+                _ => m.holds_volume(a, p.shape, element, e)?,
+            }
+            if right {
+                conn.append_copy(element)
+            } else if dim < 3 {
+                conn.append_copy(mesh.inverted(mesh.of_part(p.shape, move element)).parts[0].conn)
+            } else {
+                conn.append_copy(turned_over(p.shape, element))
+            }
+        }
+        out.parts.push(mesh.Part { shape: p.shape, conn })
+    }
+    if !turned && q.count() > 0 { fail a.error(.Unsupported, "aucun element orientable sans 'POINT' ni 'DIRECTION' (lignes en 1D, surfaces en 2D, volumes en 3D)") }
+    out.borders = q.borders.map { b => b.clone() }
+    out
+}
+
+/// True when a line element runs towards increasing x. One whose ends are not
+/// apart, within what is known of them, is refused, and so is a `SEG3` whose
+/// middle point is not between them: it would stop or turn back.
+priv fn Machine.runs_forward(m: Machine, a: Args, element: Vec<u64>, e: u64) -> bool fails { fault.Fault } {
+    let (from, to) = (element[0], element[element.len() - 1])
+    let (x, y) = (m.geo.at(from).x, m.geo.at(to).x)
+    if !((y - x).abs() > m.geo.blur(from).x + m.geo.blur(to).x) { fail a.error(.Value, "element ${e + 1} : degenere ou sens indetermine (extremites confondues)") }
+    let origin = m.geo.at(from)
+    if fem.edge_turns(if element.len() == 3 { mesh.Shape.Seg3 } else { .Seg2 }, element.map { id => m.geo.at(id).minus(origin) }) {
+        fail a.error(.Value, "element ${e + 1} : degenere (noeud milieu confondu avec une extremite, ou element replie)")
+    }
+    y > x
+}
+
+/// True when an element of the plane runs counterclockwise. Degenerate ones, and
+/// those that what is not known of their points could turn over, are refused.
+priv fn Machine.turns_left(m: Machine, a: Args, shape: mesh.Shape, element: Vec<u64>, e: u64) -> bool fails { fault.Fault } {
+    let layout = shape.layout()
+    let ids: Vec<u64> = []
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        if i == j { ids.push(element[k]) }
+    }
+    let step: u64 = if shape.is_quadratic() { 2 } else { 1 }
+    let (world, _) = canonical(element.map { id => m.geo.at(id) }, step)
+    let low = world[0]
+    let high = world[0]
+    for x in world {
+        low = each(low, x) { u, v => std.f64.min(u, v) }
+        high = each(high, x) { u, v => std.f64.max(u, v) }
+    }
+    let unit = largest(high.minus(low))
+    let origin = low.plus(high.minus(low).times(0.5))
+    let nodes = world.map { x => local(x, origin, unit) }
+    let at: Vec<mesh.Vec3> = []
+    for k in 0..nodes.len() { if k % step == 0 { at.push(nodes[k]) } }
+    let normal = facing(at)
+    if !(unit > 0.0) || degenerate(nodes, at, normal) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
+    // How far what is not known of the corners may move the area.
+    let spread = 0.0
+    let n = ids.len()
+    for k in 0..n {
+        let (before, after) = (m.geo.at(ids[(k + n - 1) % n]), m.geo.at(ids[(k + 1) % n]))
+        let across = local(after, before, unit)
+        let off = local(m.geo.blur(ids[k]), ZERO, unit)
+        spread = spread + across.y.abs() * off.x + across.x.abs() * off.y
+    }
+    let side = mesh.turn_sign(m.geo, ids)
+    if side == 0 || !(normal.z.abs() > spread) { fail a.error(.Value, "element ${e + 1} : sens indetermine (aire dans l'incertitude des points)") }
+    side > 0
+}
+
+/// True when a mid-side node of a quadratic element is one of its corners.
+priv fn middle_on_corner(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
+    let layout = shape.layout()
+    let size = 0.0
+    for p in at { size = std.f64.max(size, p.minus(at[0]).norm()) }
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        if i == j { continue }
+        for c in 0..layout.len() {
+            let (u, v) = layout[c]
+            if u == v && !(at[k].minus(at[c]).norm() > FLAT * size) { return true }
+        }
+    }
+    false
+}
+
+/// True when a solid has a positive volume. Flat ones, and those that what is
+/// not known of their points could turn inside out, are refused.
+priv fn Machine.holds_volume(m: Machine, a: Args, shape: mesh.Shape, element: Vec<u64>, e: u64) -> bool fails { fault.Fault } {
+    if mesh.flat(m.geo, shape, element) || middle_on_corner(shape, element.map { id => m.geo.at(id) }) {
+        fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus ou volume nul)")
+    }
+    let world = element.map { id => m.geo.at(id) }
+    let low = world[0]
+    let high = world[0]
+    for x in world {
+        low = each(low, x) { u, v => std.f64.min(u, v) }
+        high = each(high, x) { u, v => std.f64.max(u, v) }
+    }
+    let unit = largest(high.minus(low))
+    let origin = low.plus(high.minus(low).times(0.5))
+    let volume = 0.0
+    let spread = 0.0
+    for side in shape.sides() {
+        let corners: Vec<u64> = []
+        let layout = side.shape.layout()
+        for k in 0..layout.len() {
+            let (i, j) = layout[k]
+            if i == j { corners.push(side.nodes[k]) }
+        }
+        let at = corners.map { k => local(world[k], origin, unit) }
+        let area = facing(at).times(0.5)
+        let middle = ZERO
+        for x in at { middle = middle.plus(x.times(1.0 / at.len().to_f64())) }
+        volume = volume + middle.dot(area) / 3.0
+        let off = ZERO
+        for k in corners { off = each(off, local(m.geo.blur(element[k]), ZERO, unit)) { u, v => std.f64.max(u, v) } }
+        spread = spread + absolute(area).dot(off)
+    }
+    if !(volume.abs() > spread) { fail a.error(.Value, "element ${e + 1} : sens indetermine (volume dans l'incertitude des points)") }
+    !mesh.inside_out(m.geo, shape, element)
+}
+
+/// `ORIE mesh`, `ORIE surface 'POINT' P` or `('DIRECTION') V`: the last two turn
+/// over the elements whose normal points away from `P`, or against `V`.
 pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
     let q = a.mesh()?
-    let option = a.opt_option() ?? ""
+    if a.items.is_empty() { return .Mesh(m.orient_reference(a, q)?) }
+    // The word `'DIRECTION'` may be left out before its vector.
+    let option = a.opt_option() ?? (if a.items.len() == 1 && a.items[0] is .Point(_) { "DIRE" } else { "" })
     if !(option is "POIN" | "DIRE") { fail a.error(.Unsupported, "orientation sans 'POINT' ni 'DIRECTION'") }
     if m.dimension()? != 3 { fail a.error(.Unsupported, "orientation de surfaces hors de la dimension 3") }
     let given = m.geo.at(a.point()?)

@@ -177,7 +177,7 @@ priv fn joined(mut g: mesh.Geometry, a: Value, b: Value) -> Option<Value> fails 
         (.Point(x), .Point(y)) => .Some(.Mesh(mesh.of_part(.Poi1, [x]).join(mesh.of_part(.Poi1, [y])))),
         (.Mesh(x), .Point(y)) => .Some(.Mesh(x.join(mesh.of_part(.Poi1, [y])))),
         (.Point(x), .Mesh(y)) => .Some(.Mesh(mesh.of_part(.Poi1, [x]).join(y))),
-        (.Mesh(x), .Mesh(y)) => .Some(.Mesh(x.join(y))),
+        (.Mesh(x), .Mesh(y)) => .Some(.Mesh(x.followed_by(g, y))),
         (.Model(x), .Model(y)) => {
             for z in y.zones { x.zones.push(z.clone()) }
             .Some(.Model(x))

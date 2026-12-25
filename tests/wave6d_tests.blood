@@ -132,8 +132,8 @@ test "bad densities, counts and collapsed layers are refused" {
     assert kind_of("$LINE S = L REGL 2 L;") == "VALEUR"
     // Lines that share an end still make a surface, pinched there.
     assert play("OPTI DIME 2 ELEM QUA4; A = 0. 0.; S = (DROI 1 A (1. 0.)) REGL 2 (DROI 1 A (1. 1.)); MESS (NBEL S);") == "2"
-    // `DROI` still takes equal elements only.
-    assert kind_of("$LINE K = DROI 3 'DINI' 1. (0. 0.) (1. 0.);") == "NON SUPPORTE"
+    // A positive count keeps equal elements.
+    assert play("$LINE K = DROI 3 'DINI' 1. (0. 0.) (1. 0.); MESS (NBEL K);") == "3"
 }
 
 /// Doubt left on the end of the first of three layers, a seventh of the way up

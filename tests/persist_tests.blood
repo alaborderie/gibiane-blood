@@ -541,3 +541,65 @@ test "a huge factor is applied once to the doubt of a point" {
 test "a tiny divisor is not squared for the doubt of a point" {
     provide { std.sys.SystemFs } { scaled_point_read("over", "/ 1.E-200", "5.00000000000000E+199") }
 }
+
+test "a closed line keeps where it starts" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; P = 1. 1.; Q = 0. 1.; L = DROI 1 A B; OPTI ELEM SEG3; L = L DROI 1 P; OPTI ELEM SEG2; M = (INVE (L DROI 1 Q)) DROI 1;"
+        let show = "MESS (COOR 1 (POIN M 'INIT')) (COOR 2 (POIN M 'INIT')) (COOR 1 (POIN M 'FINA')) (COOR 2 (POIN M 'FINA'));"
+        same_after("closed", make, show, "")
+    }
+}
+
+/// A square side bulging through (1, 0.5), two straight edges, and a point apart.
+const LOOP: str = "space 2 1\npoints 6\np 4607182418800017408 4607182418800017408 0 0 0 0 0 \np 4607182418800017408 4602678819172646912 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \np 0 4607182418800017408 0 0 0 0 0 \np 0 0 0 0 0 0 0 \np 4621256167635550208 4621256167635550208 0 0 0 0 0 \n"
+const CLOSED: str = "2 SEG3 3 0 1 2 SEG2 6 3 0 2 4 4 3"
+
+test "a start that is no vertex of a closed line is refused and changes nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("starts")
+        let cases = [
+            ("$CLOSED start 5", "sommet d'aucun element"),
+            ("1 SEG2 2 0 2 start 0", "ligne ouverte"),
+            ("1 TRI3 3 0 2 3 start 0", "pas une ligne"),
+            ("$CLOSED start 1", "sommet d'aucun element"),
+            ("0 start 0", "sommet d'aucun element"),
+        ]
+        for (mesh, why) in cases {
+            let out = refused(root, file(LOOP, "tables 0\n", "MAILLAGE \"DEFA\" $mesh 0"))
+            assert out.starts_with("***** ERREUR [VALEUR] ligne:1 : REST : ")
+            assert out.contains(why)
+        }
+        put("$root/good", file(LOOP, "tables 0\n", "MAILLAGE \"DEFA\" $CLOSED start 2 0"))
+        assert run_in(root, "OPTI 'REST' 'good'; REST; MESS (NBEL Z) (COOR 2 (POIN Z 'INIT'));") == "4 0.00000000000000E+00"
+    }
+}
+
+test "an empty surface part beside a closed line refuses its start" {
+    provide { std.sys.SystemFs } {
+        let out = refused(fresh("empty_surface"), file(LOOP, "tables 0\n", "MAILLAGE \"DEFA\" 2 TRI3 0 SEG2 6 0 2 2 3 3 0 start 0 0"))
+        assert out.starts_with("***** ERREUR [VALEUR] ligne:1 : REST : ")
+        assert out.contains("pas une ligne")
+    }
+}
+
+test "a start is taken through the second name of a merged point" {
+    provide { std.sys.SystemFs } {
+        // Point 2 is point 0 under another name: it closes the line and starts it.
+        let points = "space 2 1\npoints 3\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \na 0 \n"
+        let root = fresh("start_alias")
+        put("$root/s", file(points, "tables 0\n", "MAILLAGE \"DEFA\" 1 SEG2 4 0 1 1 2 start 2 0"))
+        assert run_in(root, "$LOAD MESS (NBEL Z) (COOR 1 (POIN Z 'INIT'));") == "2 0.00000000000000E+00"
+    }
+}
+
+test "a closed line with an empty part is turned over and saved again" {
+    provide { std.sys.SystemFs } {
+        let points = "space 2 1\npoints 3\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \np 0 4607182418800017408 0 0 0 0 0 \n"
+        let root = fresh("empty_part")
+        put("$root/s", "$HEAD${points}tables 0\nobjects 1\n\"M\" MAILLAGE \"DEFA\" 2 SEG2 6 0 1 1 2 2 0 SEG3 0 0 \nend\n")
+        let show = "MESS (NBEL M) (COOR 1 (POIN M 'INIT')) (COOR 2 (POIN M 'INIT'));"
+        let first = run_in(root, "$LOAD M = INVE M; OPTI 'SAUV' 't'; SAUV M; $show")
+        assert first == "3 0.00000000000000E+00 0.00000000000000E+00"
+        assert run_in(root, "OPTI 'REST' 't'; REST; $show") == first
+    }
+}

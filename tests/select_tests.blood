@@ -355,7 +355,7 @@ test "ORIE refuses what has no side" {
     assert play("$PLATE P = .5 .5 0.; R = ORIE S 'POINT' P;").starts_with("VALEUR ORIE : element 1 : cote indetermine")
     assert play("$PLATE R = ORIE S 'DIRECTION' (1. 0. 0.);").starts_with("VALEUR ORIE : element 1 : cote indetermine")
     assert play("$PLATE R = ORIE S 'DIRECTION' (0. 0. 0.);") == "VALEUR ORIE : direction nulle"
-    assert play("$PLATE R = ORIE S;") == "NON SUPPORTE ORIE : orientation sans 'POINT' ni 'DIRECTION'"
+    assert play("$PLATE R = ORIE S;") == "NON SUPPORTE ORIE : aucun element orientable sans 'POINT' ni 'DIRECTION' (lignes en 1D, surfaces en 2D, volumes en 3D)"
     assert play("$PLATE L = MANU SEG2 A B; R = ORIE L 'POINT' U;").starts_with("NON SUPPORTE ORIE : orientation d'elements SEG2")
     assert play("OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 1. 1.; S = MANU TRI3 A B C; R = ORIE S 'POINT' A;").starts_with("NON SUPPORTE ORIE : orientation de surfaces hors")
     assert play("$PLATE R = ORIE (VIDE 'MAILLAGE') 'POINT' U; MESS (VIDE R);") == "VRAI"

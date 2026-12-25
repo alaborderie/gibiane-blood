@@ -162,18 +162,26 @@ priv fn jacobian(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.V
     if shape.dim() == 2 { normal.z } else { normal.x }
 }
 
+/// `v`, `size` being worth 1: divided, as `1 / size` overflows for a tiny one.
+priv fn measured(v: mesh.Vec3, size: f64) -> mesh.Vec3 { v3(v.x / size, v.y / size, v.z / size) }
+
 /// Whether an edge of a quadratic element stops or turns back along the line of
-/// its ends. Its tangent is affine: the two ends bound it all along.
-priv fn edge_turns(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
+/// its ends. Its tangent is affine: the two ends bound it all along. The edge is
+/// measured in its largest offset, so that no product overflows or underflows.
+pub fn edge_turns(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
     if !shape.is_quadratic() { return false }
     let layout = shape.layout()
     for m in 0..shape.size() {
         let (i, j) = layout[m]
         if i == j { continue }
         let (first, last) = (at[shape.between(i, i)], at[shape.between(j, j)])
-        let chord = last.minus(first)
-        let start = at[m].times(2.0).minus(first.times(1.5)).minus(last.times(0.5))
-        let end = last.times(1.5).plus(first.times(0.5)).minus(at[m].times(2.0))
+        let (to, middle) = (last.minus(first), at[m].minus(first))
+        let unit = std.f64.max(to.most(), middle.most())
+        if !(unit > 0.0) { return true }
+        let chord = measured(to, unit)
+        let lean = measured(middle, unit).times(2.0)
+        let start = lean.minus(chord.times(0.5))
+        let end = chord.times(1.5).minus(lean)
         // Beside the edge's own length: a short side of a long element is sound.
         let least = SAME * chord.dot(chord)
         if !(start.dot(chord) > least && end.dot(chord) > least) { return true }

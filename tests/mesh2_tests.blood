@@ -84,7 +84,7 @@ priv fn ring(mut g: mesh.Geometry, corners: Vec<(f64, f64)>, n: u64, quadratic: 
     let ids: Vec<u64> = []
     for (x, y) in corners { ids.push(g.add(mesh.Vec3 { x, y, z: 0.5 * x }, 0.0)) }
     let out = mesh.empty("DEFA")
-    for i in 0..ids.len() { out = mesh.Mesh.join(move out, mesh.line(mut g, ids[i], ids[(i + 1) % ids.len()], n, quadratic)) }
+    for i in 0..ids.len() { out = mesh.Mesh.join(move out, mesh.line(mut g, ids[i], ids[(i + 1) % ids.len()], mesh.Layers.even(n), quadratic) ?? mesh.empty("DEFA")) }
     out
 }
 
@@ -194,13 +194,13 @@ const LINES: str = "MESS (NBEL (DROI A C)) (NBEL (DROI B C)) (NBEL (DROI C A)) (
 
 test "a merged point has the size of its survivor, whichever name reads it" {
     assert play("$SIZES ELIM A B; $LINES") == "10 10 10 10"
-    assert play("$SIZES ELIM B A; $LINES") == "3 3 3 3"
+    assert play("$SIZES ELIM B A; $LINES") == "4 4 4 4"
     assert play("$SIZES ELIM (A ET B) 1.E-2; $LINES") == "10 10 10 10"
-    assert play("$SIZES ELIM B A 1.E-2; $LINES") == "3 3 3 3"
+    assert play("$SIZES ELIM B A 1.E-2; $LINES") == "4 4 4 4"
     // Transitive: A joins B, then B joins E; all three read the size 0.9.
-    assert play("$SIZES ELIM B A; ELIM E B; $LINES MESS (NBEL (DROI E C));") == "2 2 2 2\n 2"
+    assert play("$SIZES ELIM B A; ELIM E B; $LINES MESS (NBEL (DROI E C));") == "3 3 3 3\n 3"
     // The line continued from a mesh that ends on a merged point.
-    assert play("$SIZES L = DROI 1 C A; ELIM B A; MESS (NBEL (L DROI C));") == "4"
+    assert play("$SIZES L = DROI 1 C A; ELIM B A; MESS (NBEL (L DROI C));") == "5"
 }
 
 test "points made from a merged point take the size of its survivor" {

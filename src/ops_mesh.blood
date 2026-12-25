@@ -58,7 +58,7 @@ priv fn Machine.turned(mut m: Machine, mut a: Args, source: mesh.Mesh, grading: 
         farthest = std.f64.max(farthest, radius)
     }
     if count is .Some(n) { a.items.push(.Int(n)) }
-    let layers = m.layers(mut a, grading, farthest * angle.abs() * RADIANS, (m.settings.density, m.settings.density))?
+    let layers = m.layers(mut a, grading, farthest * angle.abs() * RADIANS, (m.settings.density, m.settings.density), false)?
     m.swept(a, source, .Turn { center: at, axis, radians: angle * RADIANS, gap: m.geo.blur(center), rate, from: m.geo.origin(center) }, move layers)?
 }
 
@@ -84,7 +84,7 @@ priv fn Machine.linked(mut m: Machine, mut a: Args, from: mesh.Mesh, to: mesh.Me
     }
     // Without `DINI` or `DFIN`, each end has the density of its points.
     let ends = (m.density_over(from), m.density_over(to))
-    let layers = m.layers(mut a, grading, length, ends)?
+    let layers = m.layers(mut a, grading, length, ends, false)?
     m.swept(a, from, .Toward(to.clone()), move layers)?
 }
 
@@ -125,7 +125,7 @@ pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh
                 let by = a.point()?
                 let shift = m.geo.at(by)
                 if !(shift.norm() > 0.0) { fail a.error(.Value, "vecteur de translation nul") }
-                let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density))?
+                let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density), false)?
                 return m.swept(a, base, .Shift { v: shift, gap: m.geo.blur(by), from: m.geo.origin(by) }, move layers)?
             }
             if a.flag("ROTA") { return m.turned(mut a, base, grading)? }
@@ -394,21 +394,23 @@ priv fn doubt(noise: mesh.Vec3, e: mesh.Vec3) -> f64 { absolute(e).dot(noise) }
 fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
     let dim = m.dimension()?
     if dim == 1 { fail a.error(.Value, "pas d'arc de cercle en dimension 1") }
-    if a.turn_angle()? is .Some(angle) { return m.turning_arc(mut a, dim, angle)? }
+    let grading = a.grading()?
+    if a.turn_angle()? is .Some(angle) { return m.turning_arc(mut a, dim, angle, grading)? }
     let through = a.flag("PASS")
     if !through { let _ = a.flag("CENT") }
     let before = a.opt_mesh()
-    let start = a.start(before)?
+    let start = a.start(m.geo, before)?
     let second = a.point()?
     let third = a.point()?
     let end = third
     let guides: Vec<u64> = [start, second, end]
     let circle = m.circle(a, through, guides)?
-    let n = m.divisions(mut a, circle.from * circle.radians, 0.5 * (m.geo.size_at(start) + m.geo.size_at(end)))?
-    let nodes = m.arc_nodes(a, circle, m.geo.at(start), m.geo.at(end), n, false)?
-    let gaps = m.arc_gaps(a, circle, through, guides, nodes)
-    let made = mesh.arc(mut m.geo, nodes, gaps, start, end, m.quadratic())
-    match move before { .Some(q) => q.join(made), .None => made }
+    let layers = m.layers(mut a, grading, circle.from * circle.radians, m.end_densities(start, end), true)?
+    let (shares, slack) = (layers.shares(m.quadratic()), layers.slack(m.quadratic()))
+    let nodes = m.arc_nodes(a, circle, m.geo.at(start), m.geo.at(end), layers, false)?
+    let gaps = m.arc_gaps(a, circle, through, guides, nodes, shares, slack)
+    let made = mesh.arc(mut m.geo, nodes, gaps, shares, start, end, m.quadratic())
+    match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
 }
 
 priv fn Machine.circle(m: Machine, a: Args, through: bool, p: Vec<u64>) -> mesh.Arc fails { fault.Fault } {
@@ -418,10 +420,12 @@ priv fn Machine.circle(m: Machine, a: Args, through: bool, p: Vec<u64>) -> mesh.
 /// How far the `nodes` of an arc may be, from what they move by when each coordinate
 /// of the points that give it moves by all that is not known of it, and from the digits
 /// that rounding takes away beside the centre and the radius of `circle`.
-priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: bool, guides: Vec<u64>, nodes: Vec<mesh.Vec3>) -> Vec<mesh.Vec3> {
+priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: bool, guides: Vec<u64>, nodes: Vec<mesh.Vec3>, shares: Vec<f64>, slack: Vec<f64>) -> Vec<mesh.Vec3> {
     let reach = std.f64.max(circle.from, circle.to)
     let own = absolute(circle.center).plus(absolute(circle.e1).plus(absolute(circle.e2)).times(reach)).times(8.0 * std.f64.EPSILON)
-    let out = Vec.filled(nodes.len(), own)
+    // What is not known of a share moves its node along the arc by that much of it.
+    let along = absolute(circle.e1).plus(absolute(circle.e2)).times(reach * circle.radians.abs() + (circle.to - circle.from).abs())
+    let out = Vec.from_fn(nodes.len()) { k => own.plus(along.times(slack[k])) }
     let last = nodes.len() - 1
     for id in guides {
         let (from, gap) = (m.geo.at(id), m.geo.blur(id))
@@ -436,7 +440,7 @@ priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: boo
                 m.geo.coords[m.geo.rep(id)] = from
                 for k in 1..last {
                     let far = match there {
-                        .Some(c) => absolute(c.at(k.to_f64() / last.to_f64()).minus(nodes[k])),
+                        .Some(c) => absolute(c.at(shares[k]).minus(nodes[k])),
                         .None => mesh.Vec3 { x: std.f64.INFINITY, y: std.f64.INFINITY, z: std.f64.INFINITY },
                     }
                     out[k] = out[k].plus(far)
@@ -448,8 +452,8 @@ priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: boo
 }
 
 /// The node positions of an arc. It is refused before the first one is added.
-priv fn Machine.arc_nodes(m: Machine, a: Args, c: mesh.Arc, from: mesh.Vec3, to: mesh.Vec3, n: u64, closed: bool) -> Vec<mesh.Vec3> fails { fault.Fault } {
-    match c.nodes(from, to, n, m.quadratic(), closed) {
+priv fn Machine.arc_nodes(m: Machine, a: Args, c: mesh.Arc, from: mesh.Vec3, to: mesh.Vec3, layers: mesh.Layers, closed: bool) -> Vec<mesh.Vec3> fails { fault.Fault } {
+    match c.nodes(from, to, layers, m.quadratic(), closed) {
         .Some(nodes) => nodes,
         .None => fail a.error(.Value, "pas d'arc trop fin pour la precision des coordonnees (noeuds confondus)"),
     }
@@ -535,15 +539,16 @@ priv fn Machine.circle_through(m: Machine, a: Args, start: u64, middle: u64, end
 }
 
 /// `CERC (N) 'ROTA' angle start axis (axis2) ('ELIM')`: the path of `start`
-/// turning by `angle` degrees. A full turn closes on `start` itself, with or
-/// without `'ELIM'`, which says nothing more for a partial one.
-priv fn Machine.turning_arc(mut m: Machine, mut a: Args, dim: u64, given: algebra.Number) -> mesh.Mesh fails { fault.Fault } {
+/// turning by `angle` degrees. With `'ELIM'` a full turn closes on `start`
+/// itself; without it, on a new point at the same place. `'ELIM'` says nothing
+/// for a partial turn.
+priv fn Machine.turning_arc(mut m: Machine, mut a: Args, dim: u64, given: algebra.Number, grading: Grading) -> mesh.Mesh fails { fault.Fault } {
     let angle = given.x
     let rate = given.gap() * RADIANS
     if !(angle != 0.0 && angle.abs() <= 360.0) { fail a.error(.Value, "angle non nul d'au plus 360 degres attendu (valeur : $angle)") }
-    let _ = a.flag("ELIM")
+    let closing = a.flag("ELIM") && angle.abs() == 360.0
     let before = a.opt_mesh()
-    let start = a.start(before)?
+    let start = a.start(m.geo, before)?
     let first = a.point()?
     let p = m.geo.at(start)
     let base = m.geo.at(first)
@@ -573,24 +578,25 @@ priv fn Machine.turning_arc(mut m: Machine, mut a: Args, dim: u64, given: algebr
     let full = angle.abs() == 360.0
     let count = a.opt_int()
     if count is .Some(k) { a.items.push(.Int(k)) }
-    let n = m.divisions(mut a, radius * angle.abs() * RADIANS, m.geo.size_at(start))?
-    if full && n < 2 {
+    let layers = m.layers(mut a, grading, radius * angle.abs() * RADIANS, m.end_densities(start, start), true)?
+    if full && layers.count() < 2 {
         if count is .Some(_) { fail a.error(.Value, "un tour complet demande au moins 2 elements") }
-        n = 3
+        layers = mesh.Layers.even(3)
     }
+    let (shares, slack) = (layers.shares(m.quadratic()), layers.slack(m.quadratic()))
     let from = m.geo.at(start)
     let to = if full { from } else { circle.at(1.0) }
-    let nodes = m.arc_nodes(a, circle, from, to, n, full)?
+    let nodes = m.arc_nodes(a, circle, from, to, layers, full)?
     let gaps = Vec.from_fn(nodes.len()) { k =>
-        let turned = circle.radians * k.to_f64() / (nodes.len() - 1).to_f64()
-        mesh.rotation(base, axis, turned.cos(), turned.sin()).about(m.geo.blur(first), rate).gap(from, m.geo.blur(start))
+        let turned = circle.radians * shares[k]
+        mesh.rotation(base, axis, turned.cos(), turned.sin()).about(m.geo.blur(first), rate + circle.radians.abs() * slack[k]).gap(from, m.geo.blur(start))
     }
-    let end = if full { start } else {
+    let end = if closing { start } else {
         let made = m.geo.add_blurred(to, m.geo.size_at(start), gaps[gaps.len() - 1])
         let turn = mesh.rotation(base, axis, circle.radians.cos(), circle.radians.sin()).centred(m.geo.origin(first))
         m.geo.set_origin(made, turn.tagged(m.geo.origin(start)))
         made
     }
-    let made = mesh.arc(mut m.geo, nodes, gaps, start, end, m.quadratic())
-    match move before { .Some(q) => q.join(made), .None => made }
+    let made = mesh.arc(mut m.geo, nodes, gaps, shares, start, end, m.quadratic())
+    match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
 }

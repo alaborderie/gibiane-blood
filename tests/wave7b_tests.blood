@@ -1,0 +1,409 @@
+/// Graded `DROI` and `CERC`, `ORIE` without a reference, and `ELEM 'TYPE'`.
+namespace wave7b_tests
+
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn kind_of(src: str) -> str {
+    let out = play(src)
+    for kind in ["VALEUR", "TYPE", "NON SUPPORTE", "LIMITE", "ENTREE-SORTIE"] {
+        if out.starts_with(kind) { return kind.clone() }
+    }
+    out
+}
+
+/// The numbers a script prints.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let text = play(src).replace("\n", " ")
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        out.push(try { std.num.parse_f64(word)? } catch { _ => std.f64.INFINITY })
+    }
+    out
+}
+
+priv fn agree(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if !((got[i] - want[i]).abs() <= 1.0e-9) { return false }
+    }
+    true
+}
+
+const PLANE: str = "OPTI DIME 2 ELEM SEG2; "
+const QUADRATIC: str = "OPTI DIME 2 ELEM SEG3; "
+const SPACE: str = "OPTI DIME 3 ELEM SEG2; "
+
+/// The abscissa of every point of `L`, in order.
+priv fn abscissae(setup: str, line: str, n: u64) -> Vec<f64> {
+    let print = ""
+    for i in 1..=n { print = "$print (COOR 1 (L POIN $i))" }
+    numbers("$setup L = $line; MESS (NBNO L) $print;")
+}
+
+// -- DROI ----------------------------------------------------------------
+
+test "DROI with a negative count grades from DINI to DFIN" {
+    // 1, 2, 4: each twice the one before, the last four times the first.
+    assert agree(abscissae(PLANE, "DROI -3 (0. 0.) (7. 0.) 'DINI' 1. 'DFIN' 4.", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    assert agree(abscissae(PLANE, "D -3 'DINI' 4. 'DFIN' 1. (0. 0.) (7. 0.)", 4), [4.0, 0.0, 4.0, 6.0, 7.0])
+    // Only the ratio counts when the number is given.
+    assert agree(abscissae(PLANE, "DROI -3 (0. 0.) (7. 0.) 'DINI' 100. 'DFIN' 400.", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    // Equal densities give equal elements.
+    assert agree(abscissae(PLANE, "DROI -3 (0. 0.) (3. 0.) 'DINI' 5. 'DFIN' 5.", 4), [4.0, 0.0, 1.0, 2.0, 3.0])
+    // A positive count stays uniform.
+    assert agree(abscissae(PLANE, "DROI 3 (0. 0.) (3. 0.) 'DINI' 1. 'DFIN' 4.", 4), [4.0, 0.0, 1.0, 2.0, 3.0])
+    // The densities of the points, set by `DENS` when they are made.
+    assert agree(abscissae("$PLANE DENS 1.; A = 0. 0.; DENS 4.; B = 7. 0.;", "DROI -3 A B", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    // ... or `DENS` for a point made before it.
+    assert agree(abscissae("$PLANE A = 0. 0.; DENS 4.; B = 7. 0.; OPTI DENS 4.;", "DROI -3 'DINI' 1. A B", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    // Quadratic elements have their middle node in the middle.
+    assert agree(abscissae(QUADRATIC, "DROI -2 (0. 0.) (3. 0.) 'DINI' 1. 'DFIN' 2.", 5), [5.0, 0.0, 0.5, 1.0, 2.0, 3.0])
+}
+
+test "DROI finds its count from the densities when none is given" {
+    // Mean thickness of 1 to 4 is 3 / ln 4 = 2.164, 7 / 2.164 = 3.2.
+    assert agree(abscissae(PLANE, "DROI 'DINI' 1. 'DFIN' 4. (0. 0.) (7. 0.)", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    assert agree(numbers("$PLANE L = DROI (0. 0.) (1. 0.) 'DINI' 0.25 'DFIN' 0.25; MESS (NBEL L);"), [4.0])
+    assert agree(numbers("$PLANE L = DROI (0. 0.) (1. 0.) 'DINI' 100. 'DFIN' 100.; MESS (NBEL L);"), [1.0])
+    // Point densities that differ grade the elements.
+    assert agree(abscissae("$PLANE DENS 1.; A = 0. 0.; DENS 4.; B = 7. 0.;", "DROI A B", 4), [4.0, 0.0, 1.0, 3.0, 7.0])
+    // Equal point densities stay as before.
+    assert agree(abscissae("$PLANE DENS 1.; A = 0. 0.; B = 3. 0.;", "DROI A B", 4), [4.0, 0.0, 1.0, 2.0, 3.0])
+}
+
+test "DROI refuses densities, counts and lines no coordinate can hold" {
+    for bad in ["'DINI' 0.", "'DINI' -1.", "'DFIN' 0.", "'DFIN' -1.E-30"] {
+        assert kind_of("$PLANE L = DROI -3 (0. 0.) (1. 0.) $bad;") == "VALEUR"
+    }
+    assert kind_of("$PLANE L = DROI -3 (0. 0.) (1. 0.) 'DINI' 'x';") == "TYPE"
+    assert kind_of("$PLANE L = DROI 0 (0. 0.) (1. 0.);") == "VALEUR"
+    assert kind_of("$PLANE L = DROI 0 (0. 0.) (1. 0.) 'DINI' 1.;") == "VALEUR"
+    assert kind_of("$PLANE L = DROI -3 (0. 0.) (1. 0.);") == "VALEUR"
+    assert kind_of("$PLANE L = DROI (0. 0.) (1. 0.);") == "VALEUR"
+    assert kind_of("$PLANE L = DROI -9000000 (0. 0.) (1. 0.) 'DINI' 1.;") == "LIMITE"
+    // 1e12 cannot separate steps of 1e-7.
+    let far = "$PLANE A = 1.E12 0.; B = 1.000000000001E12 0.; "
+    assert kind_of("$far L = DROI 1000000 A B; MESS 'fait';") == "VALEUR"
+    assert kind_of("$far L = DROI -50000 A B 'DINI' 1. 'DFIN' 2.; MESS 'fait';") == "VALEUR"
+    // Layers that a ratio collapses are refused.
+    assert kind_of("$PLANE L = DROI -5 (1. 0.) (2. 0.) 'DINI' 1.E-300 'DFIN' 1.;") == "VALEUR"
+    // Nothing is left behind a refusal.
+    assert kind_of("$far P = 0. 0.; L = DROI 1000000 A B;") == "VALEUR"
+}
+
+test "DROI extends a line on its left, and closes it without a second point" {
+    let tri = "$PLANE A = 0. 0.; B = 1. 0.; C = 1. 1.; "
+    assert play("$tri L = DROI 1 A B; M = L DROI 2 C; MESS (NBEL M) (NBNO M) (EGA (POIN M 'FINA') C);") == "3 4 VRAI"
+    assert play("$tri L = DROI 1 A B; M = L DROI 1 C; N = M DROI 1; MESS (NBEL N) (NBNO N) (EGA (POIN N 'FINA') A);") == "3 3 VRAI"
+    assert play("$tri L = DROI 1 A B; M = DROI (L DROI 1 C) -2 'DINI' 1. 'DFIN' 1.; MESS (NBEL M) (NBNO M);") == "4 4"
+    // A line of one element closes onto its own start.
+    assert play("$tri L = DROI 1 A B; M = L DROI 2; MESS (NBEL M) (NBNO M);") == "3 3"
+    // A closed line has nothing left to join.
+    assert kind_of("$tri L = DROI 1 A B; M = L DROI 1 C; N = M DROI 1; P = N DROI 1;") == "VALEUR"
+}
+
+test "graded points carry the doubt of the densities and the lineage of the ends" {
+    // Ratio 4 written with more digits than a real holds: the middle node is in doubt.
+    let graded = "$PLANE L = DROI -2 (0. 0.) (3. 0.) 'DINI' 1.0 'DFIN' 2.00000000000000001;"
+    assert play("$graded MESS (NBEL L) (EGA (COOR 1 (POIN L 2)) 1. 1.E-9);") == "2 VRAI"
+    // Points at 1e12 keep their doubt: what would collapse is refused.
+    let far = "$PLANE A = 1.E12 0.; B = A PLUS (1. 0.); L = DROI -4 A B 'DINI' 1. 'DFIN' 2.; "
+    assert play("$far MESS (NBEL L) (NBNO L);") == "4 5"
+}
+
+// -- CERC ----------------------------------------------------------------
+
+/// Angle, in degrees, of each node of an arc about the origin.
+priv fn angles(src: str, n: u64) -> Vec<f64> {
+    let print = ""
+    for i in 1..=n { print = "$print (COOR 1 (L POIN $i)) (COOR 2 (L POIN $i))" }
+    let at = numbers("$src MESS $print;")
+    let out: Vec<f64> = []
+    if at.len() != 2 * n { return out }
+    for i in 0..n { out.push(std.f64.atan2(at[2 * i + 1], at[2 * i]) * 57.295_779_513_082_32) }
+    out
+}
+
+const ARC: str = "OPTI DIME 2 ELEM SEG2; O = 0. 0.; A = 1. 0.; B = 0. 1.; M = -1. 0.; "
+
+test "CERC grades its arc with a negative count or none" {
+    assert agree(angles("$ARC L = CERC -2 A O B 'DINI' 1. 'DFIN' 2.;", 3), [0.0, 30.0, 90.0])
+    assert agree(angles("$ARC L = C -2 'DINI' 2. 'DFIN' 1. 'PASS' A (0.7071067811865476 0.7071067811865476) B;", 3), [0.0, 60.0, 90.0])
+    // Without a count: length pi / 2 over the mean of 0.5.
+    assert play("$ARC L = CERC A O B 'DINI' 0.5 'DFIN' 0.5; MESS (NBEL L);") == "3"
+    assert play("$ARC L = CERC 'ROTA' 90. A O 'DINI' 0.5 'DFIN' 0.5; MESS (NBEL L) (NBNO L);") == "3 4"
+    assert agree(angles("$ARC L = CERC -2 'ROTA' 90. A O 'DINI' 1. 'DFIN' 2.;", 3), [0.0, 30.0, 90.0])
+    assert agree(angles("$ARC DENS 1.; P = 1. 0.; DENS 2.; Q = 0. 1.; L = CERC -2 P O Q;", 3), [0.0, 30.0, 90.0])
+    // A positive count stays uniform.
+    assert agree(angles("$ARC L = CERC 3 A O B 'DINI' 1. 'DFIN' 4.;", 4), [0.0, 30.0, 60.0, 90.0])
+    // Quadratic: the middle node at the middle of its element.
+    assert agree(angles("OPTI DIME 2 ELEM SEG3; O = 0. 0.; L = CERC -2 (1. 0.) O (0. 1.) 'DINI' 1. 'DFIN' 2.;", 5), [0.0, 15.0, 30.0, 60.0, 90.0])
+    // An extension of a line.
+    assert play("$ARC L = (DROI 1 (2. 0.) A) CERC -2 'DINI' 1. 'DFIN' 2. O B; MESS (NBEL L) (NBNO L);") == "3 4"
+}
+
+test "CERC refuses bad densities, counts and collapsed arcs" {
+    for bad in ["'DINI' 0.", "'DFIN' -1."] {
+        assert kind_of("$ARC L = CERC -2 A O B $bad;") == "VALEUR"
+        assert kind_of("$ARC L = CERC -2 'ROTA' 90. A O $bad;") == "VALEUR"
+    }
+    assert kind_of("$ARC L = CERC 0 A O B;") == "VALEUR"
+    assert kind_of("$ARC L = CERC -2 A O B;") == "VALEUR"
+    assert kind_of("$ARC L = CERC A O B;") == "VALEUR"
+    // At 1e12 the graded steps of a small arc fall on one another.
+    let far = "OPTI DIME 2 ELEM SEG2; O = 1.E12 1.E12; A = O PLUS (0.015625 0.); B = O PLUS (0. 0.015625); "
+    assert kind_of("$far L = CERC -500 A O B 'DINI' 1. 'DFIN' 2.;") == "VALEUR"
+    assert kind_of("$far L = CERC 'ROTA' 90. A O 'DINI' 1.E-5 'DFIN' 1.E-5;") == "VALEUR"
+}
+
+test "CERC 'ROTA' of a full turn closes on its first point only with 'ELIM'" {
+    let full = "$SPACE O = 0. 0. 0.; Z = 0. 0. 1.; A = 1. 0. 0.;"
+    assert play("$full L = CERC 6 'ROTA' 360. A O Z 'ELIM'; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A);") == "6 6 VRAI"
+    assert play("$full L = CERC 6 'ROTA' 360. A O Z; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A);") == "6 7 FAUX"
+    assert play("$full L = CERC 'ROTA' 360. A O Z 'ELIM' 'DINI' 1. 'DFIN' 1.; MESS (NBEL L) (NBNO L);") == "6 6"
+    assert play("$full L = CERC -6 'ROTA' -360. A O Z 'DINI' 1. 'DFIN' 3.; MESS (NBEL L) (NBNO L);") == "6 7"
+    // Fewer than three elements by the densities: three, as before.
+    assert play("$full L = CERC 'ROTA' 360. A O Z 'ELIM' 'DINI' 100. 'DFIN' 100.; MESS (NBEL L);") == "3"
+}
+
+// -- ORIE ----------------------------------------------------------------
+
+const P2: str = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; C = 2. 2.; D = 0. 2.; E = 1. 0.; F = 2. 1.; G = 1. 2.; H = 0. 1.; X = 1. 1.; "
+
+/// Every listing of `names`, turned and mirrored, `step` nodes per corner.
+priv fn listings(names: Vec<str>, step: u64) -> Vec<str> {
+    let n = names.len()
+    let out: Vec<str> = []
+    for mirrored in [false, true] {
+        for k in 0..(n / step) {
+            let start = k * step
+            let order = Vec.from_fn(n) { i => names[if mirrored { (start + n - i) % n } else { (start + i) % n }].clone() }
+            out.push(std.text.join(order, " "))
+        }
+    }
+    out
+}
+
+/// The signed area of the corners of `R`, an element of `corners` corners.
+priv fn signed(order: str, shape: str, corners: u64, step: u64) -> f64 {
+    let print = ""
+    for i in 0..corners { print = "$print (COOR 1 (R POIN ${i * step + 1})) (COOR 2 (R POIN ${i * step + 1}))" }
+    let at = numbers("$P2 S = MANU $shape $order; R = ORIE S; MESS $print;")
+    let twice = 0.0
+    if at.len() != 2 * corners { return 0.0 }
+    for i in 0..corners {
+        let j = (i + 1) % corners
+        twice += at[2 * i] * at[2 * j + 1] - at[2 * j] * at[2 * i + 1]
+    }
+    twice / 2.0
+}
+
+test "ORIE alone numbers every plane element counterclockwise" {
+    for (shape, names, corners, step) in [("TRI3", "A B C", 3u64, 1u64), ("QUA4", "A B C D", 4u64, 1u64),
+        ("TRI6", "A E B F C X", 3u64, 2u64), ("QUA8", "A E B F C G D H", 4u64, 2u64)] {
+        let letters: Vec<str> = []
+        for w in names.split(" ") { letters.push(w.clone()) }
+        for order in listings(letters, step) {
+            assert signed(order, shape, corners, step) > 0.0
+        }
+    }
+    // Mid-side nodes stay between their corners.
+    let order = "A H D G C F B E"
+    let at = numbers("$P2 S = MANU QUA8 $order; R = ORIE S; MESS (COOR 1 (R POIN 1)) (COOR 2 (R POIN 1)) (COOR 1 (R POIN 2)) (COOR 2 (R POIN 2)) (COOR 1 (R POIN 3)) (COOR 2 (R POIN 3));")
+    assert agree([at[2], at[3]], [(at[0] + at[4]) / 2.0, (at[1] + at[5]) / 2.0])
+    // A mesh of several elements, and the lines among them kept.
+    assert play("$P2 S = (MANU TRI3 A D B) ET (MANU TRI3 B C D) ET (MANU SEG2 A B); R = ORIE S; MESS (NBEL R) (NBNO R);") == "3 4"
+}
+
+test "ORIE alone refuses what it cannot turn" {
+    assert kind_of("$P2 R = ORIE (MANU TRI3 A E B); MESS 'x';") == "VALEUR"
+    assert kind_of("$P2 R = ORIE (MANU QUA4 A B D C); MESS 'x';") == "VALEUR"
+    assert kind_of("$P2 R = ORIE (MANU TRI3 A A B); MESS 'x';") == "VALEUR"
+    assert kind_of("$P2 R = ORIE (MANU SEG2 A B);") == "NON SUPPORTE"
+    // 3D surfaces need a reference.
+    assert kind_of("OPTI DIME 3; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; R = ORIE (MANU TRI3 A B C);") == "NON SUPPORTE"
+    // A vector is a direction, not the default orientation: 3D only.
+    assert kind_of("$P2 R = ORIE (MANU TRI3 A B C) A;") == "NON SUPPORTE"
+    assert play("$P2 R = ORIE (VIDE 'MAILLAGE'); MESS (VIDE R);") == "VRAI"
+    // An area within what is not known of the corners.
+    assert kind_of("$P2 H = 1.00000000000000000001E12; P = 1.E12 H; Q = 1.000000000001E12 H; T = 1.0000000000005E12 (H + 1.E-4); R = ORIE (MANU TRI3 P Q T); MESS 'x';") == "VALEUR"
+}
+
+test "ORIE alone runs the lines of a line towards increasing x" {
+    let line = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.;"
+    assert play("$line R = ORIE ((MANU SEG2 B A) ET (MANU SEG2 B C)); MESS (NBEL R) (EGA (POIN R 1 1) A) (EGA (POIN R 1 2) B);") == "2 VRAI VRAI"
+    assert kind_of("$line R = ORIE (MANU SEG2 A A); MESS 'x';") == "VALEUR"
+}
+
+const P3: str = "OPTI DIME 3; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; D = 0. 0. 1.; E = 1. 1. 0.; F = 1. 0. 1.; G = 0. 1. 1.; H = 1. 1. 1.; "
+
+/// Six times the volume of the tetrahedron of nodes `1 2 3 4` of `R`: the
+/// orientation its corners give.
+priv fn tet_sign(deck: str, corners: (u64, u64, u64, u64)) -> f64 {
+    let (i, j, k, l) = corners
+    let print = ""
+    for n in [i, j, k, l] { print = "$print (COOR 1 (R POIN $n)) (COOR 2 (R POIN $n)) (COOR 3 (R POIN $n))" }
+    let at = numbers("$deck MESS $print;")
+    if at.len() != 12 { return 0.0 }
+    let u = (at[3] - at[0], at[4] - at[1], at[5] - at[2])
+    let v = (at[6] - at[0], at[7] - at[1], at[8] - at[2])
+    let w = (at[9] - at[0], at[10] - at[1], at[11] - at[2])
+    u.0 * (v.1 * w.2 - v.2 * w.1) - u.1 * (v.0 * w.2 - v.2 * w.0) + u.2 * (v.0 * w.1 - v.1 * w.0)
+}
+
+test "ORIE alone gives linear solids a positive volume" {
+    for (shape, order, corners) in [("TET4", "A B C D", (1u64, 2u64, 3u64, 4u64)), ("TET4", "A C B D", (1u64, 2u64, 3u64, 4u64)),
+        ("PRI6", "A B C D F G", (1u64, 2u64, 3u64, 4u64)), ("PRI6", "A C B D G F", (1u64, 2u64, 3u64, 4u64)),
+        ("CUB8", "A B E C D F H G", (1u64, 2u64, 4u64, 5u64)), ("CUB8", "A C E B D G H F", (1u64, 2u64, 4u64, 5u64))] {
+        let deck = "$P3 S = MANU $shape $order; R = ORIE S;"
+        assert tet_sign(deck, corners) > 0.0
+        assert play("$deck MESS (NBEL R) (NBNO R);").starts_with("1 ")
+        // A second pass changes nothing.
+        assert tet_sign("$P3 S = MANU $shape $order; R = ORIE (ORIE S);", corners) > 0.0
+    }
+    // Volumes made by sweeping downwards are turned; the ends stay.
+    let swept = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D = 0. 1. 0.; V = (DALL (DROI 1 A B) (DROI 1 B C) (DROI 1 C D) (DROI 1 D A)) VOLU 1 'TRAN' (0. 0. -1.); R = ORIE V;"
+    assert tet_sign(swept, (1, 2, 4, 5)) > 0.0
+    assert play("$swept MESS (NBEL (FACE R 1)) (NBEL (FACE R 2));") == "1 1"
+}
+
+/// The local numbers of mid-side nodes of a quadratic solid and the corners each
+/// joins, both counted from 1.
+priv fn middles(shape: str) -> Vec<(u64, u64, u64)> {
+    match shape {
+        "TE10" => [(2, 1, 3), (4, 3, 5), (6, 5, 1), (7, 1, 10), (8, 3, 10), (9, 5, 10)],
+        "PR15" => [(2, 1, 3), (4, 3, 5), (6, 5, 1), (7, 1, 10), (8, 3, 12), (9, 5, 14), (11, 10, 12), (13, 12, 14), (15, 14, 10)],
+        _ => [(2, 1, 3), (4, 3, 5), (6, 5, 7), (8, 7, 1), (9, 1, 13), (10, 3, 15), (11, 5, 17), (12, 7, 19), (14, 13, 15), (16, 15, 17), (18, 17, 19), (20, 19, 13)],
+    }
+}
+
+test "ORIE alone keeps the mid-side nodes of quadratic solids" {
+    let tets = "OPTI DIME 3 ELEM TET4; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; D = 0. 0. 1.; V = MANU TET4 A C B D; V = CHAN 'QUADRATIQUE' V;"
+    let boxed = "A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D = 0. 1. 0.; BASE = DALL (DROI 1 A B) (DROI 1 B C) (DROI 1 C D) (DROI 1 D A); V = BASE VOLU 1 'TRAN' (0. 0. -1.);"
+    for (shape, deck) in [("TE10", tets), ("CU20", "OPTI DIME 3 ELEM CU20; $boxed"), ("PR15", "OPTI DIME 3 ELEM TRI6; $boxed")] {
+        for (mid, from, to) in middles(shape) {
+            let print = ""
+            for n in [mid, from, to] { print = "$print (COOR 1 (R POIN $n)) (COOR 2 (R POIN $n)) (COOR 3 (R POIN $n))" }
+            let at = numbers("$deck R = ORIE V; MESS $print;")
+            assert at.len() == 9
+            assert agree([2.0 * at[0], 2.0 * at[1], 2.0 * at[2]], [at[3] + at[6], at[4] + at[7], at[5] + at[8]])
+        }
+        let fourth: u64 = match shape { "TE10" => 10, "PR15" => 10, _ => 13 }
+        let third: u64 = match shape { "CU20" => 7, _ => 5 }
+        assert tet_sign("$deck R = ORIE V;", (1, 3, third, fourth)) > 0.0
+    }
+}
+
+test "ORIE alone refuses solids without volume" {
+    assert kind_of("$P3 R = ORIE (MANU TET4 A B C E); MESS 'x';") == "VALEUR"
+    assert kind_of("$P3 R = ORIE (MANU TET4 A B C C);") == "VALEUR"
+    assert kind_of("$P3 R = ORIE (MANU CUB8 A B E C A B E C);") == "VALEUR"
+    assert kind_of("$P3 R = ORIE ((MANU TET4 A B C D) ET (MANU TET4 A B C E));") == "VALEUR"
+    // A volume within what is not known of the corners.
+    assert kind_of("$P3 H = 1.00000000000000000001E12; P = 0. 0. H; Q = 1. 0. H; T = 0. 1. H; U = 0. 0. (H + 1.E-4); R = ORIE (MANU TET4 P Q T U); MESS 'x';") == "VALEUR"
+}
+
+test "ORIE with a point or a direction is unchanged" {
+    let plate = "OPTI DIME 3; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; U = 0. 0. 1.; S = MANU TRI3 A C B;"
+    assert play("$plate R = ORIE S 'POINT' U; MESS (EGA (POIN R 1) A) (EGA (POIN R 2) B);") == "VRAI VRAI"
+    assert play("$plate R = ORIE S 'DIRECTION' (0. 0. 1.); MESS (EGA (POIN R 2) B);") == "VRAI"
+    // The word may be left out.
+    assert play("$plate R = ORIE S (0. 0. 1.); MESS (EGA (POIN R 2) B);") == "VRAI"
+    assert play("$plate R = ORIE S (0. 0. -1.); MESS (EGA (POIN R 2) C);") == "VRAI"
+}
+
+// -- ELEM 'TYPE' ----------------------------------------------------------
+
+test "ELEM 'TYPE' lists the element types of a mesh once each" {
+    let zones = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; Q = MANU QUA4 A B C D; T = MANU TRI3 A B C;"
+    assert play("$zones N = Q ELEM 'TYPE'; MESS (DIME N) (EXTR N 1);") == "1 QUA4"
+    assert play("$zones N = ELEM (Q ET T ET (DROI 1 A B) ET T) 'TYPE'; MESS (DIME N) (EXTR N 1) (EXTR N 2) (EXTR N 3);") == "3 QUA4 TRI3 SEG2"
+    assert play("$zones N = ELEM 'TYPE' (VIDE 'MAILLAGE'); MESS (DIME N);") == "0"
+    // Selecting by type is unchanged.
+    assert play("$zones MESS (NBEL (ELEM (Q ET T) 'TRI3'));") == "1"
+}
+
+// -- Review fixes ---------------------------------------------------------
+
+test "DROI extends and closes lines only" {
+    for shape in ["TRI3 O A B", "QUA4 O A C B", "POI1 A"] {
+        let made = "$PLANE A = 1. 0.; B = 0. 1.; C = 1. 1.; O = 0. 0.; S = MANU $shape;"
+        assert kind_of("$made L = S DROI 1;") == "TYPE"
+        assert kind_of("$made L = S DROI 1 C;") == "TYPE"
+    }
+}
+
+test "DROI closes a line of SEG2 and SEG3 at its true ends, once" {
+    let line = "$PLANE A = 0. 0.; B = 1. 0.; P = 1. 1.; L = DROI 1 A B; OPTI ELEM SEG3; L = L DROI 1 P; OPTI ELEM SEG2;"
+    assert play("$line M = L DROI 1; MESS (NBEL M) (EGA (POIN M 'FINA') A) (EGA (POIN M 'INIT') A);") == "3 VRAI VRAI"
+    assert kind_of("$line M = L DROI 1; N = M DROI 1; MESS (NBEL N);") == "VALEUR"
+    // Open: the ends are not those of the groups the elements are stored in.
+    let open = "$line Q = 0. 2.; L = L DROI 1 Q;"
+    assert play("$open MESS (EGA (POIN L 'INIT') A) (EGA (POIN L 'FINA') Q);") == "VRAI VRAI"
+    assert play("$open M = L DROI 1; MESS (NBEL M) (EGA (POIN M 'FINA') A);") == "4 VRAI"
+}
+
+test "lines joined out of order keep their ends and close once" {
+    let parts = "$PLANE A = 0. 0.; B = 1. 0.; P = 1. 1.; L1 = DROI 1 A B; L2 = DROI 1 B P;"
+    assert play("$parts L = L2 ET L1; MESS (EGA (POIN L 'INIT') A) (EGA (POIN L 'FINA') P);") == "VRAI VRAI"
+    // Closed, though its first and last stored points differ.
+    assert kind_of("$parts L3 = DROI 1 P A; L = L1 ET L3 ET L2; M = L DROI 1;") == "VALEUR"
+}
+
+test "ORIE mesh refuses a SEG3 whose middle point stops or turns it back" {
+    let line = "OPTI DIME 1; A = POIN 0.; B = POIN 2.;"
+    for middle in ["A", "B", "(POIN 0.)", "(POIN 0.25)", "(POIN 0.5)", "(POIN 1.75)", "(POIN 3.)"] {
+        assert kind_of("$line R = ORIE (MANU SEG3 A $middle B);") == "VALEUR"
+        assert kind_of("$line R = ORIE (MANU SEG3 B $middle A);") == "VALEUR"
+    }
+    assert agree(numbers("$line R = ORIE (MANU SEG3 B (POIN 0.75) A); MESS (COOR 1 (R POIN 1)) (NBEL R) (NBNO R);"), [0.0, 1.0, 3.0])
+}
+
+test "ORIE mesh refuses a middle node on a corner in the plane and in space" {
+    let plane = "$QUADRATIC A = 0. 0.; B = 1. 0.; C = 0. 1.; M = 0.5 0.; N = 0.5 0.5;"
+    assert kind_of("$plane R = ORIE (MANU TRI6 A M B N C A);") == "VALEUR"
+    let space = "OPTI DIME 3 ELEM SEG3; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; D = 0. 0. 1.; AB = 0.5 0. 0.; BC = 0.5 0.5 0.; CA = 0. 0.5 0.; AD = 0. 0. 0.5; BD = 0.5 0. 0.5; CD = 0. 0.5 0.5;"
+    assert play("$space R = ORIE (MANU TE10 A AB B BC C CA AD BD CD D); MESS (NBEL R);") == "1"
+    assert kind_of("$space R = ORIE (MANU TE10 A A B BC C CA AD BD CD D);") == "VALEUR"
+}
+
+test "INVE, ET and DROI keep where a closed mixed line starts" {
+    let loop_ = "$PLANE A = 0. 0.; B = 1. 0.; P = 1. 1.; Q = 0. 1.; L = DROI 1 A B; OPTI ELEM SEG3; L = L DROI 1 P; OPTI ELEM SEG2;"
+    let ends = "MESS (EGA (POIN M 'INIT') Q) (EGA (POIN M 'FINA') Q);"
+    let ends_of_n = "MESS (EGA (POIN N 'INIT') Q) (EGA (POIN N 'FINA') Q);"
+    // Reversed while open, then closed.
+    assert play("$loop_ L = INVE (L DROI 1 Q); M = L DROI 1; $ends") == "VRAI VRAI"
+    assert play("$loop_ L = INVE (L DROI 1 Q); M = L ET (DROI 1 (POIN L 'FINA') Q); $ends") == "VRAI VRAI"
+    // Closed, then reversed, once and twice.
+    assert play("$loop_ M = INVE (L DROI 1 Q DROI 1 A); MESS (EGA (POIN M 'INIT') A) (EGA (POIN M 'FINA') A);") == "VRAI VRAI"
+    assert play("$loop_ M = INVE (INVE ((INVE (L DROI 1 Q)) DROI 1)); $ends") == "VRAI VRAI"
+    // The elements keep their places: only the start is remembered.
+    let next = numbers("$loop_ M = (INVE (L DROI 1 Q)) DROI 1; N = M DROI 2 (2. 3.); MESS (COOR 1 (POIN N 2 5)) (NBEL M);")
+    assert agree(next, [1.0, 4.0])
+    // Moved, copied and saved meshes keep it.
+    let inverted = "$loop_ M = (INVE (L DROI 1 Q)) DROI 1;"
+    assert play("$inverted N = M PLUS (0. 0.); MESS (COOR 2 (POIN N 'INIT')) (COOR 1 (POIN N 'INIT'));") == play("$inverted MESS (COOR 2 Q) (COOR 1 Q);")
+    assert play("$inverted N = CHAN M 'QUAD'; $ends_of_n") == "VRAI VRAI"
+}
+
+test "ORIE tells a sound SEG3 from a folded one at any scale" {
+    for (a, m, b) in [("0.", "1.E160", "2.E160"), ("0.", "1.E-170", "2.E-170"), ("0.", "1.E300", "2.E300"), ("0.", "1.E-300", "2.E-300"), ("-1.E300", "0.", "1.E300")] {
+        let made = "OPTI DIME 1; A = POIN $a; C = POIN $m; B = POIN $b;"
+        assert play("$made R = ORIE (MANU SEG3 A C B); MESS (NBEL R);") == "1"
+        assert play("$made R = ORIE (MANU SEG3 B C A); MESS (NBEL R);") == "1"
+        for folded in ["A A B", "A B B", "C A B", "A B C"] {
+            assert kind_of("$made R = ORIE (MANU SEG3 $folded);") == "VALEUR"
+        }
+    }
+}

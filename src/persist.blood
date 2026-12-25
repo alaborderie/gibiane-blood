@@ -10,6 +10,8 @@
 namespace run
 
 const MAGIC: str = "GIBIANE-BLOOD-SAUV-V1"
+/// Before the point a closed line starts at.
+const START: str = "start"
 /// Lines around lines around a surface: `COTE` needs one level.
 const MAX_BORDERS: u64 = 8
 /// Points per element and components of a field.
@@ -144,6 +146,12 @@ priv fn Saver.mesh(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, q: 
     put_quoted(mut out, q.color)
     put_count(mut out, q.parts.len())
     for p in q.parts { s.part(g, mut out, p) }
+    // Only a start that the stored elements do not tell is written.
+    // A closed line holds elements, though its first parts may hold none.
+    if q.start is .Some(id) && q.is_closed(g) && (q.parts.find { p => p.count() > 0 }) is .Some(head) && g.rep(id) != g.rep(head.conn[0]) {
+        put_word(mut out, START)
+        put_count(mut out, s.point(g, id))
+    }
     put_count(mut out, q.borders.len())
     for b in q.borders { s.mesh(g, mut out, b) }
 }
@@ -385,6 +393,8 @@ struct Reader {
     table_count: u64
     /// Sets the tags of this reading apart from those of the run.
     salt: u64
+    /// The survivor of each point of the file that `ELIM` had merged.
+    merged: Map<u64, u64>
 }
 
 priv fn Reader.bad(r: Reader, why: str) -> fault.Fault {
@@ -520,16 +530,45 @@ priv fn Reader.part(mut r: Reader) -> mesh.Part fails { fault.Fault } {
     mesh.Part { shape, conn }
 }
 
+/// Only a closed line starts somewhere, and only at an end of one of its elements.
+priv fn Reader.check_start(r: Reader, parts: Vec<mesh.Part>, start: u64) fails { fault.Fault } {
+    let target = r.merged.get(start) ?? start
+    let met = false
+    // Points met an odd number of times: the free ends.
+    let free: Set<u64> = Set.new()
+    for p in parts {
+        if p.shape.dim() != 1 { fail r.bad("debut 'start' sur un maillage qui n'est pas une ligne") }
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            for k in [e * size, (e + 1) * size - 1] {
+                let id = r.merged.get(p.conn[k]) ?? p.conn[k]
+                if id == target { met = true }
+                if !free.insert(id) { let _ = free.remove(id) }
+            }
+        }
+    }
+    if !free.is_empty() { fail r.bad("debut 'start' sur une ligne ouverte") }
+    if !met { fail r.bad("debut 'start' qui n'est le sommet d'aucun element") }
+}
+
 priv fn Reader.mesh(mut r: Reader, depth: u64) -> mesh.Mesh fails { fault.Fault } {
     if depth > MAX_BORDERS { fail r.bad("contours de maillage trop imbriques") }
     let color = r.quoted()?
     let parts: Vec<mesh.Part> = []
     let n = r.length()?
     for _ in 0..n { parts.push(r.part()?) }
+    let start: Option<u64> = .None
+    r.skip()
+    if r.src[r.pos..].starts_with(START) {
+        r.expect(START)?
+        let id = r.node()?
+        r.check_start(parts, id)?
+        start = .Some(id)
+    }
     let borders: Vec<mesh.Mesh> = []
     let sides = r.length()?
     for _ in 0..sides { borders.push(r.mesh(depth + 1)?) }
-    mesh.Mesh { parts, color, borders }
+    mesh.Mesh { parts, color, borders, start }
 }
 
 priv fn Reader.list(mut r: Reader) -> algebra.Reals fails { fault.Fault } {
@@ -750,7 +789,7 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64) -> 
     let header = "$MAGIC\n"
     if !src.starts_with(header) { fail fault.of(.Value, "REST : en-tete '$MAGIC' attendu (les fichiers .sauv de Cast3M ne sont pas lus)") }
     if !src.ends_with("\nend\n") { fail fault.of(.Value, "REST : fichier tronque, fin 'end' absente") }
-    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt }
+    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new() }
     r.expect("space")?
     let dim = r.below(4, "dimension")?
     let plane = PLANES[r.below(3, "mode")?]
@@ -761,6 +800,9 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64) -> 
     let points: Vec<SavedPoint> = []
     for _ in 0..n { points.push(r.point(points)?) }
     r.point_count = n
+    for i in 0..n {
+        if points[i].alias is .Some(of) { r.merged.insert(point_base + i, point_base + of) }
+    }
     if n > 0 && dim == 0 { fail r.bad("points sans dimension d'espace") }
 
     r.expect("tables")?

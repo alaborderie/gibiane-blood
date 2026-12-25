@@ -159,6 +159,13 @@ priv fn no_area(g: Geometry, corners: Vec<u64>) -> bool {
     n.x.sign() == 0 && n.y.sign() == 0 && n.z.sign() == 0
 }
 
+/// Which way the corners of an element of the plane turn: 1 counterclockwise,
+/// -1 clockwise, 0 without area.
+pub fn turn_sign(g: Geometry, corners: Vec<u64>) -> i64 {
+    let at = whole_points(g, corners)
+    turned_area(at, Vec.from_fn(at.len()) { k => k }).z.sign()
+}
+
 /// The sign of the volume of a solid: that of the faces joined to the first node,
 /// each face seen as the fan around its middle. Zero only when the volume is.
 priv fn volume_sign(g: Geometry, shape: Shape, ids: Vec<u64>) -> i64 {

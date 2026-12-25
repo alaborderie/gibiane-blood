@@ -69,24 +69,7 @@ priv fn as_support(v: Value, a: Args) -> mesh.Mesh fails { fault.Fault } {
     }
 }
 
-/// Element count from the point densities when the script gives none.
-fn Machine.divisions(m: Machine, mut a: Args, length: f64, density: f64) -> u64 fails { fault.Fault } {
-    if a.flag("DINI") || a.flag("DFIN") { fail a.error(.Unsupported, "decoupage a densite variable (DINI/DFIN)") }
-    let n: u64 = match a.opt_int() {
-        .Some(v) => {
-            if v < 1 { fail a.error(.Unsupported, "nombre d'elements $v (seul un entier strictement positif est accepte)") }
-            v.to_u64()
-        },
-        .None => {
-            if !(density > 0.0) { fail a.error(.Value, "nombre d'elements absent et densite non definie (DENS)") }
-            std.f64.max((length / density).round(), 1.0).to_u64()
-        },
-    }
-    if n > mesh.MAX_ELEMENTS { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
-    n
-}
-
-/// `'DINI' d1` and `'DFIN' d2` of a sweep.
+/// `'DINI' d1` and `'DFIN' d2` of a sweep, a line or an arc.
 struct Grading {
     first: Option<algebra.Number>
     last: Option<algebra.Number>
@@ -128,19 +111,25 @@ fn Machine.density_over(m: Machine, q: mesh.Mesh) -> f64 {
     if nodes.is_empty() { 0.0 } else { sum / nodes.len().to_f64() }
 }
 
-/// The layers of a sweep of this `length`. A positive count gives equal layers.
-/// A negative one gives that many layers whose thicknesses go geometrically from
-/// `'DINI'` to `'DFIN'`; without a count, `'DINI'` or `'DFIN'` also set it. The
-/// densities not written are those of the `ends`.
-fn Machine.layers(m: Machine, mut a: Args, grading: Grading, length: f64, ends: (f64, f64)) -> mesh.Layers fails { fault.Fault } {
+/// The layers over this `length`. A positive count gives equal layers. A negative
+/// one gives that many layers whose thicknesses go geometrically from `'DINI'`
+/// to `'DFIN'`; without a count, `'DINI'` or `'DFIN'` also set it. The densities
+/// not written are those of the `ends`. Without a count nor a density written, a
+/// sweep has equal layers of size `DENS`; a line or an arc (`by_ends`) follows
+/// the densities of its ends.
+fn Machine.layers(m: Machine, mut a: Args, grading: Grading, length: f64, ends: (f64, f64), by_ends: bool) -> mesh.Layers fails { fault.Fault } {
     let count = a.opt_int()
     if count is .Some(v) && v == 0 { fail a.error(.Value, "nombre d'elements nul") }
-    if count is .None && !grading.given() {
-        return mesh.Layers.even(m.divisions(mut a, length, m.settings.density)?)
-    }
     let most = mesh.MAX_ELEMENTS.to_i64()
     if count is .Some(v) && (v > most || v < -most) { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
     if count is .Some(v) && v > 0 { return mesh.Layers.even(v.to_u64()) }
+    if count is .None && !grading.given() && !by_ends {
+        let density = m.settings.density
+        if !(density > 0.0) { fail a.error(.Value, "nombre d'elements absent et densite non definie (DENS)") }
+        let n = std.f64.max((length / density).round(), 1.0).to_u64()
+        if n > mesh.MAX_ELEMENTS { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
+        return mesh.Layers.even(n)
+    }
     let (d1, gap1) = density_at(a, grading.first, ends.0, grading.last)?
     let (d2, gap2) = density_at(a, grading.last, ends.1, grading.first)?
     let n: u64 = match count {
@@ -158,6 +147,16 @@ fn Machine.layers(m: Machine, mut a: Args, grading: Grading, length: f64, ends: 
         fail a.error(.Value, "couches confondues : rapport 'DFIN' sur 'DINI' trop grand pour $n elements")
     }
     layers
+}
+
+/// The densities of the ends of a line or an arc: that of the point, else `DENS`.
+fn Machine.end_densities(m: Machine, start: u64, end: u64) -> (f64, f64) {
+    (m.density_at_point(start), m.density_at_point(end))
+}
+
+priv fn Machine.density_at_point(m: Machine, p: u64) -> f64 {
+    let d = m.geo.size_at(p)
+    if d > 0.0 && d.is_finite() { d } else { m.settings.density }
 }
 
 /// A density and how far it may be: the one written, else the end's, else the
@@ -189,10 +188,13 @@ priv fn Machine.pick_points(mut m: Machine, mut a: Args) -> Value fails { fault.
         return .Point(nodes[i.to_u64() - 1])
     }
     match a.opt_option() ?? "" {
-        "INIT" => .Point(m.geo.rep(q.parts[0].conn[0])),
+        "INIT" => {
+            let (first, _) = q.ends(m.geo)
+            .Point(first)
+        },
         "FINA" => {
-            let last = q.parts[q.parts.len() - 1].conn.clone()
-            .Point(m.geo.rep(last[last.len() - 1]))
+            let (_, last) = q.ends(m.geo)
+            .Point(last)
         },
         "PROC" => {
             let wanted = m.geo.at(a.point()?)
@@ -249,24 +251,38 @@ fn Machine.quadratic(m: Machine) -> bool { match m.settings.shape { .Some(s) => 
 fn Machine.triangles(m: Machine) -> bool { match m.settings.shape { .Some(s) => s.linear() == .Tri3, .None => false } }
 
 /// First point of a line: the last point of the mesh it extends, or the next point given.
-fn Args.start(mut a: Args, before: Option<mesh.Mesh>) -> u64 fails { fault.Fault } {
+fn Args.start(mut a: Args, g: mesh.Geometry, before: Option<mesh.Mesh>) -> u64 fails { fault.Fault } {
     let .Some(q) = before else { return a.point()? }
     if q.count() == 0 { fail a.error(.Value, "maillage vide : pas de point de depart") }
-    let conn = q.parts[q.parts.len() - 1].conn.clone()
-    conn[conn.len() - 1]
+    if !q.is_line() { fail a.error(.Type, "seule une ligne (SEG2 ou SEG3) se prolonge") }
+    let (_, last) = q.ends(g)
+    last
 }
 
-/// Straight line; a mesh on the left is extended from its last point.
+/// Straight line; a mesh on the left is extended from its last point, to its
+/// first one when no point is given.
 priv fn Machine.straight(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let grading = a.grading()?
     let before = a.opt_mesh()
-    let start = a.start(before)?
-    let end = a.point()?
+    let start = a.start(m.geo, before)?
+    let end: u64 = match a.opt_point() {
+        .Some(p) => p,
+        .None => match before {
+            .Some(q) => {
+                if q.is_closed(m.geo) { fail a.error(.Value, "la ligne est deja fermee") }
+                let (first, _) = q.ends(m.geo)
+                first
+            },
+            .None => a.point()?,
+        },
+    }
     let length = m.geo.at(end).minus(m.geo.at(start)).norm()
     if !(length > 0.0) { fail a.error(.Value, "les deux extremites sont confondues") }
-    let density = 0.5 * (m.geo.size_at(start) + m.geo.size_at(end))
-    let n = m.divisions(mut a, length, density)?
-    let made = mesh.line(mut m.geo, start, end, n, m.quadratic())
-    match move before { .Some(q) => .Mesh(q.join(made)), .None => .Mesh(made) }
+    let layers = m.layers(mut a, grading, length, m.end_densities(start, end), true)?
+    let .Some(made) = mesh.line(mut m.geo, start, end, layers, m.quadratic()) else {
+        fail a.error(.Value, "segment trop fin pour la precision des coordonnees (noeuds confondus)")
+    }
+    match move before { .Some(q) => .Mesh(q.followed_by(m.geo, made)), .None => .Mesh(made) }
 }
 
 pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
@@ -291,7 +307,7 @@ pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fail
             let shift = m.geo.at(by)
             if !(shift.norm() > 0.0) { fail a.error(.Value, "vecteur de translation nul") }
             let grading = a.grading()?
-            let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density))?
+            let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density), false)?
             .Mesh(m.swept(a, source, .Shift { v: shift, gap: m.geo.blur(by), from: m.geo.origin(by) }, move layers)?)
         },
         .Plus | .Moin => {
@@ -309,6 +325,14 @@ pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fail
         },
         .Elem => {
             let q = a.mesh()?
+            if a.flag("TYPE") {
+                let names: Vec<str> = []
+                for p in q.parts {
+                    let name = p.shape.name()
+                    if p.count() > 0 && !names.contains(name) { names.push(name.clone()) }
+                }
+                return .Words(names)
+            }
             if a.opt_int() is .Some(i) {
                 if i < 1 { fail a.error(.Value, "numero d'element $i") }
                 let .Some(one) = mesh.element(q, i.to_u64() - 1) else { fail a.error(.Value, "element $i hors limites (1 a ${q.count()})") }

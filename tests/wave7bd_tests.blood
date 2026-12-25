@@ -1,0 +1,68 @@
+/// A graded line swept twice, then listed by type and oriented.
+namespace wave7bd_tests
+
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// Twice the signed area of each element of `mesh`, of `corners` corners:
+/// positive when it is numbered counterclockwise.
+priv fn twice_areas(deck: str, mesh: str, elements: u64, corners: u64) -> Vec<f64> {
+    let print = ""
+    for e in 1..=elements {
+        for k in 1..=corners { print = "$print (COOR 1 (POIN $mesh $k $e)) (COOR 2 (POIN $mesh $k $e))" }
+    }
+    let at: Vec<f64> = []
+    for word in play("$deck MESS $print;").replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        at.push(try { std.num.parse_f64(word)? } catch { _ => std.f64.INFINITY })
+    }
+    let out: Vec<f64> = []
+    if at.len() != 2 * elements * corners { return out }
+    for e in 0..elements {
+        let twice = 0.0
+        for i in 0..corners {
+            let j = (i + 1) % corners
+            let a = 2 * (e * corners + i)
+            let b = 2 * (e * corners + j)
+            twice += at[a] * at[b + 1] - at[b] * at[a + 1]
+        }
+        out.push(twice)
+    }
+    out
+}
+
+test "a graded DROI swept twice is listed by type and turned by ORIE" {
+    // Steps of 1, 2 and 4 along x, swept down by 1 then by 2: clockwise as made.
+    for (shape, elements, corners) in [("QUA4", 6u64, 4u64), ("TRI3", 12u64, 3u64)] {
+        let deck = "OPTI DIME 2 ELEM $shape; L*MAILLAGE = DROI -3 (0. 0.) (7. 0.) 'DINI' 1. 'DFIN' 4.; S*MAILLAGE = L TRAN 1 (0. -1.) TRAN 1 (0. -2.); R = ORIE S;"
+        assert play("$deck T = S ELEM 'TYPE'; U = (R ET L) ELEM 'TYPE'; MESS (NBEL S) (NBNO S) (DIME T) (EXTR T 1) (DIME U) (EXTR U 1) (EXTR U 2);") == "$elements 12 1 $shape 2 $shape SEG2"
+        assert play("$deck MESS (NBEL R) (NBNO R) (MESU R);") == "$elements 12 2.10000000000000E+01"
+        let before = twice_areas(deck, "S", elements, corners)
+        let after = twice_areas(deck, "R", elements, corners)
+        assert before.len() == elements
+        assert after.len() == elements
+        let total = 0.0
+        for i in 0..before.len() {
+            assert before[i] < 0.0
+            assert after[i] == -before[i]
+            total += after[i]
+        }
+        assert total == 42.0
+    }
+}
+
+test "a second sweep that folds back over a graded band is refused" {
+    for shape in ["QUA4", "TRI3"] {
+        let deck = "OPTI DIME 2 ELEM $shape; L = DROI -3 (0. 0.) (7. 0.) 'DINI' 1. 'DFIN' 4.;"
+        assert play("$deck S = L TRAN 1 (0. -1.) TRAN 1 (0. 2.); MESS 'non';") == "VALEUR TRAN : l'element 1 de la nouvelle bande se replie sur la surface a prolonger"
+    }
+}

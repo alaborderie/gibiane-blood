@@ -434,7 +434,7 @@ priv fn Machine.sort_nas(m: Machine, mut a: Args) needs { std.sys.Fs } fails { f
 }
 
 /// The nodes of the same solid with its base, and so its sign, the other way round.
-priv fn turned_over(shape: mesh.Shape, ids: Vec<u64>) -> Vec<u64> {
+fn turned_over(shape: mesh.Shape, ids: Vec<u64>) -> Vec<u64> {
     let swap: Vec<u64> = match shape.linear() {
         .Tet4 => [0, 2, 1, 3],
         .Pri6 => [0, 2, 1, 3, 5, 4],

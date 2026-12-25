@@ -39,11 +39,11 @@ priv fn Machine.is_void(m: Machine, v: Value, a: Args) -> bool fails { fault.Fau
 }
 
 /// `INVE mesh`: lines are run the other way, surfaces show their other side.
-pub fn invert(mut a: Args) -> Value fails { fault.Fault } {
+pub fn invert(g: mesh.Geometry, mut a: Args) -> Value fails { fault.Fault } {
     let v = a.any()?
     let .Mesh(q) = v else { fail a.error(.Unsupported, "inversion d'un objet ${v.type_name()} (MAILLAGE seulement)") }
     for p in q.parts {
         if p.shape.dim() == 3 { fail a.error(.Unsupported, "inversion d'elements volumiques ${p.shape.name()}") }
     }
-    .Mesh(mesh.inverted(q))
+    .Mesh(mesh.reversed(g, q))
 }

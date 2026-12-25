@@ -121,9 +121,8 @@ test "CERC refuses what defines no arc" {
     assert refused("$PLANE L = CERC 4 A O A;", "VALEUR", "confondues")
     assert refused("$PLANE L = CERC 4 A O (7. 2.);", "VALEUR", "meme distance")
     assert refused("$PLANE L = CERC 4 O O B;", "VALEUR", "rayon nul")
-    assert refused("$PLANE L = CERC 0 A O B;", "NON SUPPORTE", "nombre d'elements 0")
-    assert refused("$PLANE L = CERC -2 A O B;", "NON SUPPORTE", "nombre d'elements -2")
-    assert refused("$PLANE L = CERC 4 A O B 'DINI' 0.1 'DFIN' 0.2;", "NON SUPPORTE", "DINI/DFIN")
+    assert refused("$PLANE L = CERC 0 A O B;", "VALEUR", "nul")
+    assert refused("$PLANE L = CERC -2 A O B;", "VALEUR", "densite")
     assert refused("$PLANE L = CERC A O B;", "VALEUR", "densite")
     assert refused("OPTI DIME 1; L = CERC 4 (POIN 0.) (POIN 1.) (POIN 2.);", "VALEUR", "dimension 1")
 }
@@ -138,16 +137,22 @@ test "CERC 'ROTA' turns a point by the right-hand rule" {
     assert lies_on(CURVED, "A CERC 2 'ROTA' 270. O Z 'ELIM'", 3, circle(HIGH, 2.0, X, (0.0, 0.0, -1.0), 270.0, 5))
 }
 
-test "CERC 'ROTA' of a full turn closes on its first point" {
-    for angle in ["360.", "-360", "360. 'ELIM'"] {
-        let line = if angle.ends_with("'ELIM'") { "CERC 8 'ROTA' 360. A O 'ELIM'" } else { "CERC 8 'ROTA' $angle A O" }
-        assert play("$PLANE L = $line; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A) (NBEL (CONT (SURF L)));") .starts_with("8 8 VRAI")
-        assert play("$QUADRATIC L = $line; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A);") == "8 16 VRAI"
+test "CERC 'ROTA' of a full turn closes on its first point only with 'ELIM'" {
+    for angle in ["360.", "-360"] {
+        let closed = "CERC 8 'ROTA' $angle A O 'ELIM'"
+        assert play("$PLANE L = $closed; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A) (NBEL (CONT (SURF L)));") .starts_with("8 8 VRAI")
+        assert play("$QUADRATIC L = $closed; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A);") == "8 16 VRAI"
+        // Without `'ELIM'`, the last point is another one at the same place.
+        let open = "CERC 8 'ROTA' $angle A O"
+        assert play("$PLANE L = $open; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A) (EGA (COOR 1 (POIN L 'FINA')) 4. 1.E-9) (EGA (COOR 2 (POIN L 'FINA')) 2. 1.E-9);") == "8 9 FAUX VRAI VRAI"
+        assert play("$QUADRATIC L = $open; MESS (NBEL L) (NBNO L);") == "8 17"
+        // ... which `ELIM` then merges.
+        assert play("$PLANE L = $open; ELIM L 1.E-6; MESS (NBNO L) (EGA (POIN L 'FINA') A);") == "8 VRAI"
     }
     // The line of the zenodo-16934400 deck, in a mode with quadratic solids.
     assert play("OPTI DIME 3 ELEM CU20; P6 = 1050. 900. 0.; P7 = 1125. 900. 0.; p11 = P7 PLUS (0. 0. -1.); N2 = 30; cin = CERC N2 'ROTA' 360. P6 P7 p11 'ELIM'; MESS (NBEL cin) (NBNO cin);") == "30 60"
-    assert play("$PLANE L = CERC 2 'ROTA' 360. A O; MESS (NBEL L) (NBNO L);") == "2 2"
-    assert play("OPTI DIME 2 ELEM SEG2; DENS 100.; L = CERC 'ROTA' 360. (1. 0.) (0. 0.); MESS (NBEL L) (NBNO L);") == "3 3"
+    assert play("$PLANE L = CERC 2 'ROTA' 360. A O 'ELIM'; MESS (NBEL L) (NBNO L);") == "2 2"
+    assert play("OPTI DIME 2 ELEM SEG2; DENS 100.; L = CERC 'ROTA' 360. (1. 0.) (0. 0.) 'ELIM'; MESS (NBEL L) (NBNO L);") == "3 3"
     assert refused("$PLANE L = CERC 1 'ROTA' 360. A O;", "VALEUR", "au moins 2")
 }
 
@@ -158,7 +163,7 @@ test "CERC 'ROTA' refuses a degenerate axis, radius or angle" {
     assert refused("$PLANE L = CERC 4 'ROTA' 0. A O;", "VALEUR", "angle")
     assert refused("$PLANE L = CERC 4 'ROTA' 361. A O;", "VALEUR", "angle")
     assert refused("$PLANE L = CERC 4 'ROTA' A O;", "TYPE", "angle attendu")
-    assert refused("$PLANE L = CERC 0 'ROTA' 90. A O;", "NON SUPPORTE", "nombre d'elements 0")
+    assert refused("$PLANE L = CERC 0 'ROTA' 90. A O;", "VALEUR", "nul")
     assert refused("$SPACE L = CERC 4 'ROTA' 90. A O;", "TYPE", "POINT")
 }
 
@@ -335,7 +340,8 @@ test "CERC 'ROTA' refuses steps finer than the coordinates resolve" {
     }
     assert play(turned("SEG2", "0.", "CERC 4 'ROTA' 359.999999 A O N")) == "4 5"
     // A full turn still closes, unless its own steps are too fine.
-    assert play(turned("SEG2", "1.E12", "CERC 4 'ROTA' 360. A O N")) == "4 4"
+    assert play(turned("SEG2", "1.E12", "CERC 4 'ROTA' 360. A O N 'ELIM'")) == "4 4"
+    assert play(turned("SEG2", "1.E12", "CERC 4 'ROTA' 360. A O N")) == "4 5"
     assert refused(turned("SEG2", "1.E12", "CERC 2000 'ROTA' 360. A O N"), "VALEUR", MERGED)
 }
 

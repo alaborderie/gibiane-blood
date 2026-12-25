@@ -197,6 +197,9 @@ pub struct Mesh {
     pub color: str
     /// The lines around a surface built from lines, in order around it (`COTE`).
     pub borders: Vec<Mesh>
+    /// Where a closed line starts and ends, when `INVE`, `ET`, `DROI` or `CERC`
+    /// made it: grouped by shape, its stored elements do not tell.
+    pub start: Option<u64> = .None
 }
 
 pub fn empty(color: str) -> Mesh { Mesh { parts: [], color: color.clone(), borders: [] } }
@@ -397,6 +400,72 @@ pub fn Mesh.nodes(m: Mesh, g: Geometry) -> Vec<u64> {
     out
 }
 
+/// True when the mesh holds elements and all of them are lines.
+pub fn Mesh.is_line(m: Mesh) -> bool { m.count() > 0 && m.parts.all { p => p.shape.dim() == 1 } }
+
+/// The two ends of a mesh, in the order it runs. Elements are stored by shape,
+/// and lines may be joined in any order: when the stored elements of a line do
+/// not follow one another, its ends are those of the path they draw. Its two
+/// ends are one when it is closed, at `start` if it has one. Anything else keeps
+/// the order it is stored in.
+pub fn Mesh.ends(m: Mesh, g: Geometry) -> (u64, u64) {
+    let order: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    // How many element ends meet at each point, and how many more leave it than reach it.
+    let degree: Map<u64, u64> = Map.new()
+    let leaving: Map<u64, i64> = Map.new()
+    let first: u64 = 0
+    let last: u64 = 0
+    let follows = true
+    let begun = false
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let (from, to) = (g.rep(p.conn[e * size]), g.rep(p.conn[(e + 1) * size - 1]))
+            if !begun { first = from } else if from != last { follows = false }
+            begun = true
+            last = to
+            for (id, way) in [(from, 1i64), (to, -1i64)] {
+                if seen.insert(id) { order.push(id) }
+                degree.insert(id, (degree.get(id) ?? 0) + 1)
+                leaving.insert(id, (leaving.get(id) ?? 0) + way)
+            }
+        }
+    }
+    if m.start is .Some(id) && m.is_closed(g) { return (g.rep(id), g.rep(id)) }
+    if follows || !m.is_line() { return (first, last) }
+    let odd: Vec<u64> = []
+    for id in order { if (degree.get(id) ?? 0) % 2 == 1 { odd.push(id) } }
+    if odd.is_empty() { return (first, first) }
+    // Branches or several pieces have no two ends to tell.
+    if odd.len() != 2 { return (first, last) }
+    if (leaving.get(odd[1]) ?? 0) > 0 && !((leaving.get(odd[0]) ?? 0) > 0) { (odd[1], odd[0]) } else { (odd[0], odd[1]) }
+}
+
+/// True when a line has no free end: every point of it is met an even number of times.
+pub fn Mesh.is_closed(m: Mesh, g: Geometry) -> bool {
+    let odd: Set<u64> = Set.new()
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            for k in [e * size, (e + 1) * size - 1] {
+                let id = g.rep(p.conn[k])
+                if !odd.insert(id) { let _ = odd.remove(id) }
+            }
+        }
+    }
+    m.is_line() && odd.is_empty()
+}
+
+/// `a ET b`, or a line extended by `b`: a line that closes starts where `a` did.
+pub fn Mesh.followed_by(move a: Mesh, g: Geometry, b: Mesh) -> Mesh {
+    if !a.is_line() { return a.join(b) }
+    let (start, _) = a.ends(g)
+    let out = a.join(b)
+    if out.is_closed(g) { out.start = .Some(start) }
+    out
+}
+
 /// A volume keeps the two ends of the sweeps that made it, for `FACE`. A surface
 /// has four sides or none, so two borders are always these.
 priv fn Mesh.has_ends(m: Mesh) -> bool { m.borders.len() == 2 && m.parts.all { p => p.shape.dim() == 3 } }
@@ -414,8 +483,12 @@ priv fn joined_ends(a: Mesh, b: Mesh) -> Vec<Mesh> {
 pub fn Mesh.join(move a: Mesh, b: Mesh) -> Mesh {
     let ends = joined_ends(a, b)
     a.borders = []
-    // An empty mesh takes the colour of what it receives.
-    if a.parts.is_empty() { a.color = b.color.clone() }
+    // An empty mesh takes the colour and the start of what it receives. A union
+    // of two has no start of its own.
+    if a.parts.is_empty() {
+        a.color = b.color.clone()
+        a.start = b.start
+    } else if !b.parts.is_empty() { a.start = .None }
     for q in b.parts {
         let host: Option<u64> = .None
         for i in 0..a.parts.len() {
@@ -434,9 +507,9 @@ pub fn Mesh.join(move a: Mesh, b: Mesh) -> Mesh {
     a
 }
 
-priv fn Geometry.on_line(mut g: Geometry, a: u64, b: u64, step: Vec3, t: f64) -> u64 {
+priv fn Geometry.on_line(mut g: Geometry, a: u64, b: u64, step: Vec3, t: f64, slack: f64) -> u64 {
     let (from, part) = (g.at(a), step.times(t))
-    let held = g.blur(a).times(1.0 - t).plus(g.blur(b).times(t))
+    let held = g.blur(a).times(1.0 - t).plus(g.blur(b).times(t)).plus(step.abs().times(slack))
     let lost = from.slip(part).plus(g.at(b).slip(from.times(-1.0))).plus(part.abs().times(2.0 * std.f64.EPSILON))
     let da = g.size_at(a)
     let id = g.add_blurred(from.plus(part), da + (g.size_at(b) - da) * t, held.plus(lost))
@@ -444,22 +517,41 @@ priv fn Geometry.on_line(mut g: Geometry, a: u64, b: u64, step: Vec3, t: f64) ->
     id
 }
 
-/// Straight line of `n` SEG2, or SEG3 when `quadratic`, from point `a` to point `b`.
-pub fn line(mut g: Geometry, a: u64, b: u64, n: u64, quadratic: bool) -> Mesh {
-    let step = g.at(b).minus(g.at(a))
+/// Straight line of SEG2, or SEG3 when `quadratic`, from point `a` to point `b`,
+/// cut as `layers` says. `None`, with nothing added, when the coordinates cannot
+/// hold the nodes apart.
+pub fn line(mut g: Geometry, a: u64, b: u64, layers: Layers, quadratic: bool) -> Option<Mesh> {
+    let (from, to) = (g.at(a), g.at(b))
+    let step = to.minus(from)
+    let (shares, slack) = (layers.shares(quadratic), layers.slack(quadratic))
+    let last = shares.len() - 1
+    if !distinct(Vec.from_fn(last + 1) { k => if k == 0 { from } else if k == last { to } else { from.plus(step.times(shares[k])) } }, quadratic, false) { return .None }
+    let stride: u64 = if quadratic { 2 } else { 1 }
     let conn: Vec<u64> = []
     let previous = a
-    for i in 1..=n {
-        conn.push(previous)
-        if quadratic {
-            let t = (i.to_f64() - 0.5) / n.to_f64()
-            conn.push(g.on_line(a, b, step, t))
-        }
-        let t = i.to_f64() / n.to_f64()
-        previous = if i == n { b } else { g.on_line(a, b, step, t) }
-        conn.push(previous)
+    for k in 1..=last {
+        let id = if k == last { b } else { g.on_line(a, b, step, shares[k], slack[k]) }
+        if (k - 1) % stride == 0 { conn.push(previous) }
+        conn.push(id)
+        previous = id
     }
-    of_part(if quadratic { Shape.Seg3 } else { Shape.Seg2 }, move conn)
+    .Some(of_part(if quadratic { Shape.Seg3 } else { Shape.Seg2 }, move conn))
+}
+
+/// True when the nodes of a line or an arc, in order, are finite and apart: no
+/// two neighbours, no two ends of an element, nor the ends of an open one, are
+/// the same point. Coordinates are compared one by one, so that no scale
+/// underflows the difference.
+priv fn distinct(out: Vec<Vec3>, quadratic: bool, closed: bool) -> bool {
+    let last = out.len() - 1
+    if !closed && out[0].same(out[last]) { return false }
+    for k in 0..=last {
+        let p = out[k]
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) { return false }
+        if k > 0 && p.same(out[k - 1]) { return false }
+        if quadratic && k >= 2 && k % 2 == 0 && p.same(out[k - 2]) { return false }
+    }
+    true
 }
 
 /// An arc of `radians` about `center`, turning from the unit vector `e1` towards
@@ -479,32 +571,24 @@ pub fn Arc.at(c: Arc, t: f64) -> Vec3 {
     c.center.plus(c.e1.times(angle.cos()).plus(c.e2.times(angle.sin())).times(c.from + (c.to - c.from) * t))
 }
 
-/// Where the nodes of `n` elements along `c` go, in order, from `from` to `to`;
-/// a `closed` arc has `to` equal to `from`. `None` when the coordinates cannot
-/// hold them apart: a node is not finite, two neighbours or the two ends of an
-/// element are the same point, or so are the ends of an open arc. Coordinates
-/// are compared one by one, so that no scale underflows the difference.
-pub fn Arc.nodes(c: Arc, from: Vec3, to: Vec3, n: u64, quadratic: bool, closed: bool) -> Option<Vec<Vec3>> {
-    let step: u64 = if quadratic { 2 } else { 1 }
-    let steps = step * n
+/// Where the nodes of elements along `c` cut as `layers` says go, in order, from
+/// `from` to `to`; a `closed` arc has `to` equal to `from`. `None` when the
+/// coordinates cannot hold them apart (`distinct`).
+pub fn Arc.nodes(c: Arc, from: Vec3, to: Vec3, layers: Layers, quadratic: bool, closed: bool) -> Option<Vec<Vec3>> {
+    let shares = layers.shares(quadratic)
     let out: Vec<Vec3> = [from]
-    for k in 1..steps { out.push(c.at(k.to_f64() / steps.to_f64())) }
+    for k in 1..(shares.len() - 1) { out.push(c.at(shares[k])) }
     out.push(to)
-    if !closed && from.same(to) { return .None }
-    for k in 0..=steps {
-        let p = out[k]
-        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) { return .None }
-        if k > 0 && p.same(out[k - 1]) { return .None }
-        if quadratic && k >= 2 && k % 2 == 0 && p.same(out[k - 2]) { return .None }
-    }
+    if !distinct(out, quadratic, closed) { return .None }
     .Some(out)
 }
 
 priv fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
 
 /// SEG2, or SEG3 when `quadratic`, on the `nodes` of an arc, from point `a` to
-/// point `b`, which hold the first and last of them. Each is off by one of `gaps`.
-pub fn arc(mut g: Geometry, nodes: Vec<Vec3>, gaps: Vec<Vec3>, a: u64, b: u64, quadratic: bool) -> Mesh {
+/// point `b`, which hold the first and last of them. Each is off by one of `gaps`
+/// and stands `shares` of the way along.
+pub fn arc(mut g: Geometry, nodes: Vec<Vec3>, gaps: Vec<Vec3>, shares: Vec<f64>, a: u64, b: u64, quadratic: bool) -> Mesh {
     let da = g.size_at(a)
     let db = g.size_at(b)
     let step: u64 = if quadratic { 2 } else { 1 }
@@ -512,7 +596,7 @@ pub fn arc(mut g: Geometry, nodes: Vec<Vec3>, gaps: Vec<Vec3>, a: u64, b: u64, q
     let conn: Vec<u64> = []
     let previous = a
     for k in 1..=steps {
-        let t = k.to_f64() / steps.to_f64()
+        let t = shares[k]
         let id = if k == steps { b } else {
             let made = g.add_blurred(nodes[k], da + (db - da) * t, gaps[k])
             g.blend(made, [(a, 1.0 - t), (b, t)])
@@ -632,6 +716,7 @@ priv fn Mesh.image(m: Mesh, mut g: Geometry, f: Affine, mut known: Map<u64, u64>
     for p in mut out.parts {
         for id in mut p.conn { id = known.lookup(g.rep(id)) ?? id }
     }
+    if m.start is .Some(id) { out.start = .Some(known.lookup(g.rep(id)) ?? id) }
     out.borders = []
     for side in m.borders { out.borders.push(side.image(mut g, f, mut known)) }
     out
@@ -664,6 +749,19 @@ pub struct Layers {
 }
 
 pub fn Layers.count(l: Layers) -> u64 { (l.at.len() - 1) / 2 }
+
+/// The shares where the nodes of a line cut this way stand: the ends of the
+/// layers, and their middles when `quadratic`.
+pub fn Layers.shares(l: Layers, quadratic: bool) -> Vec<f64> {
+    let stride: u64 = if quadratic { 1 } else { 2 }
+    Vec.from_fn((l.at.len() - 1) / stride + 1) { k => l.at[stride * k] }
+}
+
+/// How far each of `shares` may be.
+pub fn Layers.slack(l: Layers, quadratic: bool) -> Vec<f64> {
+    let stride: u64 = if quadratic { 1 } else { 2 }
+    Vec.from_fn((l.off.len() - 1) / stride + 1) { k => l.off[stride * k] }
+}
 
 /// `n` layers of equal thickness.
 pub fn Layers.even(n: u64) -> Layers {
@@ -1191,6 +1289,16 @@ pub fn runs(g: Geometry, edges: Vec<Vec<u64>>) -> Vec<Vec<Vec<u64>>> {
     out
 }
 
+/// `INVE`: `m` turned over, a closed line still starting at the same point.
+pub fn reversed(g: Geometry, m: Mesh) -> Mesh {
+    let out = inverted(m)
+    if m.is_line() && m.is_closed(g) {
+        let (start, _) = m.ends(g)
+        out.start = .Some(start)
+    }
+    out
+}
+
 /// `m` with every line and surface element turned over. Line elements are also
 /// listed last to first, so that a chain is run from its other end. A surface
 /// element keeps its first point. Points are left as they are.
@@ -1266,6 +1374,7 @@ pub fn enrich(mut g: Geometry, m: Mesh, mut middles: Middles) -> Mesh {
         }
         out = Mesh.join(move out, of_part(made, move conn))
     }
+    out.start = m.start
     out
 }
 
@@ -1280,6 +1389,7 @@ pub fn linearised(m: Mesh) -> Mesh {
         for e in 0..p.count() { for k in ranks { conn.push(p.conn[e * size + k]) } }
         out = Mesh.join(move out, of_part(p.shape.linear(), move conn))
     }
+    out.start = m.start
     out
 }
 

@@ -189,7 +189,7 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
         .Ega | .Neg | .Et | .Ou => [m.compare(op, mut a)?],
         .Lire => [m.read_file(mut a)?],
         .Vide => m.void(mut a)?,
-        .Inve => [invert(mut a)?],
+        .Inve => [invert(m.geo, mut a)?],
         .Uniq => [m.unique(mut a)?],
         .Orie => [m.orient(mut a)?],
         .Sort => {
