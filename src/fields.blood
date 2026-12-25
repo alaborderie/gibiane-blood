@@ -94,6 +94,8 @@ pub fn Law.is_beam(l: Law) -> bool { l is .Beam | .Timoshenko }
 /// Shells whose normals stay normal: no transverse shear.
 pub fn Law.is_thin_shell(l: Law) -> bool { l is .Dkt | .Coq3 | .Coq2 }
 
+pub fn Law.is_shell(l: Law) -> bool { l == .Shell || l.is_thin_shell() }
+
 /// Trusses, beams and shells: all that a section or a thickness completes.
 pub fn Law.is_structure(l: Law) -> bool { l is .Bar | .Beam | .Timoshenko | .Shell || l.is_thin_shell() }
 
@@ -145,7 +147,7 @@ pub fn Zone.possible(z: Zone) -> bool {
     if z.part.conn.is_empty() || z.space.dim == 0 || !z.law.fits(z.part.shape, z.space.dim) { return false }
     if z.space.plane == .Axis && (z.space.dim != 2 || !z.law.revolves()) { return false }
     if z.plastic != .Elastic && !(z.law is .Solid | .Bar) { return false }
-    !z.orthotropic || (z.law == .Solid && z.plastic == .Elastic)
+    !z.orthotropic || ((z.law == .Solid || z.law.is_shell()) && z.plastic == .Elastic)
 }
 
 /// Where the values of an element field stand. `SAUV` writes these ranks: a new one goes
@@ -166,7 +168,7 @@ pub struct FieldZone {
     pub traction: Option<curve.Curve> = .None
     /// `MATE` made these constants for a zone whose properties have bounds: `SIGY` and
     /// `H` of a `PARFAIT` or `CINEMATIQUE` one, all those of `DIFFUSION`, `EPAI` and
-    /// `DIM3` of a thin shell. A field computed from them is a plain one.
+    /// `DIM3` of a thin shell, those of an orthotropic shell. A field computed from them is a plain one.
     pub yields: bool = false
     /// The species these values are for. Two may share their elements, not their `KD`.
     pub species: Option<Dof> = .None

@@ -39,9 +39,9 @@ pub fn Machine.physics(mut m: Machine, op: Operator, mut a: Args) -> Value fails
             .Element(fem.thermal_stresses(m.geo, model, material, a.nodal()?)?)
         },
         _ => {
-            // Material and stresses are both MCHAML: their components tell which.
+            // Material and stresses are both MCHAML, in any order: their components tell which.
             let fields = a.material()?
-            .Nodal(fem.internal_forces(m.geo, model, fields, fields)?)
+            .Nodal(fem.internal_forces(m.geo, model, fields.without_results(), fields)?)
         },
     }
 }

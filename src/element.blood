@@ -18,6 +18,7 @@ const DIFFUSIVE: [str; 2] = ["KD", "CDIF"]
 /// silently, so they are refused.
 const SHEAR_SECTIONS: [str; 2] = ["SECY", "SECZ"]
 const ALONG_AXES: [str; 9] = ["YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
+const THROUGH_THICKNESS: [str; 3] = ["YG3", "NU23", "NU13"]
 const ALIKE_IN_ALL: [str; 6] = ["YOUN", "NU", "ALPH", "TREF", "TALP", "TRAC"]
 /// What `VECT` and `DIRECTION` are kept as.
 const AXES: [str; 9] = ["VX", "VY", "VZ", "V1X", "V1Y", "V1Z", "V2X", "V2Y", "V2Z"]
@@ -46,6 +47,10 @@ pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {
     if name == "EPAI" && !(z.law == .Shell || z.law.is_thin_shell()) { return .Some("demande un modele COQ4, DKT, COQ3 ou COQ2") }
     if name == "EXCE" && !(z.law is .Dkt | .Coq2) { return .Some(if z.law == .Coq3 { "n'est pas disponible pour COQ3" } else { "demande un modele DKT ou COQ2" }) }
     if name == "DIM3" && !(z.law == .Coq2 && z.space.is_thin()) { return .Some("demande un modele COQ2 en contraintes planes") }
+    if z.orthotropic && z.law.is_shell() {
+        if among(THROUGH_THICKNESS, name) { return .Some("n'est pas lu par une coque, sans contrainte dans son epaisseur") }
+        if name is "G13" | "G23" && z.law != .Shell { return .Some("demande une coque avec cisaillement transverse (COQ4)") }
+    }
     if among(ALONG_AXES, name) && !z.orthotropic { return .Some("demande un modele ORTHOTROPE") }
     if among(ALIKE_IN_ALL, name) && z.orthotropic { return .Some("est reserve aux materiaux isotropes, le modele est ORTHOTROPE") }
     .None
@@ -120,6 +125,9 @@ struct Station {
     weight: f64
     b: Vec<f64>
     s: Vec<f64>
+    /// Without stress across a line, its contraction there: each second row of strains is minus
+    /// this times the row before, and `b` leaves it empty.
+    follows: Option<Wide> = .None
 }
 
 @derive(Copy, Eq)
@@ -864,6 +872,14 @@ priv fn inertia(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station
 }
 
 fn stations(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Station> fails { fault.Fault } {
+    let out = strain_stations(z, rule, x, m, purpose)?
+    if z.orthotropic && z.law.is_shell() { for st in out { check_stiffness(st.s, z.law)? } }
+    out
+}
+
+/// The same for what reads `b` and the weights alone, as `EPSI` and `BSIG` do: the `s` of an
+/// orthotropic shell may be out of the range of a float.
+fn strain_stations(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Station> fails { fault.Fault } {
     match z.law {
         .Bar => bar(z, rule, x, m, purpose)?,
         .Beam | .Timoshenko => beam(z, x, m, purpose)?,
@@ -959,7 +975,7 @@ pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalF
     let zones: Vec<FieldZone> = []
     for z in model.zones {
         let constants = zones_on(material, z)
-        if !stress && z.orthotropic && z.space.is_thin() {
+        if !stress && z.orthotropic && z.law == .Solid && z.space.is_thin() {
             for name in ["YG3", "NU13", "NU23"] {
                 if props_at(constants, 0).find(name) is .None { fail fault.of(.Value, "EPSI : '$name' est necessaire a EPZZ en contraintes planes ORTHOTROPE") }
             }
@@ -982,11 +998,18 @@ pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalF
                     local.push(v)
                 }
             }
-            let at = stations(z, rule, node_points(g, z.part, e), props_at(constants, e), .Output)?
+            let (x, m) = (node_points(g, z.part, e), props_at(constants, e))
+            let at = if stress { stations(z, rule, x, m, .Output)? } else { strain_stations(z, rule, x, m, .Output)? }
             points = at.len()
             for st in at {
                 let op = if stress { st.s.clone() } else { st.b.clone() }
                 for r in 0..comps.len() {
+                    if !stress && r % 2 == 1 && st.follows is .Some(nu) {
+                        let (value, off) = st.across(nu, r - 1, local)?
+                        data.push(value)
+                        offs[r] = std.f64.max(offs[r], off)
+                        continue
+                    }
                     let sum = 0.0
                     let off = 0.0
                     for j in 0..local.len() {

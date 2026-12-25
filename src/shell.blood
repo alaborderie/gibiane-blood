@@ -19,7 +19,7 @@ const WARP: f64 = 1.0e-6
 
 /// Axis 1 joins the middles of the sides 4-1 and 2-3, axis 3 is the normal by
 /// the right-hand rule around the nodes.
-priv fn facet_frame(x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
+fn facet_frame(x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
     let (first, second) = (x[2].minus(x[0]), x[3].minus(x[1]))
     let scale = extent([first, second], "COQ4")?
     let normal = over(first, scale).cross(over(second, scale))
@@ -54,10 +54,11 @@ priv fn measurable(scale: f64, name: str) fails { fault.Fault } {
 /// Nine rows: membrane strains, curvatures, transverse shears, then the gap
 /// between the rotation about the normal and that of the membrane.
 fn shell(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
-    let e = m.positive("YOUN")?
-    let nu = m.poisson()?
     let h = m.positive("EPAI")?
     let f = facet_frame(x)?
+    let law: Option<Sheet> = if z.orthotropic { .Some(sheet(f, m, h, true)?) } else { .None }
+    let e = if z.orthotropic { 1.0 } else { m.positive("YOUN")? }
+    let nu = if z.orthotropic { 0.0 } else { m.poisson()? }
     let shear = e * h / (2.0 * (1.0 + nu))
     let plane = e * h / (1.0 - nu * nu)
     let plate = plane * h * h / 12.0
@@ -106,10 +107,19 @@ fn shell(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails
             }
         }
         let s = zeros(9, cols)
-        resultants(b, mut s, cols, plane, plate, nu)
-        for j in 0..cols {
-            for row in 6..8 { s[row * cols + j] = SHEAR_SHARE * shear * b[row * cols + j] }
-            s[8 * cols + j] = DRILLING * shear * b[8 * cols + j]
+        if law is .Some(l) {
+            l.section.resultants(0.0, b, mut s, cols)
+            let slab = wide(SHEAR_SHARE).times(wide(h))
+            for j in 0..cols {
+                for row in 0..2 { s[(6 + row) * cols + j] = slab.times(l.across[row * 2].times(wide(b[6 * cols + j])).plus(l.across[row * 2 + 1].times(wide(b[7 * cols + j])))).value() }
+                s[8 * cols + j] = wide(DRILLING).times(l.shear).times(wide(b[8 * cols + j])).value()
+            }
+        } else {
+            resultants(b, mut s, cols, plane, plate, nu)
+            for j in 0..cols {
+                for row in 0..2 { s[(6 + row) * cols + j] = SHEAR_SHARE * shear * b[(6 + row) * cols + j] }
+                s[8 * cols + j] = DRILLING * shear * b[8 * cols + j]
+            }
         }
         out.push(Station { weight: p.w * g.det.abs(), b, s })
     }
@@ -164,7 +174,7 @@ priv fn eccentricity(z: Zone, m: Props) -> f64 fails { fault.Fault } {
 
 /// Axis 1 goes from the first node to the second, axis 3 is the normal by the
 /// right-hand rule around the nodes. `length` is twice the area over `scale` squared.
-priv fn triangle_frame(x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
+fn triangle_frame(x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
     let edges: Vec<mesh.Vec3> = [x[1].minus(x[0]), x[2].minus(x[0]), x[2].minus(x[1])]
     let scale = extent(edges, "TRI3 de coque")?
     let (one, two, three) = (over(edges[0], scale), over(edges[1], scale), over(edges[2], scale))
@@ -189,11 +199,12 @@ const SIDES: [(u64, u64); 3] = [(0, 1), (1, 2), (2, 0)]
 /// Curvatures vary linearly: three points integrate their products exactly. Results are
 /// given there too, so that `BSIG` of the stresses gives back the forces of the stiffness.
 fn thin_triangle(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
-    let e = m.positive("YOUN")?
-    let nu = m.poisson()?
     let h = m.positive("EPAI")?
     let offset = eccentricity(z, m)?
     let f = triangle_frame(x)?
+    let law: Option<Sheet> = if z.orthotropic { .Some(sheet(f, m, h, false)?) } else { .None }
+    let e = if z.orthotropic { 1.0 } else { m.positive("YOUN")? }
+    let nu = if z.orthotropic { 0.0 } else { m.poisson()? }
     let shear = e * h / (2.0 * (1.0 + nu))
     let plane = e * h / (1.0 - nu * nu)
     let cols: u64 = 18
@@ -234,10 +245,16 @@ fn thin_triangle(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { f
                 }
             }
         }
-        for k in 0..(3 * cols) { b[k] += offset * b[3 * cols + k] }
         let s = zeros(7, cols)
-        resultants(b, mut s, cols, plane, plane * h * h / 12.0, nu)
-        for j in 0..cols { s[6 * cols + j] = DRILLING * shear * b[6 * cols + j] }
+        if law is .Some(l) {
+            l.section.resultants(offset, b, mut s, cols)
+            for j in 0..cols { s[6 * cols + j] = wide(DRILLING).times(l.shear).times(wide(b[6 * cols + j])).value() }
+        }
+        for k in 0..(3 * cols) { b[k] += offset * b[3 * cols + k] }
+        if law is .None {
+            resultants(b, mut s, cols, plane, plane * h * h / 12.0, nu)
+            for j in 0..cols { s[6 * cols + j] = DRILLING * shear * b[6 * cols + j] }
+        }
         out.push(Station { weight: p.w * f.length * scale * scale, b, s })
     }
     out
@@ -261,7 +278,7 @@ struct Slice {
 /// Axes of a `COQ2`: axis 1 goes from the first node to the second, axis 2 is the normal,
 /// 90 degrees further. `ez` gives the slope along it from the rotation of a node:
 /// `RZ` turns from x to y, but `RT`, about the hoop, from z to r.
-priv fn line_frame(z: Zone, x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
+fn line_frame(z: Zone, x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
     let along = x[1].minus(x[0])
     let scale = extent([along], "SEG2 de coque")?
     let length = over(along, scale).norm() * scale
@@ -310,18 +327,18 @@ priv fn deflect(mut m: Vec<f64>, row: u64, node: u64, f: Frame, shares: [[f64; 2
 /// two curvatures. In revolution the hoops stretch by `ur / r` and bend by
 /// `w' cos(slope) / r`; no Gauss point is on the axis.
 fn thin_line(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
-    let e = m.positive("YOUN")?
-    let nu = m.poisson()?
     let h = m.positive("EPAI")?
     let offset = eccentricity(z, m)?
-    let wide = width(z, m)?
+    let depth = width(z, m)?
     let f = line_frame(z, x)?
-    measurable(f.scale, "SEG2 de coque")?
     let thin = z.space.is_thin()
-    let plane = e * h / if thin { 1.0 } else { 1.0 - nu * nu }
+    let law = if z.orthotropic { strip(f, m, h, thin)? } else { Strip { e: m.positive("YOUN")?, nu: wide(m.poisson()?) } }
+    let nu = law.nu.value()
+    measurable(f.scale, "SEG2 de coque")?
+    let plane = law.e * h / if thin { 1.0 } else { 1.0 - nu * nu }
     let out: Vec<Station> = []
     for (at, share) in on_line(SHELL_POINTS) {
-        let here = slice(z, x, f, wide, at)
+        let here = slice(z, x, f, depth, at)
         let b = zeros(4, 6)
         for node in 0..2 {
             put(mut b, 0, 6, node, false, f.ex, if node == 0 { -1.0 / f.length } else { 1.0 / f.length })
@@ -333,23 +350,41 @@ fn thin_line(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault
             }
         }
         let s = zeros(4, 6)
+        if law.section is .Some(l) { l.resultants(-offset, b, mut s, 6) }
         for j in 0..6 {
             // A fibre at height `y` along the normal moves back by `y w'`.
             for row in 0..2 { b[row * 6 + j] -= offset * b[(row + 2) * 6 + j] }
             for (row, stiff) in [(0u64, plane), (2, plane * h * h / 12.0)] {
+                // `follows` tells the strain across an orthotropic line: its row stays empty.
+                if law.section is .Some(_) { continue }
                 // Without stress across the plane, the strain there follows.
+                if thin { b[(row + 1) * 6 + j] = -nu * b[row * 6 + j] }
                 if thin {
-                    b[(row + 1) * 6 + j] = -nu * b[row * 6 + j]
                     s[row * 6 + j] = stiff * b[row * 6 + j]
                     continue
                 }
-                s[row * 6 + j] = stiff * (b[row * 6 + j] + nu * b[(row + 1) * 6 + j])
-                s[(row + 1) * 6 + j] = stiff * (nu * b[row * 6 + j] + b[(row + 1) * 6 + j])
+                let (first, second) = (b[row * 6 + j], b[(row + 1) * 6 + j])
+                s[row * 6 + j] = stiff * (first + nu * second)
+                s[(row + 1) * 6 + j] = stiff * (nu * first + second)
             }
         }
-        out.push(Station { weight: share * here.size, b, s })
+        out.push(Station { weight: share * here.size, b, s, follows: if thin && law.section is .Some(_) { .Some(law.nu) } else { .None } })
     }
     out
+}
+
+/// The strain or curvature across a line without stress there, `-nu` times that of `row` along
+/// it for the unknowns `local`, and how far it may be. Only these are rounded to a real.
+fn Station.across(st: Station, nu: Wide, row: u64, local: Vec<algebra.Number>) -> (f64, f64) fails { fault.Fault } {
+    let (sum, off) = (wide(0.0), wide(0.0))
+    for j in 0..local.len() {
+        let part = wide(st.b[row * local.len() + j])
+        sum = sum.plus(part.times(wide(local[j].x)))
+        off = off.plus(Wide { m: part.m.abs(), e: part.e }.times(wide(local[j].gap() + 4.0 * GIVEN * local[j].x.abs())))
+    }
+    let value = nu.times(wide(-1.0)).times(sum).value()
+    if !value.is_finite() { fail fault.of(.Value, "EPSI : ${if row == 0 { "EPZZ" } else { "RTZZ" }} d'un element COQ2 ORTHOTROPE trop grande pour un reel") }
+    (value, Wide { m: nu.m.abs(), e: nu.e }.times(off).value())
 }
 
 /// Mass of a `COQ2` from the same motion: the mean surface, and the rotation of the fibres.
@@ -383,7 +418,7 @@ pub enum Aim { Normal, Along(mesh.Vec3), Toward(mesh.Vec3) }
 /// Sine of one degree: closer to the element, a direction tells no side.
 const LEAST_SLOPE: f64 = 0.017_452_406_437_283_512
 
-priv fn Aim.side(a: Aim, normal: mesh.Vec3, x: Vec<mesh.Vec3>) -> f64 fails { fault.Fault } {
+fn Aim.side(a: Aim, normal: mesh.Vec3, x: Vec<mesh.Vec3>) -> f64 fails { fault.Fault } {
     let v = match a { .Normal => return 1.0, .Along(d) => d, .Toward(p) => mesh.weighted_direction([p, x[0], x[1], x[2]], [3.0, -1.0, -1.0, -1.0]) }
     // Only its direction counts, however long it is.
     let way = if v.most() > 0.0 { over(v, binade(v.most())) } else { v }
@@ -399,9 +434,9 @@ priv fn Aim.side(a: Aim, normal: mesh.Vec3, x: Vec<mesh.Vec3>) -> f64 fails { fa
 struct Wide { m: f64, e: i32 }
 
 /// Two to a power from -1022 to 1023.
-priv fn two_to(e: i32) -> f64 { std.f64.from_bits((e + 1023).to_u64() << 52u32) }
+fn two_to(e: i32) -> f64 { std.f64.from_bits((e + 1023).to_u64() << 52u32) }
 
-priv fn wide(x: f64) -> Wide {
+fn wide(x: f64) -> Wide {
     if x == 0.0 || !x.is_finite() { return Wide { m: x, e: 0 } }
     // Under the least normal real, digits are fewer: bring it up first.
     let (y, up) = if x.abs() < 2.225_073_858_507_201_4e-308 { (x * two_to(64), 64i32) } else { (x, 0i32) }
@@ -412,7 +447,7 @@ priv fn wide(x: f64) -> Wide {
     Wide { m, e: power - up }
 }
 
-priv fn Wide.value(w: Wide) -> f64 {
+fn Wide.value(w: Wide) -> f64 {
     if w.m == 0.0 || !w.m.is_finite() { return w.m }
     if w.e > 1023 { return w.m * std.f64.INFINITY }
     if w.e >= -1022 { return w.m * two_to(w.e) }
@@ -422,13 +457,20 @@ priv fn Wide.value(w: Wide) -> f64 {
 }
 
 /// Nothing, even times what is not known.
-priv fn Wide.times(a: Wide, b: Wide) -> Wide {
+fn Wide.times(a: Wide, b: Wide) -> Wide {
     if a.m == 0.0 || b.m == 0.0 { return Wide { m: 0.0, e: 0 } }
     let w = wide(a.m * b.m)
     Wide { m: w.m, e: w.e + a.e + b.e }
 }
 
-priv fn Wide.plus(a: Wide, b: Wide) -> Wide {
+/// By something else than zero.
+fn Wide.over(a: Wide, b: Wide) -> Wide {
+    if a.m == 0.0 { return a }
+    let w = wide(a.m / b.m)
+    Wide { m: w.m, e: w.e + a.e - b.e }
+}
+
+fn Wide.plus(a: Wide, b: Wide) -> Wide {
     if a.m == 0.0 { return Wide { m: if b.m == 0.0 { a.m + b.m } else { b.m }, e: b.e } }
     if b.m == 0.0 { return Wide { m: a.m, e: a.e } }
     let (high, m, low, n) = if a.e >= b.e { (a.e, a.m, b.e, b.m) } else { (b.e, b.m, a.e, a.m) }

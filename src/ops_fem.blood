@@ -410,8 +410,8 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
         species = .Some(fem.Dof.species(primal, dual) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) })
     }
     if conduction && convective { fail a.error(.Unsupported, "CONDUCTION et CONVECTION dans un meme modele") }
-    if orthotropic && (formulation != "MECA" || plastic || !structures.is_empty()) {
-        fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs MECANIQUE ELASTIQUE")
+    if orthotropic && (formulation != "MECA" || plastic || structures.any({ s => !s.is_shell() })) {
+        fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs ou des coques MECANIQUE ELASTIQUE")
     }
     if m.settings.plane == .Axis && structures.any({ s => !s.revolves() }) { fail a.error(.Unsupported, "elements de structure (BARR, POUT, TIMO, COQ4, DKT, COQ3) en MODE AXIS") }
     if convective && formulation != "THER" { fail a.error(.Type, "CONVECTION demande la formulation THERMIQUE") }
@@ -466,7 +466,13 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
     let comps: Vec<str> = []
     let values: Vec<f64> = []
     let offs: Vec<f64> = []
-    m.material_axes(mut a, mut comps, mut values)?
+    // A shell projects the direction on each of its elements.
+    let of_shells = model.zones.all { z => z.orthotropic && z.law.is_shell() }
+    let direction: Option<fem.Direction> = if of_shells { m.shell_direction(mut a)? } else { .None }
+    if !of_shells {
+        m.material_axes(mut a, mut comps, mut values)?
+        if !comps.is_empty() && model.zones.any({ z => z.orthotropic && z.law.is_shell() }) { fail a.error(.Unsupported, "DIRECTION sur un modele qui melange des coques ORTHOTROPE et d'autres elements : un MATE par modele") }
+    }
     for _ in comps { offs.push(0.0) }
     let traction: Option<curve.Curve> = .None
     while a.setting()? is .Some(pair) {
@@ -496,7 +502,7 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
         values.push(v.x)
         offs.push(v.gap())
     }
-    if comps.is_empty() && traction is .None { fail a.error(.Type, "noms et valeurs de proprietes attendus") }
+    if comps.is_empty() && traction is .None && direction is .None { fail a.error(.Type, "noms et valeurs de proprietes attendus") }
     a.distinct(comps)?
     if traction is .Some(c) {
         let young: Option<f64> = .None
@@ -525,9 +531,24 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
                 if comps[i] is "EPAI" | "DIM3" && !(values[i] > 0.0 && values[i].is_finite()) { fail a.error(.Value, "${comps[i]} doit etre strictement positif et fini (valeur : ${values[i]})") }
             }
         }
+        let sheet = z.orthotropic && z.law.is_shell()
+        if sheet { fem.check_sheet(comps, values) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) } }
+        let names = comps.clone()
+        let unsure = offs.clone()
+        let axes: Vec<f64> = []
+        if direction is .Some(d) {
+            axes = fem.shell_axes(m.geo, z, d) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) }
+            for name in fem.MATERIAL_AXES {
+                names.push(name.clone())
+                unsure.push(0.0)
+            }
+        }
         let data: Vec<f64> = []
-        for _ in 0..z.part.count() { data.append_copy(values) }
-        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields: yields || thin || species is .Some(_), species, offs: offs.clone() })
+        for e in 0..z.part.count() {
+            data.append_copy(values)
+            if !axes.is_empty() { for k in 0..6 { data.push(axes[6 * e + k]) } }
+        }
+        zones.push(fem.FieldZone { part: z.part.clone(), comps: names, points: 1, place: .Constant, data, traction: traction.clone(), yields: yields || thin || sheet || species is .Some(_), species, offs: unsure })
     }
     fem.ElementField { zones }
 }
@@ -579,6 +600,40 @@ priv fn Machine.material_axes(m: Machine, mut a: Args, mut comps: Vec<str>, mut 
             values.push(value)
         }
     }
+}
+
+/// `DIRECTION v ('PARALLELE' | 'PERPENDICULAIRE' | 'INCLINE' angle (p))` of a shell: `v`
+/// falls on its plane, and a second vector is read for nothing. The angle, in degrees, is
+/// positive about the normal of each element, or about the side `p` points to.
+priv fn Machine.shell_direction(m: Machine, mut a: Args) -> Option<fem.Direction> fails { fault.Fault } {
+    let at: Option<u64> = .None
+    for i in 0..a.items.len() { if at is .None && a.items[i] is .Word(w) && syntax.four(std.text.ascii_upper_str(w)) == "DIRE" { at = .Some(i) } }
+    let .Some(i) = at else { return .None }
+    let _ = a.items.try_remove(i)
+    let given: Vec<mesh.Vec3> = []
+    while m.vector_at(mut a, i)? is .Some(v) { given.push(v) }
+    if given.is_empty() || given.len() > 2 { fail a.error(.Type, "DIRECTION : un vecteur attendu sur une coque (${given.len()} donnes)") }
+    if !(given[0].most() > 0.0) { fail a.error(.Value, "DIRECTION : vecteur nul") }
+    let word = if i < a.items.len() && a.items[i] is .Word(w) { syntax.four(std.text.ascii_upper_str(w)) } else { "" }
+    if word is "PARA" | "PERP" | "INCL" { let _ = a.items.try_remove(i) }
+    if word == "PERP" { return .Some(fem.Direction { along: given[0], turn: (0.0, 1.0) }) }
+    if word != "INCL" { return .Some(fem.Direction { along: given[0], turn: (1.0, 0.0) }) }
+    let angle: Option<algebra.Number> = if i < a.items.len() { a.items[i].known() } else { .None }
+    let .Some(turned) = angle else { fail a.error(.Type, "INCLINE attend un angle en degres") }
+    // An angle matters beside a full turn, not beside zero.
+    fem.sure(360.0, turned.gap(), "INCLINE")?
+    let _ = a.items.try_remove(i)
+    let turn = turned.x % 360.0 * std.f64.PI / 180.0
+    .Some(fem.Direction { along: given[0], turn: (turn.cos(), turn.sin()), outward: m.vector_at(mut a, i)? })
+}
+
+/// Takes the point at rank `i` of the arguments, if there is one there.
+priv fn Machine.vector_at(m: Machine, mut a: Args, i: u64) -> Option<mesh.Vec3> fails { fault.Fault } {
+    if !(i < a.items.len() && a.items[i] is .Point(_)) { return .None }
+    let .Some(.Point(p)) = a.items.try_remove(i) else { return .None }
+    let v = m.geo.at(p)
+    fem.sure(v.most(), m.geo.blur(p).most(), "DIRECTION")?
+    .Some(v)
 }
 
 /// Unknowns named by a word: one component, or `DEPL` / `ROTA` for all of them.
@@ -838,6 +893,8 @@ pub fn Machine.mechanics(mut m: Machine, op: Operator, mut a: Args) -> Value nee
             if material.zones.is_empty() {
                 if op == .Sigm { fail a.error(.Type, "materiau (MCHAML) attendu") }
                 material = unit_material(model, a)?
+                // The strains of a shell do not depend on its material axes.
+                model = fem.Model { zones: model.zones.map { z => fem.Zone { part: z.part.clone(), law: z.law, space: z.space, plastic: z.plastic, orthotropic: z.orthotropic && !z.law.is_shell() } } }
             }
             .Element(fem.recover(m.geo, model, material, a.nodal()?, op == .Sigm)?)
         },

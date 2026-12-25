@@ -78,3 +78,231 @@ fn orthotropic(space: Space, m: Props) -> Orthotropic fails { fault.Fault } {
     // Stresses along the material axes from those of the mesh.
     Orthotropic { d: flat, through: .Some([a * x * x + b * y * y, a * y * y + b * x * x, 0.0, 2.0 * (a - b) * x * y]) }
 }
+
+// ---------------------------------------------------------------- shells
+
+/// What `DIRECTION` says of a shell: a vector that each element projects on its plane,
+/// then the cosine and sine of the turn from there to material axis 1. The turn is about
+/// the normal of the element, or about the side `outward` is on.
+pub struct Direction { along: mesh.Vec3, turn: (f64, f64), outward: Option<mesh.Vec3> = .None }
+
+/// What `MATE` stores of `DIRECTION`: unit material axes 1 and 2, in the axes of the space.
+pub const MATERIAL_AXES: [str; 6] = ["V1X", "V1Y", "V1Z", "V2X", "V2Y", "V2Z"]
+
+/// `1 - NU12 NU21` is rounding unless this many times it is over 1. No real is exactly 1e-12.
+const LEAST_ENERGY_INVERSE: f64 = 1.0e12
+
+/// Refuses constants of a shell that no material has, among those given: `MATE` may
+/// leave the others to another field.
+pub fn check_sheet(names: Vec<str>, values: Vec<f64>) fails { fault.Fault } {
+    let m = Props { names: names.clone(), values: values.clone() }
+    for i in 0..names.len() {
+        if !values[i].is_finite() { fail fault.of(.Value, "${names[i]} doit etre fini (valeur : ${values[i]})") }
+        if names[i] is "YG1" | "YG2" | "G12" | "G13" | "G23" | "EPAI" | "DIM3" { let _ = m.positive(names[i])? }
+    }
+    if m.find("YG1") is .Some(e1) && m.find("YG2") is .Some(e2) && m.find("NU12") is .Some(nu) { let _ = tightness(e1, e2, nu)? }
+}
+
+/// Components that `MATE` and `CARA` may give a field, whatever its model.
+priv fn storable(name: str) -> bool { (known_property(name) && !(name is "VECT" | "TRAC")) || name is "VX" | "VY" | "VZ" || among(MATERIAL_AXES, name) }
+
+/// The same of what a file says `MATE` made on elements of this shape, axes included.
+pub fn check_kept(shape: mesh.Shape, names: Vec<str>, values: Vec<f64>) fails { fault.Fault } {
+    for name in names { if !storable(name) { fail fault.of(.Value, "propriete '$name' inconnue d'un materiau") } }
+    let axes = names.any { n => among(MATERIAL_AXES, n) }
+    if !axes && !names.any({ n => among(ALONG_AXES, n) }) { return }
+    // The shell these elements may be: of those of one shape, the one that reads the most.
+    let law: Option<(Law, u64)> = match shape { .Seg2 => .Some((.Coq2, 2u64)), .Tri3 => .Some((.Dkt, 3)), .Qua4 => .Some((.Shell, 3)), _ => .None }
+    let .Some((law, dim)) = law else { fail fault.of(.Value, "materiau ORTHOTROPE de coque sur des elements ${shape.name()}") }
+    let zone = Zone { part: mesh.Part { shape, conn: [] }, law, space: Space { dim, plane: .Stress }, orthotropic: true }
+    for i in 0..names.len() {
+        if zone.misfit(names[i]) is .Some(_) || names.slice(0, i).contains(names[i]) { fail fault.of(.Value, "propriete '${names[i]}' repetee ou etrangere a une coque ORTHOTROPE") }
+    }
+    check_sheet(names, values)?
+    if !axes { return }
+    let m = Props { names: names.clone(), values: values.clone() }
+    let one = v3(m.need("V1X")?, m.need("V1Y")?, m.need("V1Z")?)
+    let two = v3(m.need("V2X")?, m.need("V2Y")?, m.need("V2Z")?)
+    for gap in [one.norm() - 1.0, two.norm() - 1.0, one.dot(two)] { if !(gap.abs() < 1.0e-9) { fail fault.of(.Value, "axes d'orthotropie qui ne sont pas deux vecteurs unitaires orthogonaux") } }
+}
+
+/// What may be the material among these fields: all but those at the integration points that
+/// hold no property, which are results.
+pub fn ElementField.without_results(f: ElementField) -> ElementField {
+    ElementField { zones: f.zones.filter { z => z.place != .Gauss || z.comps.any { name => storable(name) } } }
+}
+
+/// `1 - NU12 NU21`, positive for a material that takes energy to strain. `NU12^2 YG2` is
+/// compared with `YG1` without rounding, wherever they are in the range of a float; only
+/// the value returned is rounded.
+priv fn tightness(e1: f64, e2: f64, nu12: f64) -> f64 fails { fault.Fault } {
+    if nu12 == 0.0 { return 1.0 }
+    let (a, b, n) = (wide(e1), wide(e2), wide(nu12))
+    // With digits from 1 to 2, `NU12^2 YG2` is from 1 to 8 and `YG1` is `a.m` times two to `up`.
+    let up = a.e - b.e - 2 * n.e
+    if up > 60 { return 1.0 }
+    let (left, holds) = if up < -4 { (1.0 - n.times(n).times(b).over(a).value(), false) } else {
+        let whole = a.m * two_to(up)
+        let rest = algebra.Exact.of(whole).minus(algebra.Exact.of(n.m).by(n.m).by(b.m))
+        (rest.round() / whole, rest.by(LEAST_ENERGY_INVERSE).minus(algebra.Exact.of(whole)).round() > 0.0)
+    }
+    if !holds { fail fault.of(.Value, "materiau ORTHOTROPE instable : 1 - NU12 NU21 doit depasser 1.E-12 (valeur : $left)") }
+    left
+}
+
+/// Stresses 11 and 22 for the strains 11 and 22 of the material axes: `Q11`, `Q12`, `Q22`.
+/// They, and the quotient of the moduli, may be out of the range of a float when the
+/// stiffness of the shell is not.
+priv fn plane_law(e1: f64, e2: f64, nu12: f64) -> (Wide, Wide, Wide) fails { fault.Fault } {
+    let left = wide(tightness(e1, e2, nu12)?)
+    (wide(e1).over(left), wide(nu12).times(wide(e2)).over(left), wide(e2).over(left))
+}
+
+/// Stiffness of the thickness of a shell about its mean surface: the forces for the strains
+/// there, and the moments for the curvatures. Both are square, of 3 rows, or 2 in `COQ2`.
+struct Section { stretch: Vec<Wide>, bend: Vec<Wide> }
+
+/// The section of thickness `h` of a law of plane stress.
+priv fn section(law: Vec<Wide>, h: f64) -> Section {
+    let t = wide(h)
+    let cube = t.times(t).over(wide(12.0)).times(t)
+    Section { stretch: law.map { q => t.times(q) }, bend: law.map { q => cube.times(q) } }
+}
+
+/// Forces in the first rows of `s`, then moments. `b` gives the strains at the nodes, then the
+/// curvatures; the mean surface is `offset` away. Only what is written in `s` is rounded to a real.
+fn Section.resultants(l: Section, offset: f64, b: Vec<f64>, mut s: Vec<f64>, cols: u64) {
+    let n: u64 = if l.stretch.len() == 9 { 3 } else { 2 }
+    let seen = b.map { x => wide(x) }
+    for k in 0..(n * cols) { seen[k] = seen[k].plus(wide(offset).times(seen[n * cols + k])) }
+    for i in 0..n {
+        for j in 0..cols {
+            let (force, moment) = (wide(0.0), wide(0.0))
+            for k in 0..n {
+                force = force.plus(l.stretch[i * n + k].times(seen[k * cols + j]))
+                moment = moment.plus(l.bend[i * n + k].times(seen[(n + k) * cols + j]))
+            }
+            s[i * cols + j] = force.value()
+            s[(n + i) * cols + j] = moment.value()
+        }
+    }
+}
+
+/// Refuses a stiffness over the largest real, before it makes a stress of no value.
+fn check_stiffness(s: Vec<f64>, law: Law) fails { fault.Fault } {
+    for x in s { if !x.is_finite() { fail fault.of(.Value, "rigidite d'un element ${law.word()} ORTHOTROPE trop grande pour un reel") } }
+}
+
+/// Refuses what no law of an orthotropic shell reads and `MATE` would not have given it:
+/// a constant across the thickness, or a name of no property. Constants of another model
+/// on the same elements are let through.
+priv fn Props.check_names(m: Props, thick: bool) fails { fault.Fault } {
+    for name in m.names {
+        if among(THROUGH_THICKNESS, name) || (!thick && name is "G13" | "G23") || !storable(name) { fail fault.of(.Value, "propriete '$name' etrangere a une coque ORTHOTROPE") }
+    }
+}
+
+/// Cosine and sine, from `one` to `two`, of the projection of `v` on their plane.
+fn laid(v: mesh.Vec3, one: mesh.Vec3, two: mesh.Vec3) -> (f64, f64) fails { fault.Fault } {
+    // Only its direction counts, however long it is.
+    let way = if v.most() > 0.0 { over(v, binade(v.most())) } else { v }
+    let (c, s) = (way.dot(one), way.dot(two))
+    let flat = (c * c + s * s).sqrt()
+    if !(flat > LEAST_SLOPE * way.norm()) { fail fault.of(.Value, "DIRECTION : vecteur nul, ou a moins de 1 degre de la normale d'un element de coque") }
+    (c / flat, s / flat)
+}
+
+priv fn material_axis(m: Props) -> mesh.Vec3 fails { fault.Fault } {
+    if m.find("V1X") is .None { fail fault.of(.Value, "materiau ORTHOTROPE : axes absents, donner 'DIRECTION' dans MATE") }
+    v3(m.need("V1X")?, m.need("V1Y")?, m.need("V1Z")?)
+}
+
+/// Stiffness of an orthotropic shell in the axes of one element.
+struct Sheet {
+    /// Forces 11, 22, 12 for the strains 11, 22 and the angle 12, and the moments.
+    section: Section
+    /// Stresses 13, 23 for their angles (2 x 2), in `COQ4` alone.
+    across: Vec<Wide>
+    /// `G12` times the thickness, which no turn changes: it scales the stiffness about the normal.
+    shear: Wide
+}
+
+fn sheet(f: Frame, m: Props, h: f64, thick: bool) -> Sheet fails { fault.Fault } {
+    m.check_names(thick)?
+    let e1 = m.positive("YG1")?
+    let e2 = m.positive("YG2")?
+    let nu12 = m.need("NU12")?
+    let g12 = wide(m.positive("G12")?)
+    let (q11, q12, q22) = plane_law(e1, e2, nu12)?
+    let (cosine, sine) = laid(material_axis(m)?, f.ex, f.ey)?
+    let (c, s, none) = (wide(cosine), wide(sine), wide(0.0))
+    let q: Vec<Wide> = [q11, q12, none, q12, q22, none, none, none, g12]
+    let (cc, ss, cs) = (c.times(c), s.times(s), c.times(s))
+    // Strains of the material axes from those of the element.
+    let t: Vec<Wide> = [cc, ss, cs, ss, cc, cs.times(wide(-1.0)), cs.times(wide(-2.0)), cs.times(wide(2.0)), cc.plus(ss.times(wide(-1.0)))]
+    let flat = Vec.filled(9, none)
+    for i in 0..3 {
+        for j in i..3 {
+            let sum = none
+            for k in 0..3 { for l in 0..3 { sum = sum.plus(t[k * 3 + i].times(q[k * 3 + l]).times(t[l * 3 + j])) } }
+            flat[i * 3 + j] = sum
+            flat[j * 3 + i] = sum
+        }
+    }
+    let across: Vec<Wide> = []
+    if thick {
+        let g13 = wide(m.positive("G13")?)
+        let g23 = wide(m.positive("G23")?)
+        let both = cs.times(g13.plus(g23.times(wide(-1.0))))
+        across = [cc.times(g13).plus(ss.times(g23)), both, both, ss.times(g13).plus(cc.times(g23))]
+    }
+    Sheet { section: section(flat, h), across, shear: g12.times(wide(h)) }
+}
+
+/// Plane stress in a `COQ2`: the modulus along the line and the contraction across it under
+/// a traction along it, which may be out of the range of a float when the strain across is not.
+/// Orthotropic, also the stiffness along the line and across it.
+struct Strip { e: f64, nu: Wide, section: Option<Section> = .None }
+
+/// No unknown turns or slides out of the plane, so a material axis is along the line or
+/// across it; a helix would twist the shell. `thin`: no stress across the plane.
+fn strip(f: Frame, m: Props, h: f64, thin: bool) -> Strip fails { fault.Fault } {
+    m.check_names(false)?
+    let e1 = m.positive("YG1")?
+    let e2 = m.positive("YG2")?
+    let nu12 = m.need("NU12")?
+    let (q11, q12, q22) = plane_law(e1, e2, nu12)?
+    if m.find("G12") is .Some(_) { let _ = m.positive("G12")? }
+    let (c, s) = laid(material_axis(m)?, f.ex, v3(0.0, 0.0, 1.0))?
+    if !right_angle(c, s) { fail oblique() }
+    let (e, nu, along, other) = if s.abs() < 0.5 { (e1, wide(nu12), q11, q22) } else { (e2, wide(nu12).times(wide(e2)).over(wide(e1)), q22, q11) }
+    if !thin { return Strip { e, nu, section: .Some(section([along, q12, q12, other], h)) } }
+    let (none, t) = (wide(0.0), wide(h))
+    let plane = wide(e).times(t)
+    Strip { e, nu, section: .Some(Section { stretch: [plane, none, none, none], bend: [plane.times(t).times(t).over(wide(12.0)), none, none, none] }) }
+}
+
+priv fn right_angle(c: f64, s: f64) -> bool { std.f64.min(c.abs(), s.abs()) < 1.0e-9 }
+priv fn oblique() -> fault.Fault { fault.of(.Unsupported, "COQ2 ORTHOTROPE : premiere direction oblique, ni le long de la ligne ni en travers") }
+
+/// Unit material axes 1 and 2 of each element of a shell: `V1X` to `V2Z`, one row each.
+pub fn shell_axes(g: mesh.Geometry, z: Zone, d: Direction) -> Vec<f64> fails { fault.Fault } {
+    let out: Vec<f64> = []
+    for e in 0..z.part.count() {
+        let x = node_points(g, z.part, e)
+        let line = z.law == .Coq2
+        let f = match z.law { .Coq2 => line_frame(z, x)?, .Shell => facet_frame(x)?, _ => triangle_frame(x)? }
+        // The plane tangent to the shell, then its normal.
+        let (one, two) = if line { (f.ex, v3(0.0, 0.0, 1.0)) } else { (f.ex, f.ey) }
+        let normal = one.cross(two)
+        let (c, s) = laid(d.along, one, two)?
+        let (turned, up) = d.turn
+        if line && !right_angle(turned, up) { fail oblique() }
+        // Seen from the other side, the turn is the other way. A line has only right angles.
+        if !line && d.outward is .Some(side) { up *= Aim.Along(side).side(normal, x) catch { fault.Fault { .. } => fail fault.of(.Value, "INCLINE : normale nulle, ou a moins de 1 degre du plan d'un element") } }
+        let first = one.times(c * turned - s * up).plus(two.times(s * turned + c * up))
+        let second = normal.cross(first)
+        out.append_copy([first.x, first.y, first.z, second.x, second.y, second.z])
+    }
+    out
+}

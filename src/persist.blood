@@ -373,7 +373,7 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, place_rank(z.place))
                 put_reals(mut out, z.data)
                 put_reals(mut out, z.offs)
-                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields or that of a thin shell, then with the
+                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields or that of a thin or orthotropic shell, then with the
                 // names of a species: 3 its material, 4 a field computed from it.
                 match z.traction {
                     .None => {
@@ -827,6 +827,8 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
             if name is "SIGY" | "EPAI" | "DIM3" && !(data[k] > 0.0) { fail r.bad("MCHAML : $name doit etre strictement positif") }
             if name == "H" && !(data[k] >= 0.0) { fail r.bad("MCHAML : H doit etre positif ou nul") }
         }
+        let width = comps.len()
+        for k in 0..(part.count() * points) { fem.check_kept(part.shape, comps, data.slice(k * width, (k + 1) * width).map { x => x }) catch { fault.Fault { msg, .. } => fail r.bad("MCHAML : $msg") } }
     }
     fem.FieldZone { part, comps, points, place, data, traction, yields, species, offs }
 }

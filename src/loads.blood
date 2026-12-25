@@ -311,7 +311,7 @@ pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, s
                     }
                 }
             }
-            let points = stations(z, rule, node_points(g, z.part, e), props_at(constants, e), .Integrate)?
+            let points = strain_stations(z, rule, node_points(g, z.part, e), props_at(constants, e), .Integrate)?
             for q in 0..points.len() {
                 for r in 0..names.len() {
                     // Plane stress: nothing works across the thickness.
