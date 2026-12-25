@@ -289,6 +289,9 @@ pub struct Geometry {
     origins: Map<u64, Origin>
     /// Tags handed out so far.
     minted: u64 = 0
+    /// The flux of each species of `MODE DIFFUSION`, by the name of its unknown. Where
+    /// points merge, only these names tell a load, which adds up, from a value.
+    pub fluxes: Map<str, str> = Map.new()
 }
 
 /// How far each coordinate of a point may be, in steps of `STEP` times that coordinate.

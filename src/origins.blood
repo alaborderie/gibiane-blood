@@ -14,7 +14,7 @@ struct Share<T> { base: T, value: f64, blur: f64 }
 
 /// The transient of `conduct`, for each origin alone. `late` adds up what is not known
 /// of the time steps, relative to them. `held` counts the reals of `all`.
-struct Origins { g: mesh.Geometry, n: Numbering, supports: Stiffness, loads: Loads, outside: Vec<NodalField>, moments: algebra.Reals, theta: f64, capacity: Vec<Block>, conduction: Vec<Block>, all: Vec<Origin> = [], held: u64 = 0, begun: bool = false, done: u64 = 0, late: f64 = 0.0 }
+struct Origins { dof: Dof, g: mesh.Geometry, n: Numbering, supports: Stiffness, loads: Loads, outside: Vec<NodalField>, moments: algebra.Reals, theta: f64, capacity: Vec<Block>, conduction: Vec<Block>, all: Vec<Origin> = [], held: u64 = 0, begun: bool = false, done: u64 = 0, late: f64 = 0.0 }
 
 /// The rounding of a computed number, relative to it, with room for many operations.
 /// Numbers known better than this go together: each of the others may be off alone.
@@ -107,13 +107,13 @@ priv fn Origins.unit(o: Origins, item: u64) -> (Vec<f64>, Vec<f64>) fails { faul
     l.history.xs.push(algebra.Number.of(0.0))
     l.history.ys.push(algebra.Number.of(1.0))
     let alone = Loads { items: [l.clone()] }
-    if l.kind == "TIMP" {
-        let held = o.n.held(o.g, o.supports, alone.imposed(o.g, "TIMP", o.moments.at(0))?, "PASAPAS")?
+    if is_imposed(l.kind) {
+        let held = o.n.held(o.g, o.supports, alone.imposed(o.g, l.kind, o.moments.at(0))?, "PASAPAS")?
         return (held.map { f => match f { .Some(x) => x.value, .None => 0.0 } }, held.map { f => match f { .Some(x) => x.blur, .None => 0.0 } })
     }
     let rank: u64 = 0
     for k in 0..item { if o.loads.items[k].kind == "TECO" { rank += 1 } }
-    let heat = alone.heat(o.g, o.n, if l.kind == "TECO" { [o.outside[rank].clone()] } else { [] }, o.moments.at(0))?
+    let heat = alone.heat(o.dof, o.g, o.n, if l.kind == "TECO" { [o.outside[rank].clone()] } else { [] }, o.moments.at(0))?
     (heat.values.clone(), heat.blurs.clone())
 }
 
@@ -123,7 +123,7 @@ priv fn Origins.begin(mut o: Origins, t: Vec<f64>, off: Vec<f64>) fails { fault.
     o.begun = true
     for s in o.places(t, off)? { o.add(false, s.base, [], s.value, s.blur)? }
     for item in 0..o.loads.items.len() {
-        let imposes = o.loads.items[item].kind == "TIMP"
+        let imposes = is_imposed(o.loads.items[item].kind)
         let (values, blurs) = o.unit(item)?
         if values.all({ x => x == 0.0 }) && blurs.all({ x => x == 0.0 }) { continue }
         let factors = o.factors(o.loads.items[item])?

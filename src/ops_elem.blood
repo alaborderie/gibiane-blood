@@ -214,10 +214,10 @@ priv fn Machine.field_by_hand(m: Machine, mut a: Args) -> fem.NodalField fails {
     if a.opt_words() is .Some(names) {
         let values = a.reals()?
         if values.len() > names.len() { fail a.error(.Value, "${values.len()} valeurs pour ${names.len()} composantes") }
-        for i in 0..names.len() { pairs.push((std.text.ascii_upper_str(names[i]), .Real(if i < values.len() { values.at(i) } else { algebra.Number.of(0.0) }))) }
+        for i in 0..names.len() { pairs.push((std.text.ascii_upper_str(names[i]).trim().clone(), .Real(if i < values.len() { values.at(i) } else { algebra.Number.of(0.0) }))) }
     } else {
         let count: Option<i64> = if !a.items.is_empty() && a.items[0] is .Int(_) { a.opt_int() } else { .None }
-        while a.setting()? is .Some(pair) { pairs.push(pair) }
+        while a.setting()? is .Some(pair) { pairs.push((pair.0.trim().clone(), pair.1)) }
         if count is .Some(n) && n != pairs.len().to_i64() { fail a.error(.Value, "$n composantes annoncees, ${pairs.len()} donnees") }
     }
     if pairs.is_empty() { fail a.error(.Type, "composante et valeur attendues") }

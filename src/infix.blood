@@ -177,10 +177,11 @@ priv fn add_elements(op: syntax.Infix, a: fem.ElementField, b: fem.ElementField)
         let host: Option<u64> = .None
         for j in 0..b.zones.len() {
             let q = b.zones[j].clone()
-            if !used[j] && host is .None && q.part == z.part && q.points == z.points && q.place == z.place && same_names(z.comps, q.comps) { host = .Some(j) }
+            if !used[j] && host is .None && q.part == z.part && q.points == z.points && q.place == z.place && (q.species == z.species || q.species is .None || z.species is .None) && same_names(z.comps, q.comps) { host = .Some(j) }
         }
         let .Some(j) = host else { fail unlike(op) }
         used[j] = true
+        if z.species is .None { z.species = b.zones[j].species }
         if z.traction is .Some(_) || b.zones[j].traction is .Some(_) { fail fault.of(.Value, "'${op.symbol()}' entre des materiaux qui portent une courbe TRAC") }
         let width = z.comps.len()
         let (own, others) = (z.sizes(), b.zones[j].sizes())

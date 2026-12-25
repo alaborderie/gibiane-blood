@@ -107,22 +107,23 @@ priv fn Machine.new_table(mut m: Machine, move content: Map<Key, Value>) -> Valu
 }
 
 /// `CHAR 'MECA' field curve`
-pub fn loading(mut a: Args) -> Value fails { fault.Fault } {
+pub fn loading(g: mesh.Geometry, mut a: Args) -> Value fails { fault.Fault } {
     let word = a.word()?
-    let kind = syntax.four(std.text.ascii_upper_str(word))
+    let kind = syntax.four(std.text.ascii_upper_str(word.trim()))
     if kind == "T" { kind = "THER" }
-    if !(kind is "MECA" | "DIMP" | "THER" | "TECO" | "Q" | "FLUX" | "TIMP") {
-        fail a.error(.Unsupported, "chargement '$word' (disponibles : MECA, DIMP, THER, TECO, Q, FLUX, TIMP)")
-    }
     let field = a.nodal()?
+    // The flux of a species is told by the field, which holds that component alone.
+    if !fem.is_loading(g.fluxes, kind, field) {
+        fail a.error(.Unsupported, "chargement '$word' (disponibles : MECA, DIMP, THER, TECO, Q, FLUX, TIMP, CIMP, ou le flux d'un modele DIFFUSION pour un CHPOINT de cette seule composante)")
+    }
     let .Some(e) = a.opt_evolution() else { fail a.error(.Type, "EVOLUTIO attendu") }
     if e.curves.len() != 1 { fail a.error(.Value, "EVOLUTIO a une seule courbe attendue") }
     let history = e.curves[0].clone()
     check_curve(history.xs, history.ys, a)?
-    if kind is "DIMP" | "TIMP" {
+    if fem.is_imposed(kind) {
         for p in field.parts { if p.comp != fem.IMPOSED { fail a.error(.Type, "'$word' attend un CHPOINT issu de DEPI") } }
     } else {
-        for p in field.parts { if p.comp == fem.IMPOSED { fail a.error(.Type, "valeurs imposees (DEPI) a donner par DIMP ou TIMP") } }
+        for p in field.parts { if p.comp == fem.IMPOSED { fail a.error(.Type, "valeurs imposees (DEPI) a donner par DIMP, TIMP ou CIMP") } }
     }
     .Loads(fem.Loads { items: [fem.Loading { kind, field, history }] })
 }
@@ -130,12 +131,24 @@ pub fn loading(mut a: Args) -> Value fails { fault.Fault } {
 const MAX_STEPS: u64 = 100_000
 
 /// Data `PASAPAS` reads, then the tables it writes.
-const STEP_DATA: [str; 8] = ["SOUSTYPE", "MODELE", "CARACTERISTIQUES", "CHARGEMENT", "TEMPS_CALCULES", "BLOCAGES_MECANIQUES", "BLOCAGES_THERMIQUES", "RELAXATION_THETA"]
-const STEP_RESULTS: [str; 7] = ["TEMPS", "TEMPERATURES", "DEPLACEMENTS", "CONTRAINTES", "VARIABLES_INTERNES", "DEFORMATIONS_INELASTIQUES", "REACTIONS"]
+const STEP_DATA: [str; 12] = ["SOUSTYPE", "MODELE", "CARACTERISTIQUES", "CHARGEMENT", "TEMPS_CALCULES", "BLOCAGES_MECANIQUES", "BLOCAGES_THERMIQUES", "BLOCAGES_DIFFUSIONS", "RELAXATION_THETA", "CTOL", "CONDUCTIVITE_CONSTANTE", "CAPACITE_CONSTANTE"]
+const STEP_RESULTS: [str; 9] = ["TEMPS", "TEMPERATURES", "CONCENTRATIONS", "REACTIONS_DIFFUSIONS", "DEPLACEMENTS", "CONTRAINTES", "VARIABLES_INTERNES", "DEFORMATIONS_INELASTIQUES", "REACTIONS"]
 
 priv fn listed(names: [str], name: str) -> bool {
     for n in names { if n == name { return true } }
     false
+}
+
+/// Refuses a table of results that is the table of data itself, or that of other results:
+/// writing one would erase the other.
+priv fn Machine.check_apart(m: Machine, t: u64, a: Args) fails { fault.Fault } {
+    let owner: Map<u64, str> = Map.new()
+    for name in STEP_RESULTS {
+        let .Some(.Table(at)) = m.entry(t, name) else { continue }
+        if at == t { fail a.error(.Value, "indice '$name' : c'est la table donnee a PASAPAS elle-meme, une table de resultats distincte est attendue") }
+        if owner.lookup(at) is .Some(other) { fail a.error(.Value, "indices '$other' et '$name' : meme table pour deux resultats") }
+        owner.insert(at, name.clone())
+    }
 }
 
 priv fn Machine.entry(m: Machine, t: u64, name: str) -> Option<Value> { m.tables[t].lookup(.Word(name.clone())) }
@@ -161,6 +174,129 @@ priv fn Machine.record(mut m: Machine, t: u64, name: str, move values: Vec<Value
     m.tables[t].insert(.Word(name.clone()), made)
 }
 
+/// The supports of the scalars `all`; none may hold anything else.
+priv fn Machine.scalar_supports(m: Machine, t: u64, name: str, all: Vec<fem.Dof>, a: Args) -> Vec<fem.Constraint> fails { fault.Fault } {
+    let k = m.supports(t, name, a)?
+    for c in k.constraints { if !all.contains(c.dof) { fail a.error(.Value, "indice '$name' : inconnue ${c.dof.primal()} absente du modele") } }
+    k.constraints.clone()
+}
+
+/// The table of results `name`, and its field at the first time, if any.
+priv fn Machine.started(m: Machine, t: u64, name: str, a: Args) -> (Option<u64>, Option<fem.NodalField>) fails { fault.Fault } {
+    let history = m.entry(t, name)
+    if history is .None { return (.None, .None) }
+    let .Some(.Table(content)) = history else { fail absent(a, name, "TABLE", history) }
+    let start = m.tables[content].lookup(.Int(0))
+    if start is .None { return (.Some(content), .None) }
+    let .Some(.Nodal(f)) = start else { fail absent(a, "$name . 0", "CHPOINT", start) }
+    (.Some(content), .Some(f.clone()))
+}
+
+/// `CTOL`: a tolerance on concentrations, one for all or one per point. The problem is
+/// linear and solved to the last digits, so that it is met whatever it is.
+priv fn Machine.check_tolerance(m: Machine, t: u64, species: Vec<fem.Dof>, a: Args) fails { fault.Fault } {
+    let given = m.entry(t, "CTOL")
+    if given is .None { return }
+    let values: Vec<f64> = []
+    if given is .Some(.Nodal(f)) {
+        for p in f.parts {
+            if !(species.any { d => d.primal() == p.comp }) { fail a.error(.Type, "indice 'CTOL' : composante '${p.comp}' absente du modele") }
+            values.append_copy(p.values)
+        }
+        if values.is_empty() { fail a.error(.Value, "indice 'CTOL' : champ vide") }
+    } else {
+        let number: Option<algebra.Number> = match given { .Some(v) => v.known(), .None => .None }
+        let .Some(x) = number else { fail absent(a, "CTOL", "FLOTTANT ou CHPOINT", given) }
+        values.push(x.x)
+    }
+    for x in values { if !(x > 0.0 && x.is_finite()) { fail a.error(.Value, "CTOL doit etre strictement positif et fini (valeur : $x)") } }
+}
+
+/// A matrix given in the table, none when the entry is absent.
+priv fn Machine.matrix(m: Machine, t: u64, name: str, a: Args) -> fem.Stiffness fails { fault.Fault } {
+    let got = m.entry(t, name)
+    if got is .None { return fem.Stiffness { blocks: [], constraints: [] } }
+    let .Some(.Stiffness(k)) = got else { fail absent(a, name, "RIGIDITE", got) }
+    k.clone()
+}
+
+/// `PASAPAS` for heat, species, or both.
+priv fn Machine.spread_out(mut m: Machine, t: u64, model: fem.Model, material: fem.ElementField, loads: fem.Loads, moments: algebra.Reals, a: Args) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let species = model.scalars()
+    let hot = species.contains(.T)
+    species.retain { d => d.is_species() }
+    let what = if species.is_empty() { "THERMIQUE" } else { "DIFFUSION" }
+    let foreign: Vec<str> = ["BLOCAGES_MECANIQUES"]
+    if species.is_empty() { for name in ["BLOCAGES_DIFFUSIONS", "CTOL", "CONCENTRATIONS"] { foreign.push(name.clone()) } }
+    if !hot { for name in ["BLOCAGES_THERMIQUES", "TEMPERATURES"] { foreign.push(name.clone()) } }
+    for name in foreign { if m.entry(t, name) is .Some(_) { fail a.error(.Type, "$name donne a un calcul $what") } }
+
+    let supports = fem.Stiffness { blocks: [], constraints: m.scalar_supports(t, "BLOCAGES_THERMIQUES", [fem.Dof.T], a)? }
+    supports.constraints.append_copy(m.scalar_supports(t, "BLOCAGES_DIFFUSIONS", species, a)?)
+    m.check_tolerance(t, species, a)?
+    let theta: Option<f64> = .None
+    let relaxation = m.entry(t, "RELAXATION_THETA")
+    if relaxation is .Some(v) {
+        let .Some(given) = v.known() else { fail absent(a, "RELAXATION_THETA", "FLOTTANT", relaxation) }
+        let x = given.x
+        fem.sure(x, given.gap(), "RELAXATION_THETA")?
+        // Below one half the scheme is only stable for small steps.
+        if !(x >= 0.5 && x <= 1.0) { fail a.error(.Value, "RELAXATION_THETA doit etre compris entre 0.5 et 1 (valeur : $x)") }
+        theta = .Some(x)
+    }
+    let (warm, first) = m.started(t, "TEMPERATURES", a)?
+    if hot {
+        if warm is .None { fail absent(a, "TEMPERATURES", "TABLE", .None) }
+        if first is .None { fail absent(a, "TEMPERATURES . 0", "CHPOINT", .None) }
+    }
+    let (spread, begun) = m.started(t, "CONCENTRATIONS", a)?
+    let initial = fem.NodalField { parts: [] }
+    if first is .Some(f) { for p in f.parts { if p.comp == "T" { initial.parts.push(p.clone()) } } }
+    if hot && initial.parts.is_empty() { fail a.error(.Type, "indice 'TEMPERATURES . 0' : CHPOINT de composante T attendu") }
+    if begun is .Some(f) {
+        for p in f.parts {
+            if !(species.any { d => d.primal() == p.comp }) { fail a.error(.Type, "indice 'CONCENTRATIONS . 0' : composante '${p.comp}' absente du modele") }
+            initial.parts.push(p.clone())
+        }
+    }
+    let done = fem.transport(m.geo, fem.Transport { model: model.clone(), material: material.clone(), supports, loads: loads.clone(), initial, conductivity: m.matrix(t, "CONDUCTIVITE_CONSTANTE", a)?, capacity: m.matrix(t, "CAPACITE_CONSTANTE", a)?, theta }, moments)?
+
+    // Each table keeps the species together, at every time from the first.
+    if hot {
+        let heat = done.filter { x => x.dof == .T }
+        let values: Vec<Value> = if first is .Some(f) { [.Nodal(f)] } else { [] }
+        for x in heat { for f in x.values { values.push(.Nodal(f.clone())) } }
+        m.fill(t, "TEMPERATURES", warm, values)
+    }
+    if species.is_empty() { return }
+    let moved = done.filter { x => x.dof != .T }
+    let values: Vec<Value> = []
+    let reactions: Vec<Value> = []
+    for i in 0..moments.len() {
+        let (now, held) = (fem.NodalField { parts: [] }, fem.NodalField { parts: [] })
+        for x in moved {
+            for p in (if i == 0 { x.initial.clone() } else { x.values[i - 1].clone() }).parts { now.parts.push(p.clone()) }
+            for p in (if i == 0 { x.held.clone() } else { x.reactions[i - 1].clone() }).parts { held.parts.push(p.clone()) }
+        }
+        values.push(.Nodal(now))
+        reactions.push(.Nodal(held))
+    }
+    m.fill(t, "CONCENTRATIONS", spread, values)
+    m.record(t, "REACTIONS_DIFFUSIONS", reactions)
+}
+
+/// The same as `record`, in the table given when there was one: it loses the times of an
+/// earlier run.
+priv fn Machine.fill(mut m: Machine, t: u64, name: str, into: Option<u64>, move values: Vec<Value>) {
+    let .Some(at) = into else {
+        m.record(t, name, values)
+        return
+    }
+    let content: Map<Key, Value> = Map.new()
+    for i in 0..values.len() { content.insert(.Int(i.to_i64()), values[i].clone()) }
+    m.tables[at] = content
+}
+
 /// `PASAPAS tab;` computes every time of `TEMPS_CALCULES` and writes the results
 /// in the table it was given. Nothing is written when it fails.
 pub fn Machine.march(mut m: Machine, mut a: Args) needs { std.tasks.Tasks } fails { fault.Fault } {
@@ -171,6 +307,7 @@ pub fn Machine.march(mut m: Machine, mut a: Args) needs { std.tasks.Tasks } fail
             _ => fail a.error(.Unsupported, "indice de la table qui n'est pas un MOT"),
         }
     }
+    m.check_apart(t, a)?
     let law = m.entry(t, "MODELE")
     let .Some(.Model(model)) = law else { fail absent(a, "MODELE", "MMODEL", law) }
     let constants = m.entry(t, "CARACTERISTIQUES")
@@ -187,36 +324,15 @@ pub fn Machine.march(mut m: Machine, mut a: Args) needs { std.tasks.Tasks } fail
     if times.is_empty() { fail a.error(.Value, "TEMPS_CALCULES est vide") }
     if times.len() > MAX_STEPS { fail a.error(.Limit, "plus de $MAX_STEPS temps a calculer") }
     for i in 1..times.len() { if !(times[i] > times[i - 1]) { fail a.error(.Value, "TEMPS_CALCULES doit croitre strictement (${times[i - 1]} puis ${times[i]})") } }
-    let thermal: u64 = 0
-    for z in model.zones { if z.law.is_thermal() { thermal += 1 } }
+    let scalar: u64 = 0
+    for z in model.zones { if z.law.is_scalar() { scalar += 1 } }
     if model.zones.is_empty() { fail a.error(.Value, "modele vide") }
-    if thermal > 0 && thermal < model.zones.len() { fail a.error(.Unsupported, "modeles THERMIQUE et MECANIQUE dans un meme calcul") }
+    if scalar > 0 && scalar < model.zones.len() { fail a.error(.Unsupported, "modele MECANIQUE avec THERMIQUE ou DIFFUSION dans un meme calcul") }
 
-    if thermal > 0 {
-        if m.entry(t, "BLOCAGES_MECANIQUES") is .Some(_) { fail a.error(.Type, "BLOCAGES_MECANIQUES donnes a un calcul THERMIQUE") }
-        let supports = m.supports(t, "BLOCAGES_THERMIQUES", a)?
-        let theta = 0.5
-        let relaxation = m.entry(t, "RELAXATION_THETA")
-        if relaxation is .Some(v) {
-            let .Some(given) = v.known() else { fail absent(a, "RELAXATION_THETA", "FLOTTANT", relaxation) }
-            let x = given.x
-            fem.sure(x, given.gap(), "RELAXATION_THETA")?
-            // Below one half the scheme is only stable for small steps.
-            if !(x >= 0.5 && x <= 1.0) { fail a.error(.Value, "RELAXATION_THETA doit etre compris entre 0.5 et 1 (valeur : $x)") }
-            theta = x
-        }
-        let history = m.entry(t, "TEMPERATURES")
-        let .Some(.Table(warm)) = history else { fail absent(a, "TEMPERATURES", "TABLE", history) }
-        let start = m.tables[warm].lookup(.Int(0))
-        let .Some(.Nodal(initial)) = start else { fail absent(a, "TEMPERATURES . 0", "CHPOINT", start) }
-        let fields = fem.conduct(m.geo, model, material, supports, loads, initial, moments, theta)?
-        // The same table, without the times of an earlier run.
-        let content: Map<Key, Value> = Map.new()
-        content.insert(.Int(0), .Nodal(initial.clone()))
-        m.tables[warm] = content
-        for i in 0..fields.len() { m.tables[warm].insert(.Int(i.to_i64() + 1), .Nodal(fields[i].clone())) }
+    if scalar > 0 {
+        m.spread_out(t, model, material, loads, moments, a)?
     } else {
-        for name in ["BLOCAGES_THERMIQUES", "RELAXATION_THETA", "TEMPERATURES"] {
+        for name in ["BLOCAGES_THERMIQUES", "BLOCAGES_DIFFUSIONS", "RELAXATION_THETA", "CTOL", "CONDUCTIVITE_CONSTANTE", "CAPACITE_CONSTANTE", "TEMPERATURES", "CONCENTRATIONS"] {
             if m.entry(t, name) is .Some(_) { fail a.error(.Type, "$name donne a un calcul MECANIQUE") }
         }
         if m.entry(t, "DEPLACEMENTS") is .Some(_) && m.entry(t, "TEMPS") is .None { fail a.error(.Unsupported, "etat initial donne par DEPLACEMENTS") }

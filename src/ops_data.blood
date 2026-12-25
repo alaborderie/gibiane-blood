@@ -700,7 +700,7 @@ priv fn extracted(mut a: Args) -> Value fails { fault.Fault } {
                 for k in 0..(z.part.count() * z.points) {
                     for c in columns { data.push(z.data[k * z.comps.len() + c]) }
                 }
-                zones.push(fem.FieldZone { part: z.part.clone(), comps, points: z.points, place: z.place, data, offs: columns.map { c => z.off(c) } })
+                zones.push(fem.FieldZone { part: z.part.clone(), comps, points: z.points, place: z.place, data, species: z.species, offs: columns.map { c => z.off(c) } })
             }
             .Element(fem.ElementField { zones })
         },
@@ -854,7 +854,7 @@ priv fn Machine.extract_from(m: Machine, source: Value, mut a: Args) -> Value fa
         .Ints(xs) => .Int(xs[a.index(xs.len())?]),
         .Words(xs) => .Word(xs[a.index(xs.len())?].clone()),
         .Nodal(f) => {
-            let comp = a.word()?
+            let comp = a.word()?.trim().clone()
             // `'VALE' comp` is the list form; a lone `'VALE'` names a component.
             let listed = syntax.four(std.text.ascii_upper_str(comp)) == "VALE" && a.items.any { v => v is .Word(_) }
             if listed { return m.field_values(f, mut a)? }
@@ -878,7 +878,7 @@ priv fn Machine.extract_from(m: Machine, source: Value, mut a: Args) -> Value fa
             }
         },
         .Element(f) => {
-            let comp = a.word()?
+            let comp = a.word()?.trim().clone()
             let zone = a.index(f.zones.len())?
             let z = f.zones[zone].clone()
             let element = a.index(z.part.count())?

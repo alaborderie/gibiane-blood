@@ -190,7 +190,7 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
         },
         .Sour | .Flux | .Conv | .Capa | .Mass | .Thet | .Bsig => [m.physics(op, mut a)?],
         .Vibr => [m.vibrations(mut a)?],
-        .Char => [loading(mut a)?],
+        .Char => [loading(m.geo, mut a)?],
         .Pasa => {
             m.march(mut a)?
             []

@@ -1,0 +1,234 @@
+/// The unknowns of `MODE DIFFUSION`: one scalar per species, under the name `INCO`
+/// gives it, with the name of its flux. A name is packed in the number of its unknown,
+/// so that no two species ever share a place in a matrix.
+namespace fem
+
+/// A digit of a packed name; the first stands for no character at all.
+const SIGNS: str = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const BASE: u64 = 37
+/// The notice leaves two characters to the unknown, whose gradient is `CO,X`, and
+/// `CHAR` knows a flux by a word of four.
+const PRIMAL_SIZE: u64 = 2
+const DUAL_SIZE: u64 = 4
+/// `BASE ** DUAL_SIZE`: where the name of the unknown starts, beside that of its flux.
+const DUALS: u64 = 1_874_161
+
+/// Names `INCO` may not take besides the unknowns and loads of mechanics and heat.
+const TAKEN: [str; 11] = ["LX", "FLX", "SCAL", "MECA", "DIMP", "THER", "TECO", "FLUX", "TIMP", "CIMP", "DEPL"]
+
+/// The kinds `CHAR` always knows. A flux of a species has the name of its component.
+const LOADINGS: [str; 8] = ["MECA", "DIMP", "THER", "TECO", "Q", "FLUX", "TIMP", "CIMP"]
+
+/// The unknown and flux of a species when `INCO` is not given.
+pub const CONCENTRATION: str = "CO"
+
+priv fn sign_of(c: u8) -> Option<u64> {
+    for i in 1..BASE { if SIGNS.byte(i) == c { return .Some(i) } }
+    .None
+}
+
+priv fn packed(name: str, size: u64) -> Option<u64> {
+    if name.is_empty() || name.len() > size { return .None }
+    let out: u64 = 0
+    for i in 0..size {
+        out *= BASE
+        if i < name.len() { out += sign_of(name.byte(i)) ?? return .None }
+    }
+    .Some(out)
+}
+
+priv fn unpacked(code: u64, size: u64) -> str {
+    let digits: Vec<u64> = []
+    let left = code
+    for _ in 0..size {
+        digits.push(left % BASE)
+        left /= BASE
+    }
+    let out = ""
+    for k in 0..size {
+        let i = digits[size - 1 - k]
+        if i > 0 { out.push(SIGNS[i..(i + 1)]) }
+    }
+    out
+}
+
+fn primal_name(code: u64) -> str { unpacked(code / DUALS, PRIMAL_SIZE) }
+fn dual_name(code: u64) -> str { unpacked(code % DUALS, DUAL_SIZE) }
+
+priv fn is_taken(name: str) -> bool {
+    for w in TAKEN { if w == name { return true } }
+    Dof.from_primal(name) is .Some(_) || Dof.from_dual(name) is .Some(_)
+}
+
+/// The unknown `primal`, whose flux is `dual`.
+pub fn Dof.species(primal: str, dual: str) -> Dof fails { fault.Fault } {
+    let .Some(p) = packed(primal, PRIMAL_SIZE) else { fail fault.of(.Value, "INCO : nom d'inconnue '$primal' ($PRIMAL_SIZE majuscules ou chiffres au plus attendus)") }
+    let .Some(d) = packed(dual, DUAL_SIZE) else { fail fault.of(.Value, "INCO : nom de flux '$dual' ($DUAL_SIZE majuscules ou chiffres au plus attendus)") }
+    for name in [primal.clone(), dual.clone()] { if is_taken(name) { fail fault.of(.Value, "INCO : nom '$name' reserve") } }
+    if primal == dual { fail fault.of(.Value, "INCO : meme nom '$primal' pour l'inconnue et son flux") }
+    Dof.Named(p * DUALS + d)
+}
+
+pub fn Dof.is_species(d: Dof) -> bool { d is .Named(_) }
+
+/// Adds a species to those of the run, by unknown. `BLOQ` names the unknown alone, and
+/// a field its component alone: each has to stand for one species only.
+pub fn enlist(mut fluxes: Map<str, str>, d: Dof) fails { fault.Fault } {
+    let (primal, dual) = (d.primal(), d.dual())
+    for known in fluxes.keys_view() {
+        let flux = fluxes.lookup(known) ?? ""
+        if known == primal && flux == dual { return }
+        if known == primal { fail fault.of(.Value, "INCO : l'inconnue '$primal' a deja le flux '$flux', pas '$dual'") }
+        if flux == dual { fail fault.of(.Value, "INCO : le flux '$dual' est deja celui de l'inconnue '$known'") }
+        if flux == primal || known == dual { fail fault.of(.Value, "INCO : '${if flux == primal { primal } else { dual }}' nommerait une inconnue et un flux") }
+    }
+    fluxes.insert(primal, dual)
+}
+
+/// The species of that unknown, if a model of the run has it.
+pub fn species_of(g: mesh.Geometry, primal: str) -> Option<Dof> {
+    let .Some(dual) = g.fluxes.lookup(primal) else { return .None }
+    try { .Some(Dof.species(primal, dual)?) } catch { fault.Fault { .. } => .None }
+}
+
+/// The species whose unknown or flux has the name of a component, if the run has one.
+pub fn species_with(g: mesh.Geometry, comp: str) -> Option<Dof> {
+    for known in g.fluxes.keys_view() { if known == comp || g.fluxes.lookup(known) == .Some(comp.clone()) { return species_of(g, known) } }
+    .None
+}
+
+/// Whether one of these species, by unknown, has that flux.
+priv fn has_flux(fluxes: Map<str, str>, name: str) -> bool {
+    for known in fluxes.keys_view() { if fluxes.lookup(known) is .Some(flux) && flux == name { return true } }
+    false
+}
+
+/// Whether a component is a load, which adds up where points merge.
+fn is_load(g: mesh.Geometry, comp: str) -> bool { Dof.from_dual(comp) is .Some(_) || has_flux(g.fluxes, comp) }
+
+/// Whether `CHAR` takes `kind` for this field: a kind it always knows, or the flux of
+/// one of the species `fluxes`, which the field then holds and nothing else.
+pub fn is_loading(fluxes: Map<str, str>, kind: str, f: NodalField) -> bool {
+    for k in LOADINGS { if k == kind { return true } }
+    has_flux(fluxes, kind) && !f.parts.is_empty() && f.parts.all { p => p.comp == kind }
+}
+
+/// Whether the values of a loading come from `DEPI`.
+pub fn is_imposed(kind: str) -> bool { kind is "DIMP" | "TIMP" | "CIMP" }
+
+/// The loading that imposes this scalar.
+fn Dof.imposing(d: Dof) -> str { if d == .T { "TIMP" } else { "CIMP" } }
+
+/// Whether a loading is a flow of this scalar into the nodes.
+fn Dof.is_fed_by(d: Dof, kind: str) -> bool { if d == .T { kind is "Q" | "FLUX" } else { kind == d.dual() } }
+
+priv fn Dof.takes(d: Dof, kind: str) -> bool { kind == d.imposing() || d.is_fed_by(kind) || (d == .T && kind == "TECO") }
+
+/// The scalars of a model, each once, in the order of its zones.
+pub fn Model.scalars(m: Model) -> Vec<Dof> {
+    let out: Vec<Dof> = []
+    for z in m.zones { if z.law.is_scalar() { for d in z.dofs() { if !out.contains(d) { out.push(d) } } } }
+    out
+}
+
+/// What a transient gives for one scalar: its values at each time after the first, and
+/// what the supports let in during each step, per unit of time. `initial` is what the
+/// first step starts from: the field given, with the values imposed at that time.
+pub struct Transient { pub dof: Dof, pub initial: NodalField, pub values: Vec<NodalField>, pub reactions: Vec<NodalField>, pub held: NodalField }
+
+/// Everything a transient of scalars starts from. `conductivity` and `capacity` add to
+/// the matrices of the model. Without `theta`, each scalar takes its own default.
+pub struct Transport {
+    pub model: Model
+    pub material: ElementField
+    pub supports: Stiffness
+    pub loads: Loads
+    pub initial: NodalField
+    pub conductivity: Stiffness
+    pub capacity: Stiffness
+    pub theta: Option<f64>
+}
+
+/// The scheme when `RELAXATION_THETA` is not given: implicit for a species, as the
+/// notice says. Heat keeps the 0.5 this interpreter always had.
+priv fn Dof.usual_theta(d: Dof) -> f64 { if d == .T { 0.5 } else { 1.0 } }
+
+/// The blocks of `k` on this scalar.
+priv fn Stiffness.on(k: Stiffness, d: Dof) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in k.blocks { if b.dofs.contains(d) { out.push(b.clone()) } }
+    out
+}
+
+/// Refuses a matrix that is not one of the scalars of the model, each apart.
+priv fn Stiffness.only_on(k: Stiffness, all: Vec<Dof>, name: str) fails { fault.Fault } {
+    if !k.constraints.is_empty() || !k.relations.is_empty() { fail fault.of(.Type, "PASAPAS : indice '$name' : une matrice d'elements est attendue, sans blocage") }
+    for b in k.blocks {
+        if b.dofs.len() != 1 { fail fault.of(.Unsupported, "PASAPAS : indice '$name' : matrice qui lie plusieurs inconnues") }
+        if !all.contains(b.dofs[0]) { fail fault.of(.Value, "PASAPAS : indice '$name' : inconnue ${b.dofs[0].primal()} absente du modele") }
+    }
+}
+
+/// Zero at every point where `d` is an unknown.
+priv fn resting(g: mesh.Geometry, d: Dof, model: Model, blocks: Vec<Block>, held: Vec<Constraint>) -> NodalField {
+    let seen: Set<u64> = Set.new()
+    let nodes: Vec<u64> = []
+    let all: Vec<u64> = []
+    for z in model.zones { all.append_copy(z.part.conn) }
+    for b in blocks { all.append_copy(b.nodes) }
+    for c in held { all.push(c.node) }
+    for id in all { if seen.insert(g.rep(id)) { nodes.push(g.rep(id)) } }
+    NodalField { parts: [NodalPart.uniform(d.primal(), nodes, Fine.given(0.0))] }
+}
+
+/// The transient of each scalar of the model. Nothing links two of them, so each is
+/// solved alone: neither its values nor what is nothing beside them depend on the others.
+pub fn transport(g: mesh.Geometry, p: Transport, moments: algebra.Reals) -> Vec<Transient> needs { std.tasks.Tasks } fails { fault.Fault } {
+    let all = p.model.scalars()
+    p.supports.only_blocked("PASAPAS")?
+    p.conductivity.only_on(all, "CONDUCTIVITE_CONSTANTE")?
+    p.capacity.only_on(all, "CAPACITE_CONSTANTE")?
+    let what = if !all.contains(.T) { "DIFFUSION" } else if all.len() == 1 { "THERMIQUE" } else { "THERMIQUE et DIFFUSION" }
+    for l in p.loads.items {
+        if !(all.any { d => d.takes(l.kind) }) { fail fault.of(.Type, "PASAPAS : chargement '${l.kind}' sans effet sur un calcul $what") }
+        if !is_imposed(l.kind) { continue }
+        // Each imposed value goes to the scalar its blocking holds.
+        let known: Set<u64> = Set.new()
+        for c in p.supports.constraints { if c.dof.imposing() == l.kind { let _ = known.insert(c.multiplier) } }
+        for part in l.field.parts { for id in part.nodes { if !known.contains(id) { fail fault.of(.Value, "PASAPAS : valeur imposee (${l.kind}) dont le blocage (BLOQ) ne figure pas dans la table") } } }
+    }
+    for part in p.initial.parts { if !(all.any { d => d.primal() == part.comp }) { fail fault.of(.Type, "PASAPAS : composante '${part.comp}' du champ initial absente du modele") } }
+    let out: Vec<Transient> = []
+    for d in all {
+        let zones: Vec<Zone> = []
+        for z in p.model.zones { if z.dofs().contains(d) { zones.push(z.clone()) } }
+        let supports = Stiffness { blocks: [], constraints: [] }
+        let carriers: Set<u64> = Set.new()
+        for c in p.supports.constraints {
+            if c.dof != d { continue }
+            supports.constraints.push(c)
+            let _ = carriers.insert(c.multiplier)
+        }
+        let loads = Loads { items: [] }
+        for l in p.loads.items {
+            if !d.takes(l.kind) { continue }
+            let own = l.clone()
+            if is_imposed(l.kind) {
+                own.field = l.field.only { id => carriers.contains(id) }
+                if own.field.parts.is_empty() { continue }
+            }
+            loads.items.push(own)
+        }
+        let model = Model { zones }
+        let (conductivity, capacity) = (p.conductivity.on(d), p.capacity.on(d))
+        let initial = NodalField { parts: [] }
+        for part in p.initial.parts { if part.comp == d.primal() { initial.parts.push(part.clone()) } }
+        if initial.parts.is_empty() {
+            let more = conductivity.clone()
+            for b in capacity { more.push(b.clone()) }
+            initial = resting(g, d, model, more, supports.constraints)
+        }
+        out.push(conduct(g, d, model, p.material, supports, loads, initial, conductivity, capacity, moments, p.theta ?? d.usual_theta())?)
+    }
+    out
+}

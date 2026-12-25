@@ -2,8 +2,8 @@
 /// stresses and the nodal forces that balance a stress field.
 namespace fem
 
-/// Integral of `N q` over the elements given, as nodal heat `Q`.
-priv fn spread(g: mesh.Geometry, space: Space, parts: Vec<mesh.Part>, q: Intensity, op: str) -> NodalField fails { fault.Fault } {
+/// Integral of `N q` over the elements given, as the nodal flow of `d`.
+priv fn spread(g: mesh.Geometry, d: Dof, space: Space, parts: Vec<mesh.Part>, q: Intensity, op: str) -> NodalField fails { fault.Fault } {
     let table = q.table(g, op)?
     let n = Numbering.new()
     let heat: Vec<f64> = []
@@ -16,7 +16,7 @@ priv fn spread(g: mesh.Geometry, space: Space, parts: Vec<mesh.Part>, q: Intensi
             let local: Vec<algebra.Number> = []
             for k in 0..size {
                 let node = g.rep(part.conn[e * size + k])
-                at.push(n.add(g, node, .T))
+                at.push(n.add(g, node, d))
                 if heat.len() < n.len() {
                     heat.push(0.0)
                     doubt.push(0.0)
@@ -42,31 +42,45 @@ priv fn spread(g: mesh.Geometry, space: Space, parts: Vec<mesh.Part>, q: Intensi
     n.loosen(n.field(heat, true) { _ => true }.computed(), doubt)
 }
 
-/// The conducting zones of a model, whose elements share one dimension.
-priv fn conducting(model: Model, op: str) -> Vec<mesh.Part> fails { fault.Fault } {
-    let parts: Vec<mesh.Part> = []
-    for z in model.zones {
-        if !z.law.is_thermal() { fail fault.of(.Type, "$op demande un modele THERMIQUE") }
-        if z.law == .Thermal { parts.push(z.part.clone()) }
+/// The conducting zones of a model for each of its scalars.
+priv fn conducting(model: Model, op: str) -> Vec<(Dof, Vec<mesh.Part>)> fails { fault.Fault } {
+    let out: Vec<(Dof, Vec<mesh.Part>)> = []
+    for z in model.zones { if !z.law.is_scalar() { fail fault.of(.Type, "$op demande un modele THERMIQUE ou DIFFUSION") } }
+    for d in model.scalars() {
+        let parts: Vec<mesh.Part> = []
+        for z in model.zones { if z.law != .Convection && z.dofs().contains(d) { parts.push(z.part.clone()) } }
+        if !parts.is_empty() { out.push((d, parts)) }
     }
-    if parts.is_empty() { fail fault.of(.Type, "$op : le modele ne contient que de la convection") }
-    parts
+    if out.is_empty() { fail fault.of(.Type, "$op : le modele ne contient que de la convection") }
+    out
 }
 
 /// Heat source per unit volume (per unit area in the plane, per unit length on
-/// a line), in the whole model or in some of its elements.
+/// a line), in the whole model or in some of its elements. Each scalar of the model
+/// takes it.
 pub fn source(g: mesh.Geometry, model: Model, q: Intensity, on: Option<mesh.Mesh>) -> NodalField fails { fault.Fault } {
-    let parts = conducting(model, "SOUR")?
-    let .Some(place) = on else { return spread(g, model.zones[0].space, parts, q, "SOUR")? }
-    let whole = mesh.empty("DEFA")
-    for p in parts { whole.parts.push(p.clone()) }
-    if mesh.compare(g, place, whole, true).count() != place.count() { fail fault.of(.Value, "SOUR : un element donne n'appartient pas au modele") }
-    spread(g, model.zones[0].space, place.parts, q, "SOUR")?
+    let out = NodalField { parts: [] }
+    for (d, parts) in conducting(model, "SOUR")? {
+        let where = parts.clone()
+        if on is .Some(place) {
+            let whole = mesh.empty("DEFA")
+            for p in parts { whole.parts.push(p.clone()) }
+            if mesh.compare(g, place, whole, true).count() != place.count() { fail fault.of(.Value, "SOUR : un element donne n'appartient pas au modele") }
+            where = place.parts.clone()
+        }
+        for p in spread(g, d, model.zones[0].space, where, q, "SOUR")?.parts { out.parts.push(p.clone()) }
+    }
+    out
 }
 
-/// Heat flux entering through sides of the conducting elements.
+/// Flux entering through sides of the conducting elements, for each scalar of the model.
 pub fn flux(g: mesh.Geometry, model: Model, q: Intensity, on: mesh.Mesh) -> NodalField fails { fault.Fault } {
-    let parts = conducting(model, "FLUX")?
+    let out = NodalField { parts: [] }
+    for (d, parts) in conducting(model, "FLUX")? { for p in entering(g, d, model, parts, q, on)?.parts { out.parts.push(p.clone()) } }
+    out
+}
+
+priv fn entering(g: mesh.Geometry, d: Dof, model: Model, parts: Vec<mesh.Part>, q: Intensity, on: mesh.Mesh) -> NodalField fails { fault.Fault } {
     let dim = parts[0].shape.dim()
     for p in parts {
         let rule = rule_of(p.shape)
@@ -94,7 +108,7 @@ pub fn flux(g: mesh.Geometry, model: Model, q: Intensity, on: mesh.Mesh) -> Noda
         for p in on.parts { if p.shape != .Poi1 { fail fault.of(.Type, "FLUX : des POI1 sont attendus au bout d'une ligne") } }
         for id in on.nodes(g) { if ends.lookup(g.rep(id)) != .Some(1) { fail fault.of(.Value, "FLUX : le noeud ${id + 1} n'est pas un bout du modele") } }
     }
-    spread(g, model.zones[0].space, on.parts, q, "FLUX")?
+    spread(g, d, model.zones[0].space, on.parts, q, "FLUX")?
 }
 
 /// Integral of `h N Te` over the convecting elements.
@@ -155,21 +169,26 @@ fn at_point(z: Zone, rule: Rule, purpose: Purpose, q: u64, local: Vec<f64>) -> f
 }
 
 /// Temperatures by node.
-fn temperatures(g: mesh.Geometry, f: NodalField, op: str) -> Map<u64, f64> fails { fault.Fault } {
+fn temperatures(g: mesh.Geometry, f: NodalField, op: str) -> Map<u64, f64> fails { fault.Fault } { scalars_of(g, f, .T, op)? }
+
+/// The values of `d` by node.
+fn scalars_of(g: mesh.Geometry, f: NodalField, d: Dof, op: str) -> Map<u64, f64> fails { fault.Fault } {
     let out: Map<u64, f64> = Map.new()
     for p in f.parts {
-        if p.comp == "T" { for i in 0..p.nodes.len() { out.insert(g.rep(p.nodes[i]), p.values[i]) } }
+        if p.comp == d.primal() { for i in 0..p.nodes.len() { out.insert(g.rep(p.nodes[i]), p.values[i]) } }
     }
-    if out.len() == 0 { fail fault.of(.Type, "$op : CHPOINT de composante T attendu") }
+    if out.len() == 0 { fail fault.of(.Type, "$op : CHPOINT de composante ${d.primal()} attendu") }
     out
 }
 
 /// How far the temperatures of a field may be from the truth, beyond the last digits
 /// that any force computed from them rounds off.
-fn temperature_errors(g: mesh.Geometry, f: NodalField) -> Map<u64, f64> {
+fn temperature_errors(g: mesh.Geometry, f: NodalField) -> Map<u64, f64> { scalar_errors(g, f, .T) }
+
+fn scalar_errors(g: mesh.Geometry, f: NodalField, d: Dof) -> Map<u64, f64> {
     let out: Map<u64, f64> = Map.new()
     for p in f.parts {
-        if p.comp != "T" { continue }
+        if p.comp != d.primal() { continue }
         for i in 0..p.nodes.len() {
             let gap = p.number(i).gap()
             out.insert(g.rep(p.nodes[i]), if gap > GIVEN * p.values[i].abs() { gap } else { 0.0 })
@@ -216,7 +235,7 @@ fn thermal_stress(z: Zone, m: Props, temperature: f64) -> Vec<f64> fails { fault
 }
 
 priv fn need_mechanical(model: Model, op: str) fails { fault.Fault } {
-    for z in model.zones { if z.law.is_thermal() { fail fault.of(.Type, "$op demande un modele MECANIQUE") } }
+    for z in model.zones { if z.law.is_scalar() { fail fault.of(.Type, "$op demande un modele MECANIQUE") } }
 }
 
 /// Stresses that would hold every element at rest under the temperature `t`.
@@ -227,7 +246,7 @@ pub fn thermal_stresses(g: mesh.Geometry, model: Model, material: ElementField, 
     let errors = temperature_errors(g, t)
     let zones: Vec<FieldZone> = []
     for z in model.zones {
-        let constants = zones_on(material, z.part)
+        let constants = zones_on(material, z)
         let rule = rule_of(z.part.shape)
         let points = result_points(z, rule)
         let data: Vec<f64> = []
@@ -270,7 +289,7 @@ pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, s
             let .Some(c) = index_of(s.comps, name) else { fail fault.of(.Type, "BSIG : composante '$name' absente des contraintes") }
             columns.push(c)
         }
-        let constants = zones_on(material, z.part)
+        let constants = zones_on(material, z)
         let dofs = z.dofs()
         let size = z.part.shape.size()
         for e in 0..z.part.count() {

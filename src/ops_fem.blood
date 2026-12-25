@@ -343,12 +343,21 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     let hardening: Option<fem.Plasticity> = .None
     let conduction = false
     let orthotropic = false
+    let named: Option<(str, str)> = .None
     while a.opt_word() is .Some(word) {
         match syntax.four(std.text.ascii_upper_str(word)) {
-            "MECA" | "THER" => {
+            "MECA" | "THER" | "DIFF" => {
                 if !formulation.is_empty() { fail a.error(.Unsupported, "formulations couplees") }
                 formulation = syntax.four(std.text.ascii_upper_str(word))
             },
+            // The only law of `DIFFUSION`, and the one it has by default.
+            "FICK" => { if formulation != "DIFF" { fail a.error(.Type, "FICK demande la formulation DIFFUSION") } },
+            "INCO" => {
+                if named is .Some(_) { fail a.error(.Value, "'INCO' donne deux fois") }
+                named = .Some(a.unknown_and_flux()?)
+            },
+            "ADVE" | "ANIS" if formulation == "DIFF" => fail a.error(.Unsupported, "DIFFUSION '$word' (seule la loi de FICK isotrope est disponible)"),
+            "ELAS" if formulation == "DIFF" => fail a.error(.Unsupported, "'$word' avec la formulation DIFFUSION"),
             "ELAS" => {},
             "PLAS" => plastic = true,
             "COND" => conduction = true,
@@ -378,8 +387,15 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
             },
         }
     }
-    if formulation.is_empty() { fail a.error(.Value, "formulation MECANIQUE ou THERMIQUE attendue") }
+    if formulation.is_empty() { fail a.error(.Value, "formulation MECANIQUE, THERMIQUE ou DIFFUSION attendue") }
     if conduction && formulation != "THER" { fail a.error(.Type, "CONDUCTION demande la formulation THERMIQUE") }
+    if named is .Some(_) && formulation != "DIFF" { fail a.error(.Type, "INCO demande la formulation DIFFUSION") }
+    let species: Option<fem.Dof> = .None
+    if formulation == "DIFF" {
+        if structure is .Some(s) && s != .Bar { fail a.error(.Unsupported, "DIFFUSION dans des poutres ou des coques") }
+        let (primal, dual) = named ?? (fem.CONCENTRATION.clone(), "Q${fem.CONCENTRATION}")
+        species = .Some(fem.Dof.species(primal, dual) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) })
+    }
     if conduction && convective { fail a.error(.Unsupported, "CONDUCTION et CONVECTION dans un meme modele") }
     if orthotropic && (formulation != "MECA" || plastic || structure is .Some(_)) {
         fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs MECANIQUE ELASTIQUE")
@@ -392,7 +408,7 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
     }
     let zones: Vec<fem.Zone> = []
     for p in q.parts {
-        let law: fem.Law = if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { structure ?? fem.Law.Solid }
+        let law: fem.Law = if species is .Some(d) { .Fick(d) } else if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { structure ?? fem.Law.Solid }
         if p.shape.is_complete() { fail a.error(.Unsupported, "modele sur des elements complets ${p.shape.name()} (passer d'abord par LINEAIRE)") }
         if !law.fits(p.shape, dim) {
             let hint = if p.shape.dim() == 1 && law == .Solid { " : preciser BARR, POUT ou TIMO" } else { "" }
@@ -400,7 +416,23 @@ priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fa
         }
         zones.push(fem.Zone { part: p.clone(), law, space: fem.Space { dim, plane: m.settings.plane }, plastic: hardening ?? .Elastic, orthotropic })
     }
+    if species is .Some(d) { fem.enlist(mut m.geo.fluxes, d) catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) } }
     fem.Model { zones }
+}
+
+/// What follows `INCO`: the unknown, then its flux, `Q` and the unknown when the next
+/// word is one of `MODE` or none is left.
+priv fn Args.unknown_and_flux(mut a: Args) -> (str, str) fails { fault.Fault } {
+    let .Some(primal) = a.opt_word() else { fail a.error(.Type, "nom d'inconnue attendu apres INCO") }
+    primal = primal.trim().clone()
+    for i in 0..a.items.len() {
+        let next = if a.items[i] is .Word(w) { w.clone() } else { continue }
+        let word = syntax.four(std.text.ascii_upper_str(next))
+        if word is "DIFF" | "FICK" | "ISOT" | "ORTH" | "ANIS" | "ADVE" | "INCO" | "BARR" || mesh.Shape.parse(word) is .Some(_) { break }
+        let _ = a.opt_word()
+        return (primal, next.trim().clone())
+    }
+    (primal, "Q$primal")
 }
 
 /// `MATE` and `CARA`: constant properties on every element of the model.
@@ -413,7 +445,8 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
     for _ in comps { offs.push(0.0) }
     let traction: Option<curve.Curve> = .None
     while a.setting()? is .Some(pair) {
-        let name = syntax.four(pair.0)
+        // A word padded to four characters is the word: `'K   '`, `'KD  '`.
+        let name = syntax.four(pair.0.trim())
         if !fem.known_property(name) { fail a.error(.Unsupported, "propriete '${pair.0}'") }
         if name == "VECT" {
             let .Point(p) = pair.1 else { fail a.error(.Type, "VECT attend un POINT, pas ${pair.1.type_name()}") }
@@ -449,6 +482,10 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
         for name in comps { if z.misfit(name) is .Some(why) { fail a.error(.Type, "'$name' $why") } }
         if !z.orthotropic && comps.contains("V1X") { fail a.error(.Type, "'DIRECTION' demande un modele ORTHOTROPE") }
         if traction is .Some(_) && z.plastic != .Isotropic { fail a.error(.Type, "TRAC demande un modele PLASTIQUE ISOTROPE") }
+        let species = z.law.species()
+        if species is .Some(_) {
+            for i in 0..comps.len() { if !(values[i] > 0.0 && values[i].is_finite()) { fail a.error(.Value, "${comps[i]} doit etre strictement positif et fini (valeur : ${values[i]})") } }
+        }
         let yields = z.plastic is .Perfect | .Kinematic
         if yields {
             for i in 0..comps.len() {
@@ -458,7 +495,7 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
         }
         let data: Vec<f64> = []
         for _ in 0..z.part.count() { data.append_copy(values) }
-        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields, offs: offs.clone() })
+        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), yields: yields || species is .Some(_), species, offs: offs.clone() })
     }
     fem.ElementField { zones }
 }
@@ -515,12 +552,13 @@ priv fn Machine.material_axes(m: Machine, mut a: Args, mut comps: Vec<str>, mut 
 /// Unknowns named by a word: one component, or `DEPL` / `ROTA` for all of them.
 priv fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails { fault.Fault } {
     let dim = m.dimension()?
-    let name = syntax.four(std.text.ascii_upper_str(word))
+    let name = syntax.four(std.text.ascii_upper_str(word.trim()))
+    if fem.species_of(m.geo, name) is .Some(d) { return [d] }
     if m.settings.plane == .Axis {
         match name {
             "DEPL" => return [fem.Dof.Ur, fem.Dof.Uz],
             "UR" | "UZ" | "T" => {},
-            _ => fail a.error(.Value, "inconnue '$word' absente en MODE AXIS (attendues : UR UZ T DEPL)"),
+            _ => fail a.error(.Value, "inconnue '$word' absente en MODE AXIS (attendues : UR UZ T DEPL, ou celle d'un modele DIFFUSION)"),
         }
     } else if name == "UR" { fail a.error(.Value, "inconnue 'UR' propre au MODE AXIS") }
     match name {
@@ -535,7 +573,7 @@ priv fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails {
             if dim == 2 { [fem.Dof.Rz] } else { [fem.Dof.Rx, fem.Dof.Ry, fem.Dof.Rz] }
         },
         _ => {
-            let .Some(d) = fem.Dof.from_primal(name) else { fail a.error(.Value, "inconnue '$word' (attendues : UX UY UZ RX RY RZ T DEPL ROTA)") }
+            let .Some(d) = fem.Dof.from_primal(name) else { fail a.error(.Value, "inconnue '$word' (attendues : UX UY UZ RX RY RZ T DEPL ROTA, ou celle d'un modele DIFFUSION deja cree)") }
             [d]
         },
     }
@@ -728,7 +766,7 @@ pub fn Machine.mechanics(mut m: Machine, op: Operator, mut a: Args) -> Value nee
         .Sigm | .Epsi => {
             let model = a.model()?
             for z in model.zones {
-                if z.law.is_thermal() { fail a.error(.Type, "un modele MECANIQUE est attendu") }
+                if z.law.is_scalar() { fail a.error(.Type, "un modele MECANIQUE est attendu") }
             }
             let material = a.element_fields()
             if material.zones.is_empty() {

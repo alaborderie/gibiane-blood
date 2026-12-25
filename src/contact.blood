@@ -503,9 +503,9 @@ priv fn Contact.floors(c: Contact, r: Rest, share: f64) -> Vec<f64> {
 /// The same `floors` beside the whole force on each point. The components of a force
 /// depend on the axes: by symmetry one of them may be zero, and only the rounding of the
 /// others is left. Directions that stiffness does not link stay apart, and so do forces
-/// and moments. Only what is `rounded` may be judged so.
+/// and moments, heat and each species. Only what is `rounded` may be judged so.
 priv fn Contact.whole(c: Contact, floors: Vec<f64>) -> Vec<f64> {
-    let family = c.n.keys.map { key => (key / DOF_KINDS, if key % DOF_KINDS < Dof.Rx.code() { 0u64 } else if key % DOF_KINDS < Dof.T.code() { 1 } else { 2 }) }
+    let family = c.n.keys.map { key => (key / DOF_KINDS, if key % DOF_KINDS < Dof.Rx.code() { 0u64 } else if key % DOF_KINDS < Dof.T.code() { 1 } else { key % DOF_KINDS }) }
     let near: Map<(u64, u64), Vec<u64>> = Map.new()
     for i in 0..family.len() {
         let mates = near.lookup(family[i]) ?? []

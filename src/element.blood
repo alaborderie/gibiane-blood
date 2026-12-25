@@ -10,8 +10,10 @@ pub struct Props {
 }
 
 /// Property names `MATE` and `CARA` accept.
-const KNOWN: [str; 27] = ["SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
-    "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
+const KNOWN: [str; 29] = ["SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
+    "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13", "KD", "CDIF"]
+/// What a species reads. Heat has a conductivity and a capacity of its own.
+const DIFFUSIVE: [str; 2] = ["KD", "CDIF"]
 /// Properties only one kind of zone reads. Elsewhere they would be ignored
 /// silently, so they are refused.
 const SHEAR_SECTIONS: [str; 2] = ["SECY", "SECZ"]
@@ -27,6 +29,11 @@ pub fn known_property(name: str) -> bool { among(KNOWN, name) }
 
 /// The model word that `name` needs and `z` lacks, or the one it contradicts.
 pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {
+    if z.law is .Fick(_) {
+        if name == "SECT" && z.part.shape.dim() != 1 { return .Some("n'est lu que sur des lignes par un modele DIFFUSION") }
+        return if name == "SECT" || among(DIFFUSIVE, name) { .None } else { .Some("n'est pas lu par un modele DIFFUSION (attendues : KD CDIF, et SECT sur une ligne)") }
+    }
+    if among(DIFFUSIVE, name) { return .Some("demande un modele DIFFUSION") }
     if among(SHEAR_SECTIONS, name) && z.law != .Timoshenko { return .Some("demande un modele TIMO") }
     if name == "SIGY" && !(z.plastic is .Perfect | .Kinematic) { return .Some("demande un modele PLASTIQUE PARFAIT ou CINEMATIQUE") }
     // `H` is also the convection coefficient, so only a perfect law refuses it.
@@ -50,10 +57,16 @@ fn props_at(zones: Vec<FieldZone>, e: u64) -> Props {
     Props { names, values }
 }
 
-fn zones_on(field: ElementField, part: mesh.Part) -> Vec<FieldZone> {
+/// The values given on the elements of a zone. Those made for another species are left
+/// out; those that name none count where the species has none of its own.
+fn zones_on(field: ElementField, on: Zone) -> Vec<FieldZone> {
     let out: Vec<FieldZone> = []
-    for z in field.zones {
-        if z.part == part { out.push(z.clone()) }
+    let own = on.law.species()
+    for wanted in [own, Option<Dof>.None] {
+        for z in field.zones {
+            if z.part == on.part && z.species == wanted { out.push(z.clone()) }
+        }
+        if !out.is_empty() || own is .None { break }
     }
     out
 }
@@ -73,6 +86,14 @@ fn Props.need(p: Props, name: str) -> f64 fails { fault.Fault } {
 fn Props.positive(p: Props, name: str) -> f64 fails { fault.Fault } {
     let v = p.need(name)?
     if !(v > 0.0) { fail fault.of(.Value, "la propriete '$name' doit etre strictement positive (valeur : $v)") }
+    v
+}
+
+/// The same for a property of a species. Given twice, neither value may win in silence.
+priv fn Props.diffusive(p: Props, name: str) -> f64 fails { fault.Fault } {
+    let v = p.positive(name)?
+    if !v.is_finite() { fail fault.of(.Value, "la propriete '$name' doit etre finie") }
+    for i in 0..p.names.len() { if p.names[i] == name && p.values[i] != v { fail fault.of(.Value, "propriete '$name' donnee deux fois sur un meme element : $v et ${p.values[i]}") } }
     v
 }
 
@@ -100,6 +121,7 @@ enum Purpose { Integrate, Output }
 pub fn Zone.dofs(z: Zone) -> Vec<Dof> {
     match z.law {
         .Thermal | .Convection => [Dof.T],
+        .Fick(d) => [d],
         .Shell => [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz],
         .Beam | .Timoshenko => if z.space.dim == 2 { [Dof.Ux, Dof.Uy, Dof.Rz] } else { [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz] },
         .Bar | .Solid => {
@@ -112,6 +134,15 @@ pub fn Zone.dofs(z: Zone) -> Vec<Dof> {
     }
 }
 
+/// `T,X` or `CO,R`: what `GRAD` gives.
+priv fn Zone.gradient_names(z: Zone, primal: str) -> Vec<str> {
+    if z.space.is_axis() { return ["$primal,R", "$primal,Z"] }
+    let out: Vec<str> = ["$primal,X"]
+    if z.space.dim > 1 { out.push("$primal,Y") }
+    if z.space.dim > 2 { out.push("$primal,Z") }
+    out
+}
+
 pub fn Zone.strain_names(z: Zone) -> Vec<str> {
     match z.law {
         .Bar => ["EPSS"],
@@ -119,13 +150,8 @@ pub fn Zone.strain_names(z: Zone) -> Vec<str> {
         .Beam | .Timoshenko => if z.space.dim == 2 { ["EPS", "GAXY", "CZ"] } else { ["EPS", "GAXY", "GAXZ", "CX", "CY", "CZ"] },
         .Solid => if z.space.is_axis() { ["EPRR", "EPZZ", "EPTT", "GARZ"] } else if z.space.dim == 2 { ["EPXX", "EPYY", "EPZZ", "GAXY"] } else { ["EPXX", "EPYY", "EPZZ", "GAXY", "GAXZ", "GAYZ"] },
         .Convection => ["T"],
-        .Thermal => {
-            if z.space.is_axis() { return ["T,R", "T,Z"] }
-            let out: Vec<str> = ["T,X"]
-            if z.space.dim > 1 { out.push("T,Y") }
-            if z.space.dim > 2 { out.push("T,Z") }
-            out
-        },
+        .Thermal => z.gradient_names("T"),
+        .Fick(d) => z.gradient_names(d.primal()),
     }
 }
 
@@ -137,6 +163,8 @@ pub fn Zone.stress_names(z: Zone) -> Vec<str> {
         .Beam | .Timoshenko => if z.space.dim == 2 { ["EFFX", "EFFY", "MOMZ"] } else { ["EFFX", "EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ"] },
         .Solid => if z.space.is_axis() { ["SMRR", "SMZZ", "SMTT", "SMRZ"] } else if z.space.dim == 2 { ["SMXX", "SMYY", "SMZZ", "SMXY"] } else { ["SMXX", "SMYY", "SMZZ", "SMXY", "SMXZ", "SMYZ"] },
         .Convection => ["Q"],
+        // No operator gives the flux inside an element.
+        .Fick(d) => [d.dual()],
         .Thermal => {
             if z.space.is_axis() { return ["QR", "QZ"] }
             let out: Vec<str> = ["QX"]
@@ -505,10 +533,10 @@ priv fn values_at(space: Space, rule: Rule, x: Vec<mesh.Vec3>, unknowns: u64, de
 
 fn zeros(rows: u64, cols: u64) -> Vec<f64> { Vec.filled(rows * cols, 0.0) }
 
-/// Steady conduction: `b` is the temperature gradient, `s` is `K` times it.
-/// A line conducts through its `SECT` (1 by default).
+/// Steady conduction or diffusion: `b` is the gradient of the scalar, `s` is `K` or `KD`
+/// times it. A line conducts through its `SECT` (1 by default).
 priv fn thermal(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
-    let k = m.positive("K")?
+    let k = if z.law is .Fick(_) { m.diffusive("KD")? } else { m.positive("K")? }
     let section = m.conducting_section(z.part.shape)?
     let dim = z.space.dim
     check_radius(z.space, rule, x)?
@@ -798,13 +826,14 @@ priv fn beam_inertia(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails
     out
 }
 
-/// Mass or thermal capacity.
+/// Mass, thermal capacity or that of a species.
 priv fn inertia(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
     match z.law {
         .Beam | .Timoshenko => beam_inertia(z, x, m)?,
         .Shell => shell_inertia(z, rule, x, m)?,
         .Bar => values_at(z.space, rule, x, z.space.dim, m.positive("RHO")? * m.positive("SECT")?)?,
         .Thermal => values_at(z.space, rule, x, 1, m.positive("RHO")? * m.positive("C")? * m.conducting_section(z.part.shape)?)?,
+        .Fick(_) => values_at(z.space, rule, x, 1, m.diffusive("CDIF")? * m.conducting_section(z.part.shape)?)?,
         _ => values_at(z.space, rule, x, z.space.dim, m.positive("RHO")?)?,
     }
 }
@@ -815,7 +844,7 @@ fn stations(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) 
         .Beam | .Timoshenko => beam(z, x, m, purpose)?,
         .Shell => shell(z, rule, x, m)?,
         .Solid => solid(z, rule, x, m)?,
-        .Thermal => thermal(z, rule, x, m)?,
+        .Thermal | .Fick(_) => thermal(z, rule, x, m)?,
         .Convection => values_at(z.space, rule, x, 1, m.positive("H")?)?,
     }
 }
@@ -825,23 +854,23 @@ fn node_points(g: mesh.Geometry, part: mesh.Part, e: u64) -> Vec<mesh.Vec3> {
     Vec.from_fn(size) { k => g.at(part.conn[e * size + k]) }
 }
 
-/// Conduction and convection matrices, or elastic stiffness.
-pub fn stiffness(g: mesh.Geometry, model: Model, material: ElementField, thermal_law: bool) -> Stiffness fails { fault.Fault } {
+/// Conduction, convection and diffusion matrices, or elastic stiffness.
+pub fn stiffness(g: mesh.Geometry, model: Model, material: ElementField, scalar: bool) -> Stiffness fails { fault.Fault } {
     for z in model.zones {
-        if z.law.is_thermal() != thermal_law {
-            fail fault.of(.Type, if thermal_law { "COND demande un modele THERMIQUE" } else { "RIGI demande un modele MECANIQUE" })
+        if z.law.is_scalar() != scalar {
+            fail fault.of(.Type, if scalar { "COND demande un modele THERMIQUE ou DIFFUSION" } else { "RIGI demande un modele MECANIQUE" })
         }
     }
     material.sure()?
     assemble(g, model.zones, material, false)?
 }
 
-/// Consistent mass, or thermal capacity. Convection stores no heat.
-pub fn storage(g: mesh.Geometry, model: Model, material: ElementField, thermal_law: bool) -> Stiffness fails { fault.Fault } {
+/// Consistent mass, or capacity for heat or species. Convection stores no heat.
+pub fn storage(g: mesh.Geometry, model: Model, material: ElementField, scalar: bool) -> Stiffness fails { fault.Fault } {
     let zones: Vec<Zone> = []
     for z in model.zones {
-        if z.law.is_thermal() != thermal_law {
-            fail fault.of(.Type, if thermal_law { "CAPA demande un modele THERMIQUE" } else { "MASS demande un modele MECANIQUE" })
+        if z.law.is_scalar() != scalar {
+            fail fault.of(.Type, if scalar { "CAPA demande un modele THERMIQUE ou DIFFUSION" } else { "MASS demande un modele MECANIQUE" })
         }
         if z.law != .Convection { zones.push(z.clone()) }
     }
@@ -864,7 +893,7 @@ fn add_product(mut k: Vec<f64>, weight: f64, left: Vec<f64>, right: Vec<f64>, n:
 priv fn assemble(g: mesh.Geometry, zones: Vec<Zone>, material: ElementField, stored: bool) -> Stiffness fails { fault.Fault } {
     let blocks: Vec<Block> = []
     for z in zones {
-        let constants = zones_on(material, z.part)
+        let constants = zones_on(material, z)
         let dofs = z.dofs()
         let size = z.part.shape.size()
         let n = size * dofs.len()
@@ -885,14 +914,17 @@ priv fn assemble(g: mesh.Geometry, zones: Vec<Zone>, material: ElementField, sto
 pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalField, stress: bool) -> ElementField fails { fault.Fault } {
     let known: Map<u64, algebra.Number> = Map.new()
     material.sure()?
+    let wanted: Vec<Dof> = []
+    for z in model.zones { for d in z.dofs() { if !wanted.contains(d) { wanted.push(d) } } }
     for p in u.parts {
-        if Dof.from_primal(p.comp) is .Some(d) {
+        for d in wanted {
+            if d.primal() != p.comp { continue }
             for i in 0..p.nodes.len() { known.insert(g.rep(p.nodes[i]) * DOF_KINDS + d.code(), p.number(i)) }
         }
     }
     let zones: Vec<FieldZone> = []
     for z in model.zones {
-        let constants = zones_on(material, z.part)
+        let constants = zones_on(material, z)
         if !stress && z.orthotropic && z.space.is_thin() {
             for name in ["YG3", "NU13", "NU23"] {
                 if props_at(constants, 0).find(name) is .None { fail fault.of(.Value, "EPSI : '$name' est necessaire a EPZZ en contraintes planes ORTHOTROPE") }
@@ -938,15 +970,15 @@ pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalF
     ElementField { zones }
 }
 
-/// Temperature gradient in the conducting zones. The operator does not depend on the conductivity.
+/// Gradient of the temperature, or of each species, in the conducting zones. The operator does not depend on the conductivity.
 pub fn gradient(g: mesh.Geometry, model: Model, t: NodalField) -> ElementField fails { fault.Fault } {
     let unit: Vec<FieldZone> = []
     let zones: Vec<Zone> = []
     for z in model.zones {
         if z.law == .Convection { continue }
-        if z.law != .Thermal { fail fault.of(.Type, "GRAD demande un modele THERMIQUE") }
+        if !z.law.is_scalar() { fail fault.of(.Type, "GRAD demande un modele THERMIQUE ou DIFFUSION") }
         zones.push(z.clone())
-        unit.push(FieldZone { part: z.part.clone(), comps: ["K"], points: 1, place: .Constant, data: Vec.filled(z.part.count(), 1.0) })
+        unit.push(FieldZone { part: z.part.clone(), comps: [if z.law is .Fick(_) { "KD" } else { "K" }], points: 1, place: .Constant, data: Vec.filled(z.part.count(), 1.0), species: z.law.species() })
     }
     if zones.is_empty() { fail fault.of(.Type, "GRAD : le modele ne contient que de la convection") }
     recover(g, Model { zones }, ElementField { zones: unit }, t, false)?

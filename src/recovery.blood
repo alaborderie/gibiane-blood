@@ -10,7 +10,7 @@ pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
         // Beams give their results at both ends, which are the nodes.
         let ends = z.part.shape == .Seg2 && z.points == 2
         if z.place == .Nodes || ends {
-            zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data: z.data.clone(), offs: z.offs.clone() })
+            zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data: z.data.clone(), species: z.species, offs: z.offs.clone() })
             continue
         }
         let weights: Vec<Vec<f64>> = if z.points == 1 { Vec.filled(size, [1.0]) } else {
@@ -32,7 +32,7 @@ pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
                 }
             }
         }
-        zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data, offs: z.offs.map { x => widest * x } })
+        zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data, species: z.species, offs: z.offs.map { x => widest * x } })
     }
     ElementField { zones }
 }
@@ -95,7 +95,7 @@ fn index_of(names: Vec<str>, name: str) -> Option<u64> {
 fn zones_with(f: ElementField, model: Model, first: str) -> Vec<FieldZone> {
     let out: Vec<FieldZone> = []
     for z in model.zones {
-        for q in zones_on(f, z.part) {
+        for q in zones_on(f, z) {
             if index_of(q.comps, first) is .Some(_) { out.push(q.clone()) }
         }
     }

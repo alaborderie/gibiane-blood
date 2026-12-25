@@ -1,10 +1,10 @@
 /// Step-by-step computations of `PASAPAS`: elastoplastic equilibrium under a
-/// varying load, and transient conduction.
+/// varying load, and transient conduction or diffusion.
 namespace fem
 
 /// A field multiplied by a function of time.
 pub struct Loading {
-    /// `MECA`, `DIMP`, `THER`, `TECO`, `Q`, `FLUX` or `TIMP`.
+    /// `MECA`, `DIMP`, `THER`, `TECO`, `Q`, `FLUX`, `TIMP`, `CIMP` or the flux of a species.
     pub kind: str
     pub field: NodalField
     pub history: curve.Curve
@@ -185,7 +185,7 @@ priv fn balance(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
     let out = Balance { force: Vec.filled(count, 0.0), grip: Vec.filled(count, 0.0), travel: Vec.filled(count, 0.0), drive: Vec.filled(count, 0.0), weakest: Vec.filled(count, std.f64.INFINITY), blocks: [], memory: [] }
     for i in 0..b.model.zones.len() {
         let z = b.model.zones[i].clone()
-        let constants = zones_on(b.material, z.part)
+        let constants = zones_on(b.material, z)
         let rule = rule_of(z.part.shape)
         let size = z.part.shape.size()
         let memory: Vec<f64> = []
@@ -261,7 +261,7 @@ priv fn sizes(all: Map<u64, f64>) -> Map<u64, f64> {
 priv fn Body.unsure_heat(b: Body, g: mesh.Geometry, errors: Map<u64, f64>) -> Vec<f64> fails { fault.Fault } {
     let out: Vec<f64> = Vec.filled(b.numbers.len(), 0.0)
     for z in b.model.zones {
-        let constants = zones_on(b.material, z.part)
+        let constants = zones_on(b.material, z)
         let rule = rule_of(z.part.shape)
         let size = z.part.shape.size()
         for e in 0..z.part.count() {
@@ -288,7 +288,7 @@ priv fn results(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>
     let plastic: Vec<FieldZone> = []
     for i in 0..b.model.zones.len() {
         let z = b.model.zones[i].clone()
-        let constants = zones_on(b.material, z.part)
+        let constants = zones_on(b.material, z)
         let rule = rule_of(z.part.shape)
         let points = result_points(z, rule)
         let rows = z.stress_names().len()
@@ -471,7 +471,7 @@ pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: 
     let memory: Vec<Vec<f64>> = []
     for z in model.zones {
         let law: Option<Hardening> = .None
-        if z.plastic == .Isotropic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z.part), 0).find("YOUN"))?) }
+        if z.plastic == .Isotropic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z), 0).find("YOUN"))?) }
         b.laws.push(law)
         let points: u64 = if z.law.is_beam() { 2 } else { rule_of(z.part.shape).points.len() }
         memory.push(Vec.filled(z.part.count() * points * MEMORY, 0.0))
@@ -589,8 +589,8 @@ pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: 
 /// A share of a limit: a load that does not act limits nothing.
 priv fn shared(limit: f64, share: f64) -> f64 { if share > 0.0 { limit * share } else { std.f64.INFINITY } }
 
-/// Heat flow into the nodes at one time.
-fn Loads.heat(l: Loads, g: mesh.Geometry, n: Numbering, outside: Vec<NodalField>, time: algebra.Number) -> Rounded fails { fault.Fault } {
+/// Flow of `d` into the nodes at one time.
+fn Loads.heat(l: Loads, d: Dof, g: mesh.Geometry, n: Numbering, outside: Vec<NodalField>, time: algebra.Number) -> Rounded fails { fault.Fault } {
     let flows: Vec<(algebra.Number, NodalField)> = []
     let rank: u64 = 0
     for i in l.items {
@@ -598,7 +598,7 @@ fn Loads.heat(l: Loads, g: mesh.Geometry, n: Numbering, outside: Vec<NodalField>
             flows.push((i.factor(time), outside[rank].clone()))
             rank += 1
         }
-        if i.kind is "Q" | "FLUX" { flows.push((i.factor(time), i.field.clone())) }
+        if d.is_fed_by(i.kind) { flows.push((i.factor(time), i.field.clone())) }
     }
     n.all_loads(g, flows, "PASAPAS")?
 }
@@ -638,16 +638,39 @@ fn scheme(capacity: Vec<Block>, conduction: Vec<Block>, dt: f64, theta: f64) -> 
     out
 }
 
-/// Temperatures at each time after the first, by the theta scheme
-/// `C (T1 - T0) / dt + K (theta T1 + (1 - theta) T0) = theta Q1 + (1 - theta) Q0`.
-pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports: Stiffness, loads: Loads, initial: NodalField, moments: algebra.Reals, theta: f64) -> Vec<NodalField> needs { std.tasks.Tasks } fails { fault.Fault } {
-    loads.only(["TECO", "Q", "FLUX", "TIMP"], "THERMIQUE")?
+/// The values the first step starts from: the initial field, but at the unknowns that
+/// `start` holds. The balance of that step is only true from these.
+priv fn begun_from(g: mesh.Geometry, n: Numbering, d: Dof, initial: NodalField, start: Vec<Option<Fixed>>) -> NodalField {
+    let out = initial.clone()
+    for p in mut out.parts {
+        if p.comp != d.primal() { continue }
+        for i in 0..p.nodes.len() {
+            let .Some(at) = n.find(g, p.nodes[i], d) else { continue }
+            let .Some(f) = start[at] else { continue }
+            // The digits given stay when they say the same.
+            if p.values[i] == f.value { continue }
+            let off = f.blur + f.tail.abs()
+            p.values[i] = f.value
+            if p.fine.is_empty() { p.slipped(i, off) } else { p.fine[i] = if off == 0.0 { Fine.given(f.value) } else { Fine.restored(algebra.Exact.of(f.value), off, std.f64.INFINITY, f.least) } }
+        }
+    }
+    out
+}
+
+/// Temperatures, or the values of a species, at each time after the first, by the theta
+/// scheme `C (T1 - T0) / dt + K (theta T1 + (1 - theta) T0) = theta Q1 + (1 - theta) Q0 + R`,
+/// where `R` is what the supports let in. `model`, `supports` and `loads` are those of `d`
+/// alone, `more_conduction` and `more_capacity` add to the matrices of the model.
+fn conduct(g: mesh.Geometry, d: Dof, model: Model, material: ElementField, supports: Stiffness, loads: Loads, initial: NodalField, more_conduction: Vec<Block>, more_capacity: Vec<Block>, moments: algebra.Reals, theta: f64) -> Transient needs { std.tasks.Tasks } fails { fault.Fault } {
     let times = moments.values.clone()
-    supports.only_blocked("PASAPAS")?
+    let noun = if d == .T { "temperature" } else { "concentration" }
     let conduction = stiffness(g, model, material, true)?.blocks
     let capacity = storage(g, model, material, true)?.blocks
+    for b in more_conduction { conduction.push(b.clone()) }
+    for b in more_capacity { capacity.push(b.clone()) }
     let n = Numbering.new()
     n.cover(g, conduction)
+    n.cover(g, capacity)
     n.cover_held(g, supports.constraints)
 
     // Each outside temperature warms the convecting elements it covers.
@@ -664,16 +687,16 @@ pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports:
     }
     if reached.contains(false) { fail fault.of(.Value, "PASAPAS : temperature exterieure (CHAR TECO) absente d'un element de convection") }
 
-    let known = temperatures(g, initial, "PASAPAS")?
-    let doubts = temperature_errors(g, initial)
+    let known = scalars_of(g, initial, d, "PASAPAS")?
+    let doubts = scalar_errors(g, initial, d)
     let t: Vec<f64> = []
     let off: Vec<f64> = Vec.from_fn(n.len()) { i => doubts.lookup(n.keys[i] / DOF_KINDS) ?? 0.0 }
     for i in 0..n.len() {
-        let .Some(v) = known.lookup(n.keys[i] / DOF_KINDS) else { fail fault.of(.Value, "PASAPAS : temperature initiale absente : ${n.describe(i)}") }
+        let .Some(v) = known.lookup(n.keys[i] / DOF_KINDS) else { fail fault.of(.Value, "PASAPAS : $noun initiale absente : ${n.describe(i)}") }
         t.push(v)
     }
     // Supports act from the first time on, whatever the initial field says.
-    let start = n.held(g, supports, loads.imposed(g, "TIMP", moments.at(0))?, "PASAPAS")?
+    let start = n.held(g, supports, loads.imposed(g, d.imposing(), moments.at(0))?, "PASAPAS")?
     for i in 0..n.len() {
         if start[i] is .Some(f) {
             t[i] = f.value
@@ -683,18 +706,18 @@ pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports:
     // What is nothing beside the smallest temperature that the script starts from.
     let begun: Vec<f64> = Vec.filled(n.len(), std.f64.INFINITY)
     for p in initial.parts {
-        if p.comp != "T" { continue }
-        for k in 0..p.nodes.len() { if n.find(g, p.nodes[k], .T) is .Some(at) && start[at] is .None { begun[at] = p.known(k).least } }
+        if p.comp != d.primal() { continue }
+        for k in 0..p.nodes.len() { if n.find(g, p.nodes[k], d) is .Some(at) && start[at] is .None { begun[at] = p.known(k).least } }
     }
     // A step never makes the heat of an error grow: its norm by the capacity bounds
     // all that earlier steps left.
     let left = heat_of(g, n, capacity, Vec.from_fn(n.len()) { i => if start[i] is .None { off[i] } else { 0.0 } })
     let give: Option<Vec<f64>> = .None
-    let origins = Origins { g: g.clone(), n: n.clone(), supports: supports.clone(), loads: loads.clone(), outside: outside.clone(), moments: moments.clone(), theta, capacity: capacity.clone(), conduction: conduction.clone() }
+    let origins = Origins { dof: d, g: g.clone(), n: n.clone(), supports: supports.clone(), loads: loads.clone(), outside: outside.clone(), moments: moments.clone(), theta, capacity: capacity.clone(), conduction: conduction.clone() }
     let first = Vec.from_fn(n.len()) { i => if start[i] is .None { t[i] } else { 0.0 } }
     let first_off = Vec.from_fn(n.len()) { i => if start[i] is .None { off[i] } else { 0.0 } }
-    let out: Vec<NodalField> = []
-    let before = loads.heat(g, n, outside, moments.at(0))?
+    let out = Transient { dof: d, initial: begun_from(g, n, d, initial, start), values: [], reactions: [], held: n.field(Vec.filled(n.len(), 0.0), true) { i => start[i] is .Some(_) } }
+    let before = loads.heat(d, g, n, outside, moments.at(0))?
     let matrix: Vec<Block> = []
     let built_for = 0.0
     for i in 1..times.len() {
@@ -704,13 +727,14 @@ pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports:
             built_for = dt
             matrix = scheme(capacity, conduction, dt, theta)
         }
-        let after = loads.heat(g, n, outside, moments.at(i))?
+        let after = loads.heat(d, g, n, outside, moments.at(i))?
         let load: Vec<f64> = Vec.from_fn(n.len()) { k => theta * after.values[k] + (1.0 - theta) * before.values[k] }
         n.multiply(g, capacity, 1.0 / built_for, t, mut load)
         n.multiply(g, conduction, theta - 1.0, t, mut load)
-        let fixed = n.held(g, supports, loads.imposed(g, "TIMP", moments.at(i))?, "PASAPAS")?
+        let fixed = n.held(g, supports, loads.imposed(g, d.imposing(), moments.at(i))?, "PASAPAS")?
         let was = t
-        t = n.solve(g, matrix, fixed, load, [], "PASAPAS")?.u.clone()
+        let solved = n.solve(g, matrix, fixed, load, [], "PASAPAS")?
+        t = solved.u.clone()
         // The supports of the step before act through the last temperatures.
         let own = Vec.from_fn(n.len()) { k => theta * after.blurs[k] + (1.0 - theta) * before.blurs[k] }
         let old = Vec.from_fn(n.len()) { k => if start[k] is .Some(_) { off[k] } else { 0.0 } }
@@ -741,8 +765,12 @@ pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports:
         }
         left += heat_of(g, n, capacity, Vec.from_fn(n.len()) { k => if fixed[k] is .None { by.motions[k] - past[k] } else { 0.0 } })
         off = Vec.from_fn(n.len()) { k => match fixed[k] { .Some(f) => f.blur, .None => by.motions[k] } }
-        for v in t { if !v.is_finite() { fail fault.of(.Value, "PASAPAS : temperature non finie au temps ${times[i]}") } }
-        out.push(n.loosen(n.field(t, false) { _ => true }.computed(), off))
+        for v in t { if !v.is_finite() { fail fault.of(.Value, "PASAPAS : $noun non finie au temps ${times[i]}") } }
+        out.values.push(n.loosen(n.field(t, false) { _ => true }.computed(), off))
+        // A reaction may be nothing beside the terms it is the sum of.
+        let summed = acting.clone()
+        n.spread(g, matrix, t.map { x => x.abs() }, mut summed)
+        out.reactions.push(n.loosen(n.field(solved.residual, true) { k => fixed[k] is .Some(_) }.computed(), Vec.from_fn(n.len()) { k => by.net[k] + 8.0 * GIVEN * summed[k] }))
         before = after
     }
     out

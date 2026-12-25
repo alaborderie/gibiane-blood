@@ -3,16 +3,23 @@
 namespace fem
 
 @derive(Copy, Eq)
-pub enum Dof { Ur, Ux, Uy, Uz, Rx, Ry, Rz, T }
-
-const DOFS: [Dof; 8] = [.Ur, .Ux, .Uy, .Uz, .Rx, .Ry, .Rz, .T]
-pub const DOF_KINDS: u64 = 8
-
-pub fn Dof.code(d: Dof) -> u64 {
-    match d { .Ur => 0, .Ux => 1, .Uy => 2, .Uz => 3, .Rx => 4, .Ry => 5, .Rz => 6, .T => 7 }
+pub enum Dof {
+    Ur, Ux, Uy, Uz, Rx, Ry, Rz, T
+    /// A species of `MODE DIFFUSION`, by its packed names: see `Dof.species`.
+    Named(u64)
 }
 
-pub fn Dof.of_code(code: u64) -> Dof { DOFS[code] }
+const DOFS: [Dof; 8] = [.Ur, .Ux, .Uy, .Uz, .Rx, .Ry, .Rz, .T]
+/// Unknowns every model knows; the numbers from here on are species.
+pub const FIXED_DOFS: u64 = 8
+/// More than any number of an unknown: `FIXED_DOFS` and all names that fit.
+pub const DOF_KINDS: u64 = 2_565_726_417
+
+pub fn Dof.code(d: Dof) -> u64 {
+    match d { .Ur => 0, .Ux => 1, .Uy => 2, .Uz => 3, .Rx => 4, .Ry => 5, .Rz => 6, .T => 7, .Named(n) => FIXED_DOFS + n }
+}
+
+pub fn Dof.of_code(code: u64) -> Dof { if code < FIXED_DOFS { DOFS[code] } else { .Named(code - FIXED_DOFS) } }
 
 /// Whether the same value at every node strains an element: a rotation strains a
 /// beam unless its ends also move, a radial displacement stretches the hoops.
@@ -21,14 +28,15 @@ pub fn Dof.strains_alone(d: Dof) -> bool { d is .Rx | .Ry | .Rz | .Ur }
 
 /// Name of the unknown.
 pub fn Dof.primal(d: Dof) -> str {
-    match d { .Ur => "UR", .Ux => "UX", .Uy => "UY", .Uz => "UZ", .Rx => "RX", .Ry => "RY", .Rz => "RZ", .T => "T" }
+    match d { .Ur => "UR", .Ux => "UX", .Uy => "UY", .Uz => "UZ", .Rx => "RX", .Ry => "RY", .Rz => "RZ", .T => "T", .Named(n) => primal_name(n) }
 }
 
 /// Name of the matching load.
 pub fn Dof.dual(d: Dof) -> str {
-    match d { .Ur => "FR", .Ux => "FX", .Uy => "FY", .Uz => "FZ", .Rx => "MX", .Ry => "MY", .Rz => "MZ", .T => "Q" }
+    match d { .Ur => "FR", .Ux => "FX", .Uy => "FY", .Uz => "FZ", .Rx => "MX", .Ry => "MY", .Rz => "MZ", .T => "Q", .Named(n) => dual_name(n) }
 }
 
+/// The unknown of that name, species left aside.
 pub fn Dof.from_primal(name: str) -> Option<Dof> {
     for d in DOFS {
         if d.primal() == name { return .Some(d) }
@@ -56,10 +64,20 @@ pub struct Space {
 }
 
 @derive(Copy, Eq)
-pub enum Law { Bar, Beam, Timoshenko, Shell, Solid, Thermal, Convection }
+pub enum Law {
+    Bar, Beam, Timoshenko, Shell, Solid, Thermal, Convection
+    /// Fick's law, for one species.
+    Fick(Dof)
+}
 
 /// Conduction and convection share the unknown `T`.
 pub fn Law.is_thermal(l: Law) -> bool { l is .Thermal | .Convection }
+
+/// Heat and species: one scalar at each node, and a flux.
+pub fn Law.is_scalar(l: Law) -> bool { l is .Thermal | .Convection | .Fick(_) }
+
+/// The species a zone moves.
+pub fn Law.species(l: Law) -> Option<Dof> { if l is .Fick(d) { .Some(d) } else { .None } }
 
 /// Both beam theories share their unknowns, sections and results.
 pub fn Law.is_beam(l: Law) -> bool { l is .Beam | .Timoshenko }
@@ -75,7 +93,7 @@ pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
         .Beam | .Timoshenko => shape == .Seg2 && dim > 1,
         .Shell => shape == .Qua4 && dim == 3,
         .Solid => shape.dim() == dim && dim > 1,
-        .Thermal => shape.dim() > 0 && shape.dim() <= dim,
+        .Thermal | .Fick(_) => shape.dim() > 0 && shape.dim() <= dim,
         .Convection => shape.dim() < dim && (shape.dim() > 0 || dim == 1),
     }
 }
@@ -121,9 +139,12 @@ pub struct FieldZone {
     pub data: Vec<f64>
     /// `TRAC` curve of a plastic material.
     pub traction: Option<curve.Curve> = .None
-    /// `MATE` made these constants for a `PARFAIT` or `CINEMATIQUE` zone, whose
-    /// `SIGY` and `H` have bounds. A field computed from them is a plain one.
+    /// `MATE` made these constants for a zone whose properties have bounds: `SIGY` and
+    /// `H` of a `PARFAIT` or `CINEMATIQUE` one, all those of `DIFFUSION`. A field
+    /// computed from them is a plain one.
     pub yields: bool = false
+    /// The species these values are for. Two may share their elements, not their `KD`.
+    pub species: Option<Dof> = .None
     /// How far each component may be from what it stands for, or empty when only
     /// the last digits are unknown.
     pub offs: Vec<f64> = []
@@ -158,7 +179,7 @@ pub fn ElementField.component(f: ElementField, comp: str) -> ElementField {
             if z.comps[c] == comp {
                 let data: Vec<f64> = []
                 for k in 0..(z.part.count() * z.points) { data.push(z.data[k * z.comps.len() + c]) }
-                zones.push(FieldZone { part: z.part.clone(), comps: [comp.clone()], points: z.points, place: z.place, data, offs: [z.off(c)] })
+                zones.push(FieldZone { part: z.part.clone(), comps: [comp.clone()], points: z.points, place: z.place, data, species: z.species, offs: [z.off(c)] })
             }
         }
     }
@@ -269,7 +290,7 @@ pub fn ElementField.restricted(f: ElementField, g: mesh.Geometry, parts: Vec<mes
                 data.append_copy(low)
             }
             if conn.is_empty() { continue }
-            zones.push(FieldZone { part: mesh.Part { shape: p.shape, conn }, comps: z.comps.clone(), points: z.points, place: z.place, data, traction: z.traction.clone(), yields: z.yields, offs: z.offs.clone() })
+            zones.push(FieldZone { part: mesh.Part { shape: p.shape, conn }, comps: z.comps.clone(), points: z.points, place: z.place, data, traction: z.traction.clone(), yields: z.yields, species: z.species, offs: z.offs.clone() })
         }
     }
     ElementField { zones }
@@ -491,7 +512,7 @@ priv fn NodalPart.take(mut p: NodalPart, from: NodalPart, i: u64, node: u64) {
 pub fn NodalField.restricted(f: NodalField, g: mesh.Geometry, wanted: Set<u64>, op: str) -> NodalField fails { fault.Fault } {
     let out = NodalField { parts: [] }
     for p in f.parts {
-        let load = Dof.from_dual(p.comp) is .Some(_)
+        let load = is_load(g, p.comp)
         let kept = NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
         let seen: Map<u64, u64> = Map.new()
         // What is known at the ranks of `kept` that merged points share: every
@@ -522,6 +543,17 @@ pub fn NodalField.restricted(f: NodalField, g: mesh.Geometry, wanted: Set<u64>, 
             if load { kept.set(at, Fine.total(terms))? } else { kept.fine[at] = terms[0].clone() }
         }
         out.parts.push(kept)
+    }
+    out
+}
+
+/// What the field holds on the points `keep` takes, as they are numbered.
+fn NodalField.only(f: NodalField, keep: u64 -> bool) -> NodalField {
+    let out = NodalField { parts: [] }
+    for p in f.parts {
+        let kept = NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        for i in 0..p.nodes.len() { if keep(p.nodes[i]) { kept.take(p, i, p.nodes[i]) } }
+        if !kept.nodes.is_empty() { out.parts.push(kept) }
     }
     out
 }

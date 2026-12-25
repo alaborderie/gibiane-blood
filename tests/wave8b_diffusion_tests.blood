@@ -1,0 +1,660 @@
+/// `MODE DIFFUSION FICK` with the names of `INCO`: steady, transient, several species at
+/// once, beside heat, and through `SAUV` and `REST`. Every geometry, constant and
+/// loading here is made for these tests, and every expected value is a closed form
+/// written beside it.
+namespace wave8b_diffusion_tests
+
+priv fn text(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn parsed(out: str) -> Vec<f64> {
+    let got: Vec<f64> = []
+    for w in out.replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        let x: Option<f64> = try { Option.Some(std.num.parse_f64(w)?) } catch { _ => Option.None }
+        let .Some(v) = x else {
+            dbg("$out")
+            return []
+        }
+        got.push(v)
+    }
+    got
+}
+
+priv fn numbers(src: str) -> Vec<f64> { parsed(text(src)) }
+
+/// Each value within `tol` of the wanted one, relative to the largest wanted.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { dbg("got $got, want $want"); return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * largest) { dbg("got $got, want $want"); return false } }
+    true
+}
+
+/// Whether the script is refused with that kind of error and those words.
+priv fn refused(src: str, kind: str, why: str) -> bool {
+    let got = text(src)
+    let ok = got.starts_with("$kind ") && got.contains(why)
+    if !ok { dbg("$src : $got") }
+    ok
+}
+
+/// A body of length 1.75 along x, `V`, its ends `E0` and `E1`, and the area of an end.
+priv fn bodies() -> Vec<(str, str, f64)> {
+    let out: Vec<(str, str, f64)> = []
+    for e in ["SEG2", "SEG3"] { out.push(("ligne $e", "OPTI DIME 1 ELEM $e; E0 = POIN 0.; E1 = POIN 1.75; V = DROI 5 E0 E1; ", 1.0)) }
+    for e in ["TRI3", "QUA4", "TRI6", "QUA8"] {
+        out.push(("plan $e", "OPTI DIME 2 ELEM $e; O = 0. 0.; B = 1.75 0.; W = 0. 0.6; V = (DROI 5 O B) TRAN 2 W; E0 = V POIN DROI O W; E1 = V POIN DROI B (1.75 0.6); ", 0.6))
+    }
+    for e in ["QUA4", "TRI3", "QUA8"] {
+        out.push(("volume $e", "OPTI DIME 3 ELEM $e; O = 0. 0. 0.; B = 1.75 0. 0.; W = 0. 0.6 0.; H = 0. 0. 0.35; V = ((DROI 3 O B) TRAN 1 W) TRAN 1 H; E0 = V POIN PLAN O W H; E1 = V POIN PLAN B (B PLUS W) (B PLUS H); ", 0.21))
+    }
+    out
+}
+
+// ---------------------------------------------------------------- Steady
+
+// C = 3 - 4.5 x / 1.75, J = -KD (C1 - C0) / L: 0.42 * 4.5 / 1.75 = 1.08 through each
+// unit of area, which enters where C is 3 and leaves where it is -1.5.
+test "steady Fick slab: the profile, the gradient, and what enters leaves" {
+    for (name, body, area) in bodies() {
+        let got = numbers("$body MO = MODE V DIFFUSION FICK ISOTROPE; MA = MATE MO KD 0.42; B0 = BLOQ CO E0; B1 = BLOQ CO E1; R = (COND MO MA) ET B0 ET B1; S = RESO R ((DEPI B0 3.) ET (DEPI B1 -1.5)); REF = ((COOR 1 V) * (-4.5 / 1.75)) + (MANU CHPO V 1 SCAL 3.); D = (EXCO S 'CO' 'SCAL') - REF; G = GRAD MO S; F = REAC R S; F0 = REAC B0 S; F1 = REAC B1 S; MESS (MAXI (ABS D)) (MINI (EXCO G 'CO,X')) (MAXI (EXCO G 'CO,X')) (MAXI (EXCO (RESU F0) 'QCO')) (MAXI (EXCO (RESU F1) 'QCO')) (MAXI (ABS (RESU F)));")
+        let slope = -4.5 / 1.75
+        if !agree(got, [0.0, slope, slope, 1.08 * area, -1.08 * area, 0.0], 1.0e-12) { dbg("$name"); assert false }
+    }
+}
+
+// In revolution, between r = 0.5 and r = 2 on a height of 0.3, the flow through each
+// cylinder is 2 pi h KD (C0 - C1) / ln(r1 / r0), and C = C0 + (C1 - C0) ln(r / r0) / ln 4.
+test "steady diffusion through a tube" {
+    let got = numbers("OPTI DIME 2 ELEM QUA8 MODE AXIS; O = 0.5 0.; B = 2. 0.; W = 0. 0.3; V = (DROI 24 O B) TRAN 1 W; E0 = V POIN DROI O (0.5 0.3); E1 = V POIN DROI B (2. 0.3); MO = MODE V DIFFUSION INCO 'CL'; MA = MATE MO KD 0.7; B0 = BLOQ CL E0; B1 = BLOQ CL E1; S = RESO ((COND MO MA) ET B0 ET B1) (DEPI B0 5.); MESS (EXTR S 'CL' (V POIN PROC (1. 0.))) (MAXI (RESU (REAC B0 S))) (MAXI (RESU (REAC B1 S)));")
+    let flow = 2.0 * std.f64.PI * 0.3 * 0.7 * 5.0 / (4.0f64).ln()
+    assert agree(got, [2.5, flow, -flow], 1.0e-6)
+}
+
+// A source s in a slab held at zero at both ends: C = s x (L - x) / (2 KD), half of the
+// s L A produced leaves by each end. `SECT` multiplies all flows on a line, so the
+// profile keeps for a source given per unit of length times the section.
+test "a source of species, and the section of a line" {
+    let got = numbers("OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 1.3; V = DROI 4 A B; MO = MODE V DIFFUSION INCO 'NA'; BL = (BLOQ NA A) ET (BLOQ NA B); F = SOUR MO 0.9; S = RESO ((COND MO (MATE MO KD 0.25)) ET BL) F; T = RESO ((COND MO (MATE MO KD 0.25 SECT 4.)) ET BL) F; MESS (EXTR S 'NA' (V POIN PROC (POIN 0.65))) (EXTR T 'NA' (V POIN PROC (POIN 0.65))) (MAXI (RESU (REAC BL S))) (MAXI (RESU (REAC BL T)));")
+    let top = 0.9 * 0.65 * 0.65 / 0.5
+    assert agree(got, [top, top / 4.0, -1.17, -1.17], 1.0e-12)
+}
+
+// L1 = 0.8 with KD 0.2, L2 = 1.2 with KD 3: L / KD = 4 + 0.4, so KD_eff = 2 / 4.4 and
+// the flow for a drop of 11 is 2.5. The interface is at 11 - 2.5 * 4 = 1.
+test "layered slab: harmonic diffusivity and a continuous flux" {
+    let line = "OPTI DIME 1 ELEM SEG2; E0 = POIN 0.; I = POIN 0.8; E1 = POIN 2.; V1 = DROI 3 E0 I; V2 = DROI 5 I E1; "
+    let plane = "OPTI DIME 2 ELEM QUA4; O = 0. 0.; P = 0.8 0.; Q = 2. 0.; W = 0. 0.5; V1 = (DROI 3 O P) TRAN 2 W; V2 = (DROI 5 P Q) TRAN 2 W; ELIM 1.E-6 (V1 ET V2); E0 = V1 POIN DROI O W; E1 = V2 POIN DROI Q (Q PLUS W); I = V1 POIN PROC P; "
+    let slabs: Vec<(str, f64)> = [(line, 1.0), (plane, 0.5)]
+    for (body, area) in slabs {
+        let got = numbers("$body M1 = MODE V1 DIFFUSION INCO 'V1'; M2 = MODE V2 DIFFUSION INCO 'V1'; MO = M1 ET M2; MA = (MATE M1 KD 0.2) ET (MATE M2 KD 3.); B0 = BLOQ 'V1' E0; B1 = BLOQ 'V1' E1; S = RESO ((COND MO MA) ET B0 ET B1) (DEPI B0 11.); G1 = GRAD M1 S; G2 = GRAD M2 S; MESS (EXTR S 'V1' I) (-0.2 * (MAXI (EXCO G1 'V1,X'))) (-0.2 * (MINI (EXCO G1 'V1,X'))) (-3. * (MAXI (EXCO G2 'V1,X'))) (-3. * (MINI (EXCO G2 'V1,X'))) (MAXI (RESU (REAC B0 S))) (MAXI (RESU (REAC B1 S)));")
+        assert agree(got, [1.0, 2.5, 2.5, 2.5, 2.5, 2.5 * area, -2.5 * area], 1.0e-12)
+        assert (got[1] - 11.0 * (2.0 / 4.4) / 2.0).abs() < 1.0e-12
+    }
+}
+
+// ---------------------------------------------------------------- Names
+
+test "INCO names the unknown and its flux" {
+    for (words, primal, dual) in [("", "CO", "QCO"), ("INCO 'HI'", "HI", "QHI"), ("INCO 'C6' 'FLC6'", "C6", "FLC6"), ("INCO HI ISOTROPE", "HI", "QHI"), ("INCO 'VE' SEG2", "VE", "QVE"), ("INCO 'CL' 'FCL' FICK", "CL", "FCL"), ("ISOTROPE INCO 'X'", "X", "QX"), ("INCO 'CO  ' 'QCO '", "CO", "QCO")] {
+        let got = text("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.5; V = DROI 1 A B; MO = MODE V DIFFUSION $words; BL = BLOQ '$primal' A; S = RESO ((COND MO (MATE MO KD 2.)) ET BL) (FLUX MO 3. B); LIST (EXTR S 'COMP'); LIST (EXTR (REAC BL S) 'COMP'); MESS (EXTR S '$primal' B) (EXTR (REAC BL S) '$dual' A);")
+        let lines = got.split("\n")
+        let last = lines[lines.len() - 1].clone()
+        let clean = got.replace("\n", " ").split(" ").map { n => n.trim().clone() }
+        if !(clean.contains(primal) && clean.contains("LX") && clean.contains(dual)) { dbg("$words : $got"); assert false }
+        assert agree(parsed(last), [0.75, -3.0], 1.0e-12)
+    }
+}
+
+// On the same elements: HI with KD 2e-9 from 4e-6 to 0, C6 with KD 5e3 fed by 2e6 at B
+// and held at 1e4 at A. Alone or together, each has the same digits.
+test "two species on the same elements do not see each other" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.4; V = DROI 6 A B; M1 = MODE V DIFFUSION INCO 'HI'; M2 = MODE V DIFFUSION INCO 'C6' 'FLC6'; A1 = MATE M1 KD 2.E-9 CDIF 7.; A2 = MATE M2 KD 5.E3 CDIF 0.1; B1 = BLOQ HI A; E1 = BLOQ HI B; B2 = BLOQ 'C6' A; F1 = DEPI B1 4.E-6; F2 = (DEPI B2 1.E4) ET (FLUX M2 2.E6 B); P = V POIN 3; "
+    let apart = "R1 = (COND M1 A1) ET B1 ET E1; R2 = (COND M2 A2) ET B2; S1 = RESO R1 F1; S2 = RESO R2 F2; MESS (EXTR S1 'HI' P) (EXTR S2 'C6' P) (EXTR S2 'C6' B) (EXTR (REAC B1 S1) 'QHI' A) (EXTR (REAC B2 S2) 'FLC6' A);"
+    let one = numbers("$start $apart")
+    for (models, materials) in [("M1 ET M2", "A1 ET A2"), ("M2 ET M1", "A1 ET A2"), ("M1 ET M2", "A2 ET A1")] {
+        let both = numbers("$start R = (COND ($models) ($materials)) ET B1 ET B2 ET E1; S = RESO R (F1 ET F2); F = REAC R S; MESS (EXTR S 'HI' P) (EXTR S 'C6' P) (EXTR S 'C6' B) (EXTR F 'QHI' A) (EXTR F 'FLC6' A);")
+        assert both.len() == 5 && one.len() == 5
+        for i in 0..5 { assert (both[i] - one[i]).abs() <= 1.0e-13 * one[i].abs() }
+    }
+    let x = parsed(text("$start MESS (COOR 1 P);"))
+    let want: Vec<f64> = [4.0e-6 * (1.0 - x[0] / 1.4), 1.0e4 + 400.0 * x[0], 1.0e4 + 560.0, 2.0e-9 * 4.0e-6 / 1.4, -2.0e6]
+    for i in 0..5 { assert (one[i] - want[i]).abs() <= 1.0e-12 * want[i].abs() }
+    // `SOUR`, `FLUX` and `CAPA` act on every species of the model.
+    let all = numbers("$start F = SOUR (M1 ET M2) 0.5; G = FLUX (M1 ET M2) 3. B; MESS (MAXI (RESU (EXCO F 'QHI'))) (MAXI (RESU (EXCO F 'FLC6'))) (EXTR G 'QHI' B) (EXTR G 'FLC6' B);")
+    assert agree(all, [0.7, 0.7, 3.0, 3.0], 1.0e-12)
+    // The materials keep their species through REDU, EXCO and a product.
+    let kept = numbers("$start MA = ((EXCO A1 'KD') * 3.) ET (REDU A2 V); S = RESO ((COND (M1 ET M2) MA) ET B1 ET E1 ET B2) (F1 ET F2); MESS (EXTR (REAC B1 S) 'QHI' A) (EXTR S 'C6' B);")
+    assert (kept[0] - 3.0 * want[3]).abs() <= 1.0e-12 * want[3] && (kept[1] - want[2]).abs() <= 1.0e-12 * want[2]
+}
+
+// RELA ties the species of two points: C6 at B is twice C6 at A plus 1.
+test "RELA and unilateral blockings hold a species" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; V = DROI 4 A B; MO = MODE V DIFFUSION INCO 'C6' 'FLC6'; K = COND MO (MATE MO KD 4.); "
+    let tied = numbers("$start RE = RELA 1. 'C6' B - 2. 'C6' A; BL = BLOQ 'C6' A; S = RESO (K ET RE ET BL) ((DEPI RE 1.) ET (DEPI BL 3.)); MESS (EXTR S 'C6' A) (EXTR S 'C6' B);")
+    assert agree(tied, [3.0, 7.0], 1.0e-12)
+    // Fed by 6 at B, C6 would reach 3; it is kept under 1 and 4 leaves there.
+    let kept = numbers("$start BL = BLOQ 'C6' A; MX = BLOQ MAXI 'C6' B; S = RESO (K ET BL ET MX) ((FLUX MO 6. B) ET (DEPI MX 1.)); MESS (EXTR S 'C6' B) (EXTR (REAC MX S) 'FLC6' B) (EXTR (REAC BL S) 'FLC6' A);")
+    assert agree(kept, [1.0, -4.0, -2.0], 1.0e-12)
+}
+
+/// Gibiane decks often pad a word to four characters.
+test "a name padded with blanks is the name" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; V = DROI 4 A B; EV = EVOL MANU (PROG 0. 9.) (PROG 1. 1.); "
+    let padded = "$start MO = MODE V 'DIFFUSION' 'FICK' 'INCO' 'C6  ' 'FLC6'; MA = MATE MO 'KD  ' 4. 'CDIF' 1.; BL = BLOQ 'C6  ' A; F = MANU CHPO B 1 'FLC6 ' 6.; S = RESO ((COND MO MA) ET BL) ((DEPI BL 1.) ET F); "
+    assert agree(numbers("$padded MESS (EXTR S 'C6  ' B) (EXTR MA 'KD  ' 1 1 1);"), [4.0, 4.0], 1.0e-12)
+    assert text("$padded LO = (CHAR 'CIMP ' (DEPI BL 1.) EV) ET (CHAR 'FLC6 ' F EV); MESS (TYPE LO);") == "CHARGEME"
+    let heat = "$start MO = MODE V THERMIQUE; MA = MATE MO 'K   ' 3. 'RHO ' 2. 'C   ' 1.; BL = BLOQ 'T   ' A; "
+    assert agree(numbers("$heat S = RESO ((COND MO MA) ET BL) (MANU CHPO B 1 'Q   ' 6.); MESS (EXTR S 'T   ' B);"), [4.0], 1.0e-12)
+    // Padding hides nothing: another property is refused as before.
+    assert text("$start MO = MODE V DIFFUSION; MA = MATE MO 'K   ' 3.;").contains("'K' n'est pas lu par un modele DIFFUSION")
+}
+
+// ---------------------------------------------------------------- Beside heat
+
+/// The words of heat and of a species for the same problem.
+priv fn twins() -> Vec<(str, str)> { [("MODE V THERMIQUE;MATE MO K 1.7 RHO 2.5 C 0.8 ;T;Q;TEMPERATURES;BLOCAGES_THERMIQUES;TIMP", "heat"), ("MODE V DIFFUSION INCO 'HI';MATE MO KD 1.7 CDIF 2. ;HI;QHI;CONCENTRATIONS;BLOCAGES_DIFFUSIONS;CIMP", "species")] }
+
+test "Fick with KD = k and CDIF = rho c is conduction, to the last digits" {
+    for (name, body, _) in bodies() {
+        let got: Vec<Vec<f64>> = []
+        for (words, _) in twins() {
+            let w = words.split(";")
+            let (u, q) = (w[2].clone(), w[3].clone())
+            let model = "$body MO = ${w[0]}; MA = ${w[1]}; B0 = BLOQ $u E0; B1 = BLOQ $u E1; P = V POIN 4; "
+            let steady = numbers("$model S = RESO ((COND MO MA) ET B0) ((DEPI B0 0.3) ET (SOUR MO 1.1)); MESS (EXTR S $u P) (MAXI (EXCO S $u)) (MAXI (ABS (REAC B0 S)));")
+            let moving = numbers("$model TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . ${w[5]} = B0 ET B1; TAB . RELAXATION_THETA = 0.75; TAB . ${w[4]} = TABLE; TAB . ${w[4]} . 0 = MANU CHPO V 1 $u 0.2; TAB . CHARGEMENT = (CHAR ${w[6]} (DEPI B1 2.) (EVOL MANU (PROG 0. 1.) (PROG 0.5 3.))) ET (CHAR $q (SOUR MO 0.9) (EVOL MANU (PROG 0. 1.) (PROG 1. 1.))); TAB . TEMPS_CALCULES = PROG 0. 0.05 0.1 0.4; PASAPAS TAB; S = TAB . ${w[4]} . 3; MESS (EXTR S $u P) (EXTR S $u (V POIN 2)) (MINI S) (MAXI S);")
+            assert steady.len() == 3 && moving.len() == 4
+            for x in moving { steady.push(x) }
+            got.push(steady)
+        }
+        if !agree(got[1], got[0], 1.0e-14) { dbg("$name"); assert false }
+    }
+}
+
+// Heat: T from 0 to 20 with K 5. Species: from 1e-3 to 0 with KD 1e-6.
+test "heat and a species in one model, steady and through PASAPAS" {
+    let start = "OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 0.5; V = DROI 3 A B; MT = MODE V THERMIQUE; MD = MODE V DIFFUSION; AT = MATE MT K 5. RHO 2. C 3.; AD = MATE MD KD 1.E-6 CDIF 0.4; TA = BLOQ T A; TB = BLOQ T B; DA = BLOQ CO A; DB = BLOQ CO B; P = V POIN PROC (POIN 0.25); "
+    let steady = numbers("$start S = RESO ((COND (MT ET MD) (AT ET AD)) ET TA ET TB ET DA ET DB) ((DEPI TB 20.) ET (DEPI DA 1.E-3)); MESS (EXTR S T P) (EXTR (REAC TB S) Q B) ((EXTR S CO P) * 1.E4) ((EXTR (REAC DA S) QCO A) * 1.E10);")
+    assert agree(steady, [10.0, 200.0, 5.0, 20.0], 1.0e-12)
+    let table = "$start TAB = TABLE; TAB . CARACTERISTIQUES = AT ET AD; TAB . TEMPS_CALCULES = PROG 0. 0.2 0.5; "
+    let heat = "TAB . BLOCAGES_THERMIQUES = TA ET TB; TAB . TEMPERATURES = TABLE; TAB . TEMPERATURES . 0 = MANU CHPO V 1 T 7.; "
+    let species = "TAB . BLOCAGES_DIFFUSIONS = DA; "
+    let warm = "CHAR TIMP (DEPI TB 20.) (EVOL MANU (PROG 0. 1.) (PROG 0. 1.))"
+    let rich = "CHAR CIMP (DEPI DA 1.E-3) (EVOL MANU (PROG 0. 1.) (PROG 0. 1.))"
+    let show_heat = "MESS (EXTR (TAB . TEMPERATURES . 2) T P) (EXTR (TAB . TEMPERATURES . 1) T P); "
+    let show_species = "MESS (EXTR (TAB . CONCENTRATIONS . 2) CO P) (EXTR (TAB . REACTIONS_DIFFUSIONS . 2) QCO A) (DIME (TAB . CONCENTRATIONS)); "
+    let hot = text("$table TAB . MODELE = MT; $heat TAB . CHARGEMENT = $warm; PASAPAS TAB; $show_heat")
+    let slow = text("$table TAB . MODELE = MD; $species TAB . CHARGEMENT = $rich; PASAPAS TAB; $show_species")
+    let both = text("$table TAB . MODELE = MT ET MD; $heat $species TAB . CHARGEMENT = ($warm) ET ($rich); PASAPAS TAB; $show_heat $show_species")
+    if both != "$hot\n $slow" && both != "$hot\n$slow" { dbg("$both / $hot / $slow") }
+    assert parsed(both).len() == 5 && parsed(both) == parsed("$hot $slow")
+}
+
+// ---------------------------------------------------------------- Transient
+
+// C = sin(pi x / L) decays as exp(-KD pi^2 t / (CDIF L^2)). Quadratic elements leave
+// 1e-5 of it, and Crank-Nicolson (rate dt)^2 / 12 of the exponent. During a step each
+// end lets in -KD pi / L times the mean of C, which is negative: the species leaves.
+test "a sine decays at the exact rate, and what leaves is what is lost" {
+    let (length, kd, cdif): (f64, f64, f64) = (1.6, 0.3, 1.2)
+    let rate = kd * std.f64.PI * std.f64.PI / (cdif * length * length)
+    let got = numbers("OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 1.6; V = DROI 12 A B; MO = MODE V DIFFUSION INCO 'VE'; MA = MATE MO KD 0.3 CDIF 1.2; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . BLOCAGES_DIFFUSIONS = (BLOQ VE A) ET (BLOQ VE B); TAB . CONCENTRATIONS = TABLE; C0 = NOMC VE (SIN ((COOR 1 V) * (180. / 1.6))); TAB . CONCENTRATIONS . 0 = C0; TAB . RELAXATION_THETA = 0.5; TAB . TEMPS_CALCULES = PROG 0. PAS 0.01 1.; PASAPAS TAB; C1 = TAB . CONCENTRATIONS . 50; C2 = TAB . CONCENTRATIONS . 100; R = TAB . REACTIONS_DIFFUSIONS . 100; N = DIME (TAB . TEMPS); M0 = 1.2 * (MAXI (RESU (SOUR MO C0))); M2 = 1.2 * (MAXI (RESU (SOUR MO C2))); LOST = 0.; REPE BO 100; LOST = LOST + (MAXI (RESU (TAB . REACTIONS_DIFFUSIONS . &BO))); FIN BO; MESS (MAXI C1) (MAXI C2) (MAXI (ABS (C2 - (C0 * (EXP (-1. * $rate)))))) (EXTR R QVE A) (EXTR R QVE B) N (M2 - M0) (LOST * 0.01) (TAB . TEMPS . 100);")
+    let flow = kd * std.f64.PI / length * (-rate * 0.995).exp()
+    assert got.len() == 9
+    assert agree(got.slice(0, 2), [(-rate * 0.5).exp(), (-rate).exp()], 2.0e-5)
+    assert got[2] < 2.0e-5
+    assert agree(got.slice(3, 5), [-flow, -flow], 1.0e-3)
+    assert got[5] == 101.0 && (got[8] - 1.0).abs() < 1.0e-12
+    assert got[6] < 0.0 && agree([got[7]], [got[6]], 1.0e-9)
+}
+
+// Two-node elements of size h: the sine is a mode of the discrete problem, of rate
+// r = 6 KD (1 - cos a) / (CDIF h^2 (2 + cos a)), a = pi h / L, and each step multiplies
+// it by (1 - (1 - theta) r dt) / (1 + theta r dt). Without RELAXATION_THETA, theta is 1.
+test "the scheme is implicit unless RELAXATION_THETA says otherwise" {
+    let (h, kd, cdif): (f64, f64, f64) = (0.2, 0.3, 1.2)
+    let c = (std.f64.PI / 8.0).cos()
+    let r = 6.0 * kd * (1.0 - c) / (cdif * h * h * (2.0 + c))
+    let cases: Vec<(str, f64)> = [("", 1.0), ("TAB . RELAXATION_THETA = 1.;", 1.0), ("TAB . RELAXATION_THETA = 0.6;", 0.6)]
+    for (given, theta) in cases {
+        let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.6; V = DROI 8 A B; MO = MODE V DIFFUSION; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO KD 0.3 CDIF 1.2; TAB . BLOCAGES_DIFFUSIONS = (BLOQ CO A) ET (BLOQ CO B); TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = NOMC CO (SIN ((COOR 1 V) * (180. / 1.6))); $given TAB . TEMPS_CALCULES = PROG 0. 0.25 0.5 0.75; PASAPAS TAB; MESS (MAXI (TAB . CONCENTRATIONS . 1)) (MAXI (TAB . CONCENTRATIONS . 3));")
+        let factor = (1.0 - (1.0 - theta) * r * 0.25) / (1.0 + theta * r * 0.25)
+        assert agree(got, [factor, factor * factor * factor], 1.0e-12)
+    }
+}
+
+// C = a t + a CDIF x^2 / (2 KD) solves the equation, whatever the scheme, on elements
+// of three nodes: nothing flows at x = 0, a CDIF L enters at x = L. For HI, a = 0.5,
+// CDIF = 2, KD = 0.25: C = t / 2 + 2 x^2. For C6, a = -3, CDIF = 0.1, KD = 0.6:
+// C = -3 t - x^2 / 4. L = 1.2.
+test "CIMP that varies, and a flux by the name of its component, for two species" {
+    let start = "OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 1.2; V = DROI 4 A B; M1 = MODE V DIFFUSION INCO 'HI'; M2 = MODE V DIFFUSION INCO 'C6' 'FLC6'; MO = M1 ET M2; MA = (MATE M1 KD 0.25 CDIF 2.) ET (MATE M2 KD 0.6 CDIF 0.1); X = COOR 1 V; X2 = X * X; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = (NOMC HI (X2 * 2.)) ET (NOMC 'C6' (X2 * -0.25)); TAB . TEMPS_CALCULES = PROG 0. 0.3 0.5 2.; TAB . CTOL = 1.E-8; "
+    let show = "S = TAB . CONCENTRATIONS . 3; MESS (EXTR S HI A) (EXTR S HI B) (EXTR S 'C6' A) (EXTR S 'C6' B);"
+    let want: Vec<f64> = [1.0, 1.0 + 2.88, -6.0, -6.0 - 0.36]
+    let imposed = "B1 = BLOQ HI B; B2 = BLOQ 'C6' B; TAB . BLOCAGES_DIFFUSIONS = B1 ET B2; TAB . CHARGEMENT = (CHAR CIMP (DEPI B1 1.) (EVOL MANU (PROG 0. 4.) (PROG 2.88 4.88))) ET (CHAR CIMP (DEPI B2 1.) (EVOL MANU (PROG 0. 4.) (PROG -0.36 -12.36))); "
+    let fed = "UN = EVOL MANU (PROG 0. 4.) (PROG 1. 1.); TAB . CHARGEMENT = (CHAR 'QHI' (FLUX M1 1.2 B) UN) ET (CHAR 'FLC6' (FLUX M2 -0.36 B) UN); "
+    for theta in ["", "TAB . RELAXATION_THETA = 0.5; "] {
+        assert agree(numbers("$start $imposed $theta PASAPAS TAB; $show"), want, 1.0e-11)
+        assert agree(numbers("$start $fed $theta PASAPAS TAB; $show"), want, 1.0e-11)
+        // The supports give the same flux.
+        let through = numbers("$start $imposed $theta PASAPAS TAB; REPE I 3; R = TAB . REACTIONS_DIFFUSIONS . &I; MESS (EXTR R 'QHI' B) (EXTR R 'FLC6' B); FIN I; MESS (MAXI (ABS (TAB . REACTIONS_DIFFUSIONS . 0)));")
+        assert agree(through, [1.2, -0.36, 1.2, -0.36, 1.2, -0.36, 0.0], 1.0e-10)
+    }
+    // One field may impose both.
+    let once = imposed.replace("(CHAR CIMP (DEPI B1 1.) (EVOL MANU (PROG 0. 4.) (PROG 2.88 4.88))) ET (CHAR CIMP (DEPI B2 1.) (EVOL MANU (PROG 0. 4.) (PROG -0.36 -12.36)))", "CHAR CIMP ((DEPI B1 1.) ET (DEPI B2 1.)) (EVOL MANU (PROG 0. 4.) (PROG 0. 4.))")
+    assert agree(numbers("$start $once PASAPAS TAB; $show").slice(1, 2), [2.0], 1.0e-12)
+}
+
+// CDIF 2 in a closed body 1.2 long, fed by a source of 0.6: C grows by 0.3 a second
+// from zero, which is where a run starts without CONCENTRATIONS. A constant capacity as
+// large as that of the model halves it.
+test "PASAPAS starts from zero, and adds the constant matrices" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.2; V = DROI 3 A B; MO = MODE V DIFFUSION INCO 'HI'; MA = MATE MO KD 0.25 CDIF 2.; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . TEMPS_CALCULES = PROG 1. 2. 4.; UN = EVOL MANU (PROG 0. 9.) (PROG 1. 1.); TAB . CHARGEMENT = CHAR 'QHI' (SOUR MO 0.6) UN; "
+    let show = "PASAPAS TAB; MESS (MAXI (ABS (TAB . CONCENTRATIONS . 0))) (EXTR (TAB . CONCENTRATIONS . 1) HI A) (EXTR (TAB . CONCENTRATIONS . 2) HI B);"
+    assert agree(numbers("$start $show"), [0.0, 0.3, 0.9], 1.0e-12)
+    assert agree(numbers("$start TAB . CONCENTRATIONS = TABLE; $show"), [0.0, 0.3, 0.9], 1.0e-12)
+    assert agree(numbers("$start TAB . CAPACITE_CONSTANTE = CAPA MO MA; $show"), [0.0, 0.15, 0.45], 1.0e-12)
+    // Held at A and fed at B by 1, C at B tends to L / KD = 4.8, or 1.2 with four
+    // times the conductivity.
+    let held = "$start BL = BLOQ HI A; TAB . BLOCAGES_DIFFUSIONS = BL; TAB . CHARGEMENT = CHAR 'QHI' (FLUX MO 1. B) UN; TAB . TEMPS_CALCULES = PROG 0. 1.E9; "
+    let end = "PASAPAS TAB; MESS (EXTR (TAB . CONCENTRATIONS . 1) HI B) (EXTR (TAB . REACTIONS_DIFFUSIONS . 1) QHI A);"
+    assert agree(numbers("$held $end"), [4.8, -1.0], 1.0e-6)
+    assert agree(numbers("$held TAB . CONDUCTIVITE_CONSTANTE = COND MO (MATE MO KD 0.75); $end"), [1.2, -1.0], 1.0e-6)
+    // A second run writes over the first.
+    assert agree(numbers("$start PASAPAS TAB; TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; MESS (DIME (TAB . CONCENTRATIONS)) (DIME (TAB . REACTIONS_DIFFUSIONS)) (EXTR (TAB . CONCENTRATIONS . 1) HI A);"), [2.0, 2.0, 0.3], 1.0e-12)
+}
+
+/// A line held at both ends and the table of its run.
+const HELD: str = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; V = DROI 3 A B; MO = MODE V DIFFUSION INCO 'HI'; BA = BLOQ HI A; BB = BLOQ HI B; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO KD 0.7 CDIF 1.5; TAB . BLOCAGES_DIFFUSIONS = BA ET BB; "
+
+// Nothing but the supports feeds the body: over each step the species gained is what
+// they let in, `CONCENTRATIONS . 0` included.
+test "the first balance closes too, whatever the initial field says of the supports" {
+    // One element, KD = CDIF = 1, held at 1 on the left from the start. From (1, 0):
+    // (2 C + 1 - 1) / 6 + C - 1 = 0 gives C = 3/4, a gain of 7/8 - 1/2 = 3/8.
+    let unit = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; V = DROI 1 A B; MO = MODE V DIFFUSION; BL = BLOQ CO A; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO KD 1. CDIF 1.; TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . BLOCAGES_DIFFUSIONS = BL; TAB . CHARGEMENT = CHAR CIMP (DEPI BL 1.) (EVOL MANU (PROG 0. 1.) (PROG 1. 1.)); "
+    let show = "PASAPAS TAB; C0 = TAB . CONCENTRATIONS . 0; C1 = TAB . CONCENTRATIONS . 1; MESS (EXTR C0 CO A) (EXTR C0 CO B) (EXTR C1 CO A) (EXTR C1 CO B) (EXTR (TAB . REACTIONS_DIFFUSIONS . 1) QCO A) ((MAXI (RESU (SOUR MO C1))) - (MAXI (RESU (SOUR MO C0))));"
+    for given in ["", "TAB . CONCENTRATIONS = TABLE; ", "U = MANU CHPO V 1 CO 0.; TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = U; ", "TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = MANU CHPO V 1 CO 0.; PASAPAS TAB; "] {
+        let got = numbers("$unit $given $show")
+        assert agree(got, [1.0, 0.0, 1.0, 0.75, 0.375, 0.375], 1.0e-13)
+    }
+    // The field given is not changed, only the one of the table.
+    assert agree(numbers("$unit U = MANU CHPO V 1 CO 0.; TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = U; PASAPAS TAB; MESS (MAXI (ABS U)) (MAXI (TAB . CONCENTRATIONS . 0));"), [0.0, 1.0], 1.0e-14)
+
+    // Several uneven steps, a support that moves, another at zero where the field is not.
+    let drive = "TAB . TEMPS_CALCULES = PROG 0. 0.1 0.15 0.4 1.; TAB . CHARGEMENT = CHAR CIMP (DEPI BA 1.) (EVOL MANU (PROG 0. 0.2 1.) (PROG 1.3 0.4 2.)); "
+    let start = "TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = NOMC HI ((COOR 1 V) + 0.6); "
+    for given in ["", start] {
+        for theta in ["", "TAB . RELAXATION_THETA = 0.5; "] {
+            let got = numbers("$HELD $drive $given $theta PASAPAS TAB; MESS (EXTR (TAB . CONCENTRATIONS . 0) HI A) (EXTR (TAB . CONCENTRATIONS . 0) HI B) (EXTR (TAB . CONCENTRATIONS . 0) HI (V POIN 3)); REPE I 4; J = &I - 1; DT = (TAB . TEMPS . &I) - (TAB . TEMPS . J); GAIN = (MAXI (RESU (SOUR MO (TAB . CONCENTRATIONS . &I)))) - (MAXI (RESU (SOUR MO (TAB . CONCENTRATIONS . J)))); MESS (GAIN * 1.5) (DT * (MAXI (RESU (TAB . REACTIONS_DIFFUSIONS . &I)))); FIN I;")
+            assert got.len() == 11
+            assert got[0] == 1.3 && got[1] == 0.0
+            assert (got[2] == 0.0) == given.is_empty()
+            for i in 0..4 {
+                let (gain, fed) = (got[3 + 2 * i], got[4 + 2 * i])
+                if !((gain - fed).abs() < 1.0e-13 && fed.abs() > 1.0e-3) { dbg("$theta step ${i + 1}: $gain, $fed"); assert false }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Refusals
+
+test "PASAPAS refuses results that would erase its data or each other" {
+    // The table, whole, before and after.
+    let show = "MESS (DIME TAB) (TYPE (TAB . MODELE)) (TYPE (TAB . CARACTERISTIQUES)) (DIME (TAB . TEMPS_CALCULES));"
+    let start = "$HELD TAB . TEMPS_CALCULES = PROG 0. 0.5 1.; "
+    for (own, alias) in [
+        ("TAB . CONCENTRATIONS = TAB;", "'CONCENTRATIONS'"),
+        ("TAB . REACTIONS_DIFFUSIONS = TAB;", "'REACTIONS_DIFFUSIONS'"),
+        ("TAB . TEMPS = TAB;", "'TEMPS'"),
+        ("TAB . CONCENTRATIONS = TABLE; TAB . REACTIONS_DIFFUSIONS = TAB . CONCENTRATIONS;", "'CONCENTRATIONS' et 'REACTIONS_DIFFUSIONS'"),
+        ("TAB . CONCENTRATIONS = TABLE; TAB . TEMPS = TAB . CONCENTRATIONS;", "'TEMPS' et 'CONCENTRATIONS'"),
+    ] {
+        assert refused("$start $own PASAPAS TAB;", "VALEUR", alias)
+        let kept = text("OPTI ERRE IGNORE; $start $own $show PASAPAS TAB; $show").split("\n").map { l => l.trim().clone() }
+        if !(kept.len() == 3 && kept[0] == kept[2] && kept[1].contains(alias)) { dbg("$own : $kept"); assert false }
+        assert kept[0].contains("MMODEL") && kept[0].contains("MCHAML")
+    }
+    let heat = "OPTI DIME 1 ELEM SEG2; V = DROI 1 (POIN 0.) (POIN 1.); MO = MODE V THERMIQUE; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO K 1. RHO 1. C 1.; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    assert refused("$heat TAB . 'TEMPERATURES' = TAB; PASAPAS TAB;", "VALEUR", "'TEMPERATURES'")
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; V = DROI 1 A (POIN 1.); MO = MODE V MECANIQUE BARR; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO YOUN 1. SECT 1.; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    for name in ["REACTIONS", "CONTRAINTES", "VARIABLES_INTERNES", "DEFORMATIONS_INELASTIQUES"] { assert refused("$bar TAB . $name = TAB; PASAPAS TAB;", "VALEUR", "'$name'") }
+    assert refused("$bar X = TABLE; TAB . REACTIONS = X; TAB . CONTRAINTES = X; PASAPAS TAB;", "VALEUR", "meme table")
+    // Tables of an earlier run are apart, and serve again.
+    assert text("$bar PASAPAS TAB; PASAPAS TAB;") == "" && text("$start PASAPAS TAB; PASAPAS TAB;") == ""
+}
+
+test "CHAR takes the flux of a declared species only" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; V = DROI 1 A (POIN 1.); MO = MODE V DIFFUSION INCO 'HI' 'FHI'; UN = EVOL MANU (PROG 0. 1.) (PROG 1. 1.); "
+    assert text("$start LO = CHAR 'FHI' (MANU CHPO A 1 'FHI' 2.) UN; MESS (TYPE LO);") == "CHARGEME"
+    for name in ["ZZZZ", "HI"] { assert refused("$start LO = CHAR '$name' (MANU CHPO A 1 '$name' 2.) UN;", "NON SUPPORTE", "'$name'") }
+}
+
+test "MODE refuses what it does not model" {
+    let start = "OPTI DIME 2 ELEM QUA4; V = (DROI 1 (0. 0.) (0.7 0.)) TRAN 1 (0. 0.4); L = DROI 1 (0. 1.) (1. 1.); "
+    for (words, kind, why) in [
+        ("DIFFUSION ADVECTION", "NON SUPPORTE", "ADVECTION"),
+        ("DIFFUSION FICK ADVECTION", "NON SUPPORTE", "ADVECTION"),
+        ("DIFFUSION INCO 'HI' ADVECTION", "NON SUPPORTE", "ADVECTION"),
+        ("DIFFUSION ORTHOTROPE", "NON SUPPORTE", "ORTHOTROPE"),
+        ("DIFFUSION FICK ORTHOTROPE INCO 'HI' 'QHI'", "NON SUPPORTE", "ORTHOTROPE"),
+        ("DIFFUSION ANISOTROPE", "NON SUPPORTE", "ANISOTROPE"),
+        ("DIFFUSION ELASTIQUE", "NON SUPPORTE", "ELASTIQUE"),
+        ("DIFFUSION CONVECTION", "TYPE", "THERMIQUE"),
+        ("DIFFUSION CONDUCTION", "TYPE", "THERMIQUE"),
+        ("DIFFUSION PLASTIQUE PARFAIT", "TYPE", "MECANIQUE"),
+        ("DIFFUSION THERMIQUE", "NON SUPPORTE", "couplees"),
+        ("DIFFUSION INCO", "TYPE", "INCO"),
+        ("DIFFUSION INCO ' '", "VALEUR", "INCO"),
+        ("DIFFUSION INCO 'hi'", "VALEUR", "'hi'"),
+        ("DIFFUSION INCO 'HI' 'qhi'", "VALEUR", "'qhi'"),
+        ("DIFFUSION INCO 'HI2'", "VALEUR", "'HI2'"),
+        ("DIFFUSION INCO 'H-'", "VALEUR", "'H-'"),
+        ("DIFFUSION INCO 'HI' 'FLUXH'", "VALEUR", "'FLUXH'"),
+        ("DIFFUSION INCO 'HI' 'HI'", "VALEUR", "meme nom"),
+        ("DIFFUSION INCO 'HI' 'QHI' INCO 'C6'", "VALEUR", "deux fois"),
+        ("DIFFUSION INCO 'T'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'UX'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'LX'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'FX'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'HI' 'Q'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'HI' 'FLX'", "VALEUR", "reserve"),
+        ("DIFFUSION INCO 'HI' 'CIMP'", "VALEUR", "reserve"),
+        ("THERMIQUE INCO 'HI'", "TYPE", "DIFFUSION"),
+        ("THERMIQUE FICK", "TYPE", "DIFFUSION"),
+    ] { assert refused("$start MO = MODE V $words;", kind, why) }
+    assert refused("$start MO = MODE L DIFFUSION POUT;", "NON SUPPORTE", "poutres")
+    // One name, one species: a blocking says no more than HI.
+    let first = "$start M1 = MODE V DIFFUSION INCO 'HI' 'FHI'; "
+    assert text("$first M2 = MODE L DIFFUSION INCO 'HI' 'FHI';") == ""
+    assert refused("$first M2 = MODE V DIFFUSION INCO 'HI';", "VALEUR", "a deja le flux 'FHI'")
+    assert refused("$first M2 = MODE V DIFFUSION INCO 'C6' 'FHI';", "VALEUR", "deja celui de l'inconnue 'HI'")
+    assert refused("$start M1 = MODE V DIFFUSION INCO 'HI' 'C6'; M2 = MODE V DIFFUSION INCO 'C6';", "VALEUR", "une inconnue et un flux")
+    // A refused MODE leaves no name behind.
+    assert text("$start OPTI ERRE IGNORE; M1 = MODE V DIFFUSION INCO 'HI' 'FHI' ADVECTION; M2 = MODE V DIFFUSION INCO 'HI'; MESS (TYPE M2);").contains("MMODEL")
+    assert refused("$start BL = BLOQ 'C6' V;", "VALEUR", "DIFFUSION")
+}
+
+test "materials: each property to its own physics, positive, given once" {
+    let start = "OPTI DIME 2 ELEM QUA4; V = (DROI 1 (0. 0.) (0.7 0.)) TRAN 1 (0. 0.4); L = DROI 1 (0. 1.) (1. 1.); MO = MODE V DIFFUSION INCO 'HI'; MC = MODE V DIFFUSION INCO 'C6'; ML = MODE L DIFFUSION; MT = MODE V THERMIQUE; MM = MODE V MECANIQUE; "
+    for bad in ["KD 0.", "KD -1.", "CDIF 0.", "KD 1. CDIF -2.", "KD (1.E300 * 1.E300)"] { assert text("$start MA = MATE MO $bad;").starts_with("VALEUR ") || text("$start MA = MATE MO $bad;").contains("fini") }
+    for (name, value) in [("K", "2."), ("RHO", "1."), ("C", "1."), ("H", "3."), ("YOUN", "1."), ("ALPH", "1."), ("SECT", "2."), ("SIGY", "2.")] { assert refused("$start MA = MATE MO $name $value;", "TYPE", "'$name'") }
+    assert refused("$start MA = MATE MO KD 1. K 2.;", "TYPE", "'K'")
+    assert refused("$start MA = MATE MO KD1 1.;", "NON SUPPORTE", "KD1")
+    assert refused("$start MA = MATE ML KD 1. SECT 0.;", "VALEUR", "SECT")
+    for other in ["MT", "MM"] { for name in ["KD", "CDIF"] { assert refused("$start MA = MATE $other $name 1.;", "TYPE", "DIFFUSION") } }
+    // Nothing stands for what is missing.
+    assert refused("$start R = COND MO (MATE MO CDIF 1.);", "VALEUR", "'KD' absente")
+    assert refused("$start R = CAPA MO (MATE MO KD 1.);", "VALEUR", "'CDIF' absente")
+    assert refused("$start R = COND MO (MATE MT K 1. RHO 1. C 1.);", "VALEUR", "'KD' absente")
+    assert refused("$start R = CAPA MO (MATE MT K 1. RHO 1. C 1.);", "VALEUR", "'CDIF' absente")
+    assert refused("$start R = COND (MO ET MC) (MATE MO KD 1.);", "VALEUR", "'KD' absente")
+    assert refused("$start R = COND MO ((MATE MO KD 1.) ET (MATE MO KD 2.));", "VALEUR", "deux fois")
+    assert refused("$start R = COND MO ((MATE MO KD 1.) * -1.);", "VALEUR", "strictement positive")
+    assert refused("$start R = RIGI MO (MATE MO KD 1.);", "TYPE", "MECANIQUE")
+    assert refused("$start R = MASS MO (MATE MO CDIF 1.);", "TYPE", "MECANIQUE")
+}
+
+test "a load or a value of another unknown is refused" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.9; V = DROI 2 A B; M1 = MODE V DIFFUSION INCO 'HI'; M2 = MODE V DIFFUSION INCO 'C6'; MT = MODE V THERMIQUE; A1 = MATE M1 KD 1. CDIF 1.; R = (COND M1 A1) ET (BLOQ HI A); "
+    assert refused("$start S = RESO R (FLUX M2 1. B);", "TYPE", "QC6")
+    assert refused("$start S = RESO R (FLUX MT 1. B);", "VALEUR", "Q applique")
+    let field = "$start S = RESO R (FLUX M1 1. B); "
+    assert refused("$field G = GRAD M2 S;", "VALEUR", "C6")
+    assert refused("$field G = GRAD MT S;", "VALEUR", "T")
+}
+
+test "PASAPAS refuses a table that is not one of diffusion" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.9; V = DROI 2 A B; MO = MODE V DIFFUSION INCO 'HI'; M2 = MODE V DIFFUSION INCO 'C6'; MT = MODE V THERMIQUE; MM = MODE V MECANIQUE BARR; MA = MATE MO KD 1. CDIF 1.; BL = BLOQ HI A; B2 = BLOQ 'C6' A; UN = EVOL MANU (PROG 0. 9.) (PROG 1. 1.); TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . BLOCAGES_DIFFUSIONS = BL; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    assert text("$start PASAPAS TAB;") == ""
+    for (change, kind, why) in [
+        ("TAB . CARACTERISTIQUES = MATE MO KD 1.;", "VALEUR", "'CDIF' absente"),
+        ("TAB . BLOCAGES_DIFFUSIONS = B2;", "VALEUR", "C6 absente du modele"),
+        ("TAB . BLOCAGES_DIFFUSIONS = BLOQ T A;", "VALEUR", "T absente du modele"),
+        ("TAB . BLOCAGES_DIFFUSIONS = 3.;", "TYPE", "RIGIDITE"),
+        ("TAB . BLOCAGES_DIFFUSIONS = BLOQ MAXI HI A;", "NON SUPPORTE", "BLOCAGES_DIFFUSIONS"),
+        ("TAB . BLOCAGES_THERMIQUES = BLOQ T A;", "TYPE", "BLOCAGES_THERMIQUES"),
+        ("TAB . BLOCAGES_MECANIQUES = BLOQ UX A;", "TYPE", "BLOCAGES_MECANIQUES"),
+        ("TAB . TEMPERATURES = TABLE;", "TYPE", "TEMPERATURES"),
+        ("TAB . RELAXATION_THETA = 0.4;", "VALEUR", "RELAXATION_THETA"),
+        ("TAB . CTOL = 0.;", "VALEUR", "CTOL"),
+        ("TAB . CTOL = 'NON';", "TYPE", "CTOL"),
+        ("TAB . CTOL = MANU CHPO V 1 T 1.;", "TYPE", "'T'"),
+        ("TAB . CONCENTRATIONS = MANU CHPO V 1 HI 1.;", "TYPE", "TABLE"),
+        ("TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = MANU CHPO V 1 SCAL 1.;", "TYPE", "'SCAL'"),
+        ("TAB . CONCENTRATIONS = TABLE; TAB . CONCENTRATIONS . 0 = MANU CHPO B 1 HI 1.;", "VALEUR", "concentration initiale absente"),
+        ("TAB . CONDUCTIVITE_CONSTANTE = BL;", "TYPE", "CONDUCTIVITE_CONSTANTE"),
+        ("TAB . CONDUCTIVITE_CONSTANTE = 2.;", "TYPE", "RIGIDITE"),
+        ("TAB . CAPACITE_CONSTANTE = CAPA M2 (MATE M2 CDIF 1.);", "VALEUR", "C6 absente"),
+        ("TAB . CHARGEMENT = CHAR TIMP (DEPI BL 1.) UN;", "TYPE", "TIMP"),
+        ("TAB . CHARGEMENT = CHAR Q (FLUX MT 1. B) UN;", "TYPE", "'Q'"),
+        ("TAB . CHARGEMENT = CHAR 'QC6' (FLUX M2 1. B) UN;", "TYPE", "QC6"),
+        ("TAB . CHARGEMENT = CHAR CIMP (DEPI B2 1.) UN;", "VALEUR", "BLOQ"),
+        ("TAB . CHARGEMENT = CHAR CIMP (FLUX MO 1. B) UN;", "TYPE", "DEPI"),
+        ("TAB . CHARGEMENT = CHAR 'QHI' (DEPI BL 1.) UN;", "NON SUPPORTE", "QHI"),
+        ("TAB . CHARGEMENT = CHAR 'QHI' (FLUX M2 1. B) UN;", "NON SUPPORTE", "QHI"),
+        ("TAB . MODELE = MO ET MM; TAB . CARACTERISTIQUES = MA ET (MATE MM YOUN 1. SECT 1.);", "NON SUPPORTE", "MECANIQUE"),
+        ("TAB . MODELE = MT; TAB . CARACTERISTIQUES = MATE MT K 1. RHO 1. C 1.;", "TYPE", "BLOCAGES_DIFFUSIONS"),
+    ] { assert refused("$start $change PASAPAS TAB;", kind, why) }
+}
+
+// ---------------------------------------------------------------- Merged points
+
+// Two lines of 0.5 fed by 3 each at the point `ELIM` makes one: 6 enters there. The
+// loads add up, and a concentration given on both has to be the same.
+test "where points merge, fluxes of a species add up and concentrations do not" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.5; B2 = POIN 0.5; C = POIN 1.; L1 = DROI 1 A B; L2 = DROI 1 B2 C; M1 = MODE L1 DIFFUSION INCO 'C6' 'FLC6'; F = MANU CHPO (B ET B2) 1 'FLC6' 3.; U = MANU CHPO (B ET B2) 1 'C6' 3.; ELIM 1.E-6 (L1 ET L2); "
+    assert agree(numbers("$start MESS (EXTR (REDU F B) 'FLC6' B) (EXTR (REDU U B) 'C6' B);"), [6.0, 3.0], 1.0e-14)
+}
+
+// ---------------------------------------------------------------- SAUV and REST
+
+/// What a script prints with `root` as data and output directory, or its error.
+priv fn run_in(root: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(root.clone()), .Some(root.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave8b/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+/// The lines without the node numbers, which REST gives anew.
+priv fn unnumbered(printed: str) -> Vec<str> {
+    printed.split("\n").map { line =>
+        let words = line.trim().split(" ")
+        if words.len() > 3 && words[1] == "noeud" { "${words[0]} ${words[words.len() - 1]}" } else { line.clone() }
+    }
+}
+
+const SAVED: str = "OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 0.9; V = DROI 2 A B; M1 = MODE V DIFFUSION INCO 'HI'; M2 = MODE V DIFFUSION INCO 'C6' 'FLC6'; MO = M1 ET M2; MA = (MATE M1 KD 0.25 CDIF 2.) ET (MATE M2 KD 0.6 CDIF 0.1 SECT 1.); B1 = BLOQ HI B; B2 = BLOQ 'C6' A; K = COND MO MA; RL = RELA 2. HI A - 1. HI B; UN = EVOL MANU (PROG 0. 4.) (PROG 1. 3.); LO = (CHAR CIMP (DEPI B1 1.) UN) ET (CHAR 'FLC6' (FLUX M2 0.7 B) UN); TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . BLOCAGES_DIFFUSIONS = B1 ET B2; TAB . CHARGEMENT = LO; TAB . TEMPS_CALCULES = PROG 0. 0.5 2.; "
+
+test "a diffusion problem computes the same after REST, to the last digit" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("round")
+        let show = "PASAPAS TAB; LIST (TAB . CONCENTRATIONS . 2); LIST (TAB . REACTIONS_DIFFUSIONS . 2); S = RESO (K ET B1 ET B2) ((DEPI B1 4.) ET (FLUX M2 0.7 B)); LIST S; LIST (REAC B2 S); LIST (REAC RL (RESO (K ET RL ET B1 ET B2) (DEPI B1 4.))); LIST (GRAD MO S); D = MA * 2.; LIST (COND M2 D); "
+        let first = run_in(root, "$SAVED OPTI SAUV 's'; SAUV; $show")
+        assert first.contains("FLC6") && first.contains("QHI") && first.contains("C6,X")
+        assert unnumbered(run_in(root, "OPTI REST 's'; REST; $show")) == unnumbered(first)
+        // The names come back with the objects: BLOQ knows C6 and its flux.
+        assert run_in(root, "OPTI REST 's'; REST; BN = BLOQ 'C6' B; S = RESO (K ET BN ET B1) (DEPI BN 1.); LIST (EXTR (REAC BN S) 'COMP');").contains("FLC6")
+        // Labels, and a second generation, change nothing.
+        assert run_in(root, "OPTI REST 's'; REST; OPTI SAUV 't'; SAUV LABEL 'UN' TAB K B1 B2 RL MA; SAUV LABEL 'DEUX' M1 M2 MO A B V;") == ""
+        assert unnumbered(run_in(root, "OPTI REST 't'; REST; $show")) == unnumbered(first)
+        // A material computed from another has lost its bounds, not its species.
+        let less = "MN = MATE M1 KD 1.; N = MN * -1.; "
+        assert run_in(root, "$SAVED $less OPTI SAUV 'n'; SAUV N M1 MO;") == ""
+        assert run_in(root, "OPTI REST 'n'; REST; R = COND M1 N;").contains("strictement positive")
+    }
+}
+
+test "a file that no MODE, MATE, BLOQ or CHAR could make is refused whole" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("malformed")
+        assert run_in(root, "$SAVED OPTI SAUV 's'; SAUV M1 M2 MA B1 B2 RL K LO;") == ""
+        let good = read("$root/s")
+        // 7 is Fick's law; a species stands by its names where a number would name another
+        // unknown. The bits are those of 0.25, 2 and
+        // of the opposite of 2.
+        let (kd, cdif) = (" 4598175219545276416 ", " 4611686018427387904 ")
+        let (model, material, held) = (" 7 1 1 0 0 \"HI\" \"QHI\" ", " 3 \"HI\" \"QHI\" ", " 6 0 \"C6\" \"FLC6\" ")
+        for part in [kd.clone(), cdif.clone(), model.clone(), material.clone(), held.clone(), "\"CIMP\" ", "\"FLC6\" 1 \"FLC6\" ", "\"KD\" \"CDIF\" 1 0 "] {
+            if !good.contains(part) { dbg("absent : $part") }
+            assert good.contains(part)
+        }
+        let damaged: Vec<(str, str)> = [
+            (good.replace(model, " 7 1 1 0 0 \"hi\" \"QHI\" "), "'hi'"),
+            (good.replace(model, " 7 1 1 0 0 \"\" \"QHI\" "), "nom d'inconnue ''"),
+            (good.replace(model, " 7 1 1 0 0 \"HI2\" \"QHI\" "), "'HI2'"),
+            (good.replace(model, " 7 1 1 0 0 \"T\" \"QHI\" "), "reserve"),
+            (good.replace(model, " 7 1 1 0 0 \"HI\" \"LX\" "), "reserve"),
+            (good.replace(model, " 7 1 1 0 0 \"HI\" \"HI\" "), "meme nom"),
+            (good.replace(model, " 7 1 1 0 0 \"HI\" \"FLC6\" "), "deja"),
+            (good.replace(model, " 7 1 1 0 0 "), "chaine attendue"),
+            (good.replace(model, " 7 1 1 2 0 \"HI\" \"QHI\" "), "incompatibles"),
+            (good.replace(model, " 7 1 1 0 1 \"HI\" \"QHI\" "), "incompatibles"),
+            (good.replace(model, " 8 1 1 0 0 \"HI\" \"QHI\" "), "loi 8"),
+            (good.replace(material, " 3 \"HI\" \"QH\" "), "deja le flux"),
+            (good.replace(material, " 5 \"HI\" \"QHI\" "), "nature du materiau"),
+            (good.replace(kd, " 0 "), "KD doit"),
+            (good.replace(kd, " 13826050856027422720 "), "KD doit"),
+            (good.replace(kd, " 9218868437227405312 "), "non finie"),
+            (good.replace(cdif, " 13835058055282163712 "), "CDIF doit"),
+            (good.replace("\"KD\" \"CDIF\" 1 0 ", "\"K\" \"CDIF\" 1 0 "), "'K'"),
+            (good.replace("\"KD\" \"CDIF\" 1 0 ", "\"KD\" \"KD\" 1 0 "), "'KD'"),
+            (good.replace(held, " 6 0 8 "), "inconnue 8"),
+            (good.replace(held, " 6 0 \"C6\" \"QC6\" "), "deja le flux"),
+            (good.replace(held, " 6 0 \"UX\" \"FLC6\" "), "reserve"),
+            (good.replace(held, " 6 0 \"C6\" "), "chaine attendue"),
+            (good.replace("\"CIMP\" ", "\"CIMQ\" "), "'CIMQ'"),
+            (good.replace("\"CIMP\" ", "\"FLUX\" "), "incompatible"),
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"CIMP\" 1 \"FLC6\" "), "incompatible"),
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"FLC6\" 1 \"FLX\" "), "incompatibles"),
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"flc6\" 1 \"flc6\" "), "'flc6'"),
+            // A flux no species has, and an unknown for a flux.
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"ZZZZ\" 1 \"ZZZZ\" "), "'ZZZZ'"),
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"HI\" 1 \"HI\" "), "'HI'"),
+            (good.replace("\"FLC6\" 1 \"FLC6\" ", "\"QHI\" 1 \"FLC6\" "), "'QHI'"),
+        ]
+        for (content, why) in damaged {
+            assert content != good
+            put("$root/bad", content)
+            assert run_in(root, "OPTI REST 'bad'; REST;").starts_with("VALEUR ")
+            // The whole session, and the names it knows, are as before.
+            let session = "OPTI DIME 1 ELEM SEG2 ERRE IGNORE; V = DROI 1 (POIN 0.) (POIN 1.); MX = MODE V DIFFUSION INCO 'NA'; M1 = 5; "
+            let out = run_in(root, "$session OPTI SAUV 'before'; SAUV; OPTI REST 'bad'; REST; OPTI SAUV 'after'; SAUV; MY = MODE V DIFFUSION INCO 'HI' 'ZHI'; MZ = MODE V DIFFUSION INCO 'C6' 'ZC6'; MESS M1 (TYPE K) (TYPE MY) (TYPE MZ);")
+            if !(out.contains(why) && out.ends_with("5 K MMODEL MMODEL") || out.contains(why) && out.ends_with("5 MOT MMODEL MMODEL")) { dbg("$why : $out"); assert false }
+            assert read("$root/before") == read("$root/after") && read("$root/before").contains("\"NA\"")
+        }
+        // A sound file may still contradict the names of the run.
+        let clash = run_in(root, "OPTI DIME 1 ELEM SEG2 ERRE IGNORE; V = DROI 1 (POIN 0.) (POIN 1.); MX = MODE V DIFFUSION INCO 'HI' 'FHI'; OPTI REST 's'; REST; MESS (TYPE K);")
+        assert clash.contains("a deja le flux 'FHI'") && clash.ends_with("MOT")
+        assert run_in(root, "OPTI REST 's'; REST; MESS (TYPE K);") == "RIGIDITE"
+    }
+}
+
+// A loading, or a field, has the name of the flux alone. Were the species not kept with
+// it, one declared after REST could take the flux, and what it feeds.
+test "a flux saved without its model is still that of its species" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("alone")
+        let body = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 0.8; V = DROI 2 A B; "
+        let made = "$body MO = MODE V DIFFUSION INCO 'HI' 'FHI'; F = FLUX MO 1.1 B; LO = CHAR 'FHI' F (EVOL MANU (PROG 0. 2.) (PROG 1. 1.)); IN = TABLE; IN . 1 = LO; "
+        for name in ["LO", "F", "IN"] {
+            for label in ["", "LABEL 'UN' "] {
+                assert run_in(root, "$made OPTI SAUV 's'; SAUV $label $name;") == ""
+                assert read("$root/s").contains("\nspecies 1 \"HI\" \"FHI\" \n")
+                assert run_in(root, "$body OPTI REST 's'; REST; M2 = MODE V DIFFUSION INCO 'C6' 'FHI';").contains("deja celui de l'inconnue 'HI'")
+                assert run_in(root, "$body OPTI REST 's'; REST; M2 = MODE V DIFFUSION INCO 'HI' 'QHI';").contains("a deja le flux 'FHI'")
+                // The other way round, the file is refused whole.
+                let clash = run_in(root, "$body OPTI ERRE IGNORE; M2 = MODE V DIFFUSION INCO 'C6' 'FHI'; OPTI SAUV 'before'; SAUV; OPTI REST 's'; REST; OPTI SAUV 'after'; SAUV; M3 = MODE V DIFFUSION INCO 'HI'; MESS (TYPE M3);")
+                assert clash.contains("VALEUR") && clash.ends_with("MMODEL") && read("$root/before") == read("$root/after")
+                // Read and written again, the file is the same.
+                assert run_in(root, "OPTI REST 's'; REST; OPTI SAUV 't'; SAUV $label $name;") == "" && read("$root/t") == read("$root/s")
+            }
+        }
+        // It still feeds its own species: 1.1 over 1 s in a body 0.8 long.
+        assert run_in(root, "$made OPTI SAUV 's'; SAUV LO V;") == ""
+        let fed = run_in(root, "OPTI REST 's'; REST; MO = MODE V DIFFUSION INCO 'HI' 'FHI'; TAB = TABLE; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MATE MO KD 3. CDIF 1.; TAB . CHARGEMENT = LO; TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; MESS (MAXI (RESU (SOUR MO (TAB . CONCENTRATIONS . 1))));")
+        assert agree(parsed(fed), [1.1], 1.0e-12)
+        // A second section names its species for itself.
+        assert run_in(root, "$made M2 = MODE V DIFFUSION INCO 'C6'; F2 = FLUX M2 1. B; OPTI SAUV 'l'; SAUV LABEL 'UN' V LO; SAUV LABEL 'DEUX' F2;") == ""
+        assert run_in(root, "OPTI REST 'l'; REST LABEL 'UN'; M2 = MODE V DIFFUSION INCO 'C6' 'FC6'; MESS (TYPE M2);") == "MMODEL"
+        assert run_in(root, "OPTI REST 'l'; REST; M2 = MODE V DIFFUSION INCO 'C6' 'FC6';").contains("a deja le flux 'QC6'")
+
+        let good = read("$root/s")
+        let (species, pair) = ("species 1 \"HI\" \"FHI\" \n", "\"FHI\" 1 \"FHI\" ")
+        assert good.contains(species) && good.contains(pair)
+        let damaged: Vec<(str, str)> = [
+            (good.replace(species, ""), "'FHI'"),
+            (good.replace(species, "species 0 \n"), "'FHI'"),
+            (good.replace(species, "species 1 \"HI\" \"QHI\" \n"), "'FHI'"),
+            (good.replace(species, "species 2 \"HI\" \"FHI\" \"C6\" \"FHI\" \n"), "deja celui"),
+            (good.replace(species, "species 1 \"UX\" \"FHI\" \n"), "reserve"),
+            (good.replace(species, "species 1 \"HI\" \n"), "chaine attendue"),
+            (good.replace(pair, "\"ZZZZ\" 1 \"ZZZZ\" "), "'ZZZZ'"),
+            (good.replace(pair, "\"HI\" 1 \"HI\" "), "'HI'"),
+            (good.replace(pair, "\"FHI\" 1 \"HI\" "), "'FHI'"),
+        ]
+        for (content, why) in damaged {
+            assert content != good
+            put("$root/bad", content)
+            // One name of the session is computed, so that its doubt has an origin.
+            let out = run_in(root, "$body OPTI ERRE IGNORE; P = POIN ((2. ** 0.5) / 3.); MX = MODE V DIFFUSION INCO 'NA'; LO = 5; OPTI SAUV 'before'; SAUV; OPTI REST 'bad'; REST; OPTI SAUV 'after'; SAUV; MY = MODE V DIFFUSION INCO 'HI' 'ZHI'; MZ = MODE V DIFFUSION INCO 'C6' 'FHI'; MESS LO (TYPE MY) (TYPE MZ);")
+            if !(out.contains("VALEUR") && out.contains(why) && out.ends_with("5 MMODEL MMODEL")) { dbg("$why : $out"); assert false }
+            assert read("$root/before") == read("$root/after") && read("$root/before").contains("\"NA\"")
+        }
+    }
+}
+
+/// Heat as `SAUV` wrote it before there were species: law 5, unknown 7.
+const HEAT: str = "GIBIANE-BLOOD-SAUV-V1\nspace 1 1\npoints 3\np 0 0 0 0 0 0 0 \np 4611686018427387904 0 0 0 0 0 0 \np 0 0 0 0 0 0 0 \ntables 0\nobjects 3\n\"M\" MMODEL 1 SEG2 2 0 1 5 1 1 0 0 \n\"C\" MCHAML 1 SEG2 2 0 1 1 \"K\" 1 0 1 4617315517961601024 1 0 0 \n\"B\" RIGIDITE 0 1 2 0 7 0 \nend\n"
+
+test "a file from before the species reads and is written as before" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("earlier")
+        put("$root/old", HEAT)
+        let start = "OPTI REST 'old'; REST; "
+        // K = 5 on a length of 2, held at 3 on one end, fed by 10 at the other.
+        assert parsed(run_in(root, "$start S = RESO ((COND M C) ET B) ((DEPI B 3.) ET (MANU CHPO (POIN 2) 1 Q 0.)); MESS (MAXI (EXCO S T));").replace("TYPE", "0")).len() > 0
+        assert run_in(root, "$start OPTI SAUV 'new'; SAUV M C B;") == ""
+        assert read("$root/new") == HEAT
+    }
+}

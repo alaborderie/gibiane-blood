@@ -18,6 +18,10 @@
 ///     objects c     name and value
 ///     end
 ///
+/// When an object names a species, `space` is followed by `species n` and the names of
+/// the unknown and of the flux of each. A field or a loading has only one of the two:
+/// without the other, `REST` could give it to another species.
+///
 /// Ranks run over the whole file, so a later section shares the points and
 /// tables of an earlier one. A labeled `SAUV` adds a section to the file that
 /// this run has written with labels; otherwise it starts the file afresh.
@@ -27,6 +31,8 @@ namespace run
 const MAGIC: str = "GIBIANE-BLOOD-SAUV-V1"
 /// Before the point a closed line starts at.
 const START: str = "start"
+/// Before the species a section names.
+const SPECIES: str = "species"
 /// Lines around lines around a surface: `COTE` needs one level.
 const MAX_BORDERS: u64 = 8
 /// Points per element and components of a field.
@@ -36,16 +42,15 @@ const MAX_WIDTH: u64 = 1000
 const SYMMETRY: f64 = 1.0e-10
 
 const SHAPE_NAMES: [mesh.Shape; 18] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20, .Tri7, .Qua9, .Te15, .Pr21, .Cu27]
+/// Law 7 is Fick's, followed by the names of its species.
 const LAWS: [fem.Law; 7] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal, .Convection]
 const PLASTICITIES: [fem.Plasticity; 4] = [.Elastic, .Isotropic, .Perfect, .Kinematic]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
 const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]
 const SENSES: [fem.Sense; 3] = [.Equal, .AtMost, .AtLeast]
-/// The kinds `CHAR` accepts.
-const LOADINGS: [str; 7] = ["MECA", "DIMP", "THER", "TECO", "Q", "FLUX", "TIMP"]
 
 priv fn law_rank(l: fem.Law) -> u64 {
-    match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6 }
+    match l { .Bar => 0, .Beam => 1, .Timoshenko => 2, .Shell => 3, .Solid => 4, .Thermal => 5, .Convection => 6, .Fick(_) => 7 }
 }
 
 priv fn plasticity_rank(p: fem.Plasticity) -> u64 { match p { .Elastic => 0, .Isotropic => 1, .Perfect => 2, .Kinematic => 3 } }
@@ -82,9 +87,11 @@ struct Saver {
     /// The tags of this run, numbered as the file meets them.
     tag_ids: Map<u64, u64>
     tags: Vec<u64>
+    /// The species of the components written.
+    species: Vec<fem.Dof>
 }
 
-priv fn Saver.new() -> Saver { Saver { geo_points: std.bytes.Bytes.new(), point_count: 0, point_ids: Map.new(), ids: [], table_ids: Map.new(), used: [], used_set: Set.new(), tag_ids: Map.new(), tags: [] } }
+priv fn Saver.new() -> Saver { Saver { geo_points: std.bytes.Bytes.new(), point_count: 0, point_ids: Map.new(), ids: [], table_ids: Map.new(), used: [], used_set: Set.new(), tag_ids: Map.new(), tags: [], species: [] } }
 
 priv fn put_word(mut out: std.bytes.Bytes, w: str) {
     out.push_str(w)
@@ -225,6 +232,7 @@ priv fn put_fine_words(mut out: std.bytes.Bytes, f: fem.Fine) {
 priv fn Saver.field(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, f: fem.NodalField) {
     put_count(mut out, f.parts.len())
     for p in f.parts {
+        if fem.species_with(g, p.comp) is .Some(d) && !s.species.contains(d) { s.species.push(d) }
         put_quoted(mut out, p.comp)
         s.nodes(g, mut out, p.nodes)
         put_reals(mut out, p.values)
@@ -240,19 +248,34 @@ priv fn put_vectors(mut out: std.bytes.Bytes, vs: Vec<mesh.Vec3>) {
     for v in vs { for x in [v.x, v.y, v.z] { put_real(mut out, x) } }
 }
 
+/// The names of a species: its unknown, then its flux.
+priv fn put_species(mut out: std.bytes.Bytes, d: fem.Dof) {
+    put_quoted(mut out, d.primal())
+    put_quoted(mut out, d.dual())
+}
+
+/// An unknown by its number, or a species by its two names.
+priv fn put_dof(mut out: std.bytes.Bytes, d: fem.Dof) {
+    if !d.is_species() {
+        put_count(mut out, d.code())
+        return
+    }
+    put_species(mut out, d)
+}
+
 priv fn Saver.stiffness(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, k: fem.Stiffness) {
     put_count(mut out, k.blocks.len())
     for b in k.blocks {
         s.nodes(g, mut out, b.nodes)
         put_count(mut out, b.dofs.len())
-        for d in b.dofs { put_count(mut out, d.code()) }
+        for d in b.dofs { put_dof(mut out, d) }
         put_reals(mut out, b.k)
     }
     put_count(mut out, k.constraints.len())
     for c in k.constraints {
         put_count(mut out, s.point(g, c.multiplier))
         put_count(mut out, s.point(g, c.node))
-        put_count(mut out, c.dof.code())
+        put_dof(mut out, c.dof)
     }
     put_count(mut out, k.relations.len())
     for r in k.relations {
@@ -260,7 +283,7 @@ priv fn Saver.stiffness(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes
         put_count(mut out, r.terms.len())
         for t in r.terms {
             put_count(mut out, s.point(g, t.node))
-            put_count(mut out, t.dof.code())
+            put_dof(mut out, t.dof)
             put_real(mut out, t.factor)
             put_real(mut out, t.doubt)
         }
@@ -342,9 +365,13 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, place_rank(z.place))
                 put_reals(mut out, z.data)
                 put_reals(mut out, z.offs)
-                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields.
+                // 0 nothing, 1 a `TRAC` curve, 2 a material that yields, then with the
+                // names of a species: 3 its material, 4 a field computed from it.
                 match z.traction {
-                    .None => put_count(mut out, if z.yields { 2 } else { 0 }),
+                    .None => {
+                        put_count(mut out, if z.species is .Some(_) { if z.yields { 3 } else { 4 } } else if z.yields { 2 } else { 0 })
+                        if z.species is .Some(d) { put_species(mut out, d) }
+                    },
                     .Some(c) => {
                         put_count(mut out, 1)
                         put_curve_words(mut out, c)
@@ -362,6 +389,7 @@ priv fn Saver.value(mut s: Saver, g: mesh.Geometry, mut out: std.bytes.Bytes, v:
                 put_count(mut out, plane_rank(z.space.plane))
                 put_count(mut out, plasticity_rank(z.plastic))
                 put_count(mut out, if z.orthotropic { 1 } else { 0 })
+                if z.law.species() is .Some(d) { put_species(mut out, d) }
             }
         },
         .Stiffness(k) => {
@@ -448,6 +476,12 @@ priv fn Machine.section(m: Machine, named: Vec<(str, Value)>, mut s: Saver, know
     }
     let out = std.bytes.Bytes.new()
     out.push_str("space ${m.settings.dim} ${plane_rank(m.settings.plane)}\n")
+    if !s.species.is_empty() {
+        put_word(mut out, SPECIES)
+        put_count(mut out, s.species.len())
+        for d in s.species { put_species(mut out, d) }
+        out.push_byte('\n')
+    }
     out.push_str("points ${s.point_count - known.len()}\n")
     out.push_bytes(s.geo_points.view_of())
     if labeled {
@@ -483,6 +517,8 @@ struct Snapshot {
     points: Vec<SavedPoint>
     tables: Vec<Map<Key, Value>>
     objects: Vec<(str, Value)>
+    /// The species named anywhere in it.
+    fluxes: Map<str, str>
     /// The labels of the sections read, in order; none for a plain snapshot.
     labels: Vec<str>
     /// Where the last record of each point stands in the file.
@@ -500,6 +536,8 @@ struct Reader {
     salt: u64
     /// The survivor of each point of the file that `ELIM` had merged.
     merged: Map<u64, u64>
+    /// The flux of each species met so far, by its unknown.
+    fluxes: Map<str, str>
 }
 
 priv fn Reader.bad(r: Reader, why: str) -> fault.Fault {
@@ -742,31 +780,40 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
     let place = PLACES[r.below(3, "support")?]
     let data = r.finites()?
     let offs = r.bounds()?
-    let kind = r.below(3, "nature du materiau")?
+    let kind = r.below(5, "nature du materiau")?
     let traction: Option<curve.Curve> = if kind == 1 { .Some(r.curve()?) } else { .None }
-    let yields = kind == 2
+    let yields = kind is 2 | 3
+    let species: Option<fem.Dof> = if kind > 2 { .Some(r.species("MCHAML")?) } else { .None }
     if !place.holds(part.shape, points) || points == 0 || comps.len() > MAX_WIDTH || data.len() != part.count() * points * comps.len() || !(offs.is_empty() || offs.len() == comps.len()) {
         fail r.bad("MCHAML : zone incoherente")
     }
-    // Only what `MATE` made for a yield law takes its bounds: the names alone
-    // say nothing, and earlier files do not mark it.
-    if yields {
+    // Only what `MATE` made for a law with bounds takes them: the names alone say
+    // nothing, and earlier files do not mark it.
+    if kind == 3 {
+        if comps.is_empty() || place != .Constant { fail r.bad("MCHAML : materiau DIFFUSION incoherent") }
+        for k in 0..comps.len() {
+            if !(comps[k] is "KD" | "CDIF" | "SECT") || comps.slice(0, k).contains(comps[k]) { fail r.bad("MCHAML : propriete '${comps[k]}' repetee ou etrangere a un materiau DIFFUSION") }
+        }
+        for k in 0..data.len() { if !(data[k] > 0.0) { fail r.bad("MCHAML : ${comps[k % comps.len()]} doit etre strictement positif") } }
+    }
+    if kind == 2 {
         for k in 0..data.len() {
             let name = comps[k % comps.len()].clone()
             if name == "SIGY" && !(data[k] > 0.0) { fail r.bad("MCHAML : SIGY doit etre strictement positif") }
             if name == "H" && !(data[k] >= 0.0) { fail r.bad("MCHAML : H doit etre positif ou nul") }
         }
     }
-    fem.FieldZone { part, comps, points, place, data, traction, yields, offs }
+    fem.FieldZone { part, comps, points, place, data, traction, yields, species, offs }
 }
 
 priv fn Reader.model_zone(mut r: Reader) -> fem.Zone fails { fault.Fault } {
     let part = r.part()?
-    let law = LAWS[r.below(7, "loi")?]
+    let rank = r.below(8, "loi")?
     let dim = r.below(4, "dimension")?
     let plane = PLANES[r.below(3, "mode")?]
     let plastic = PLASTICITIES[r.below(4, "plasticite")?]
     let orthotropic = r.flag()?
+    let law: fem.Law = if rank < 7 { LAWS[rank] } else { .Fick(r.species("MMODEL")?) }
     let zone = fem.Zone { part, law, space: fem.Space { dim, plane }, plastic, orthotropic }
     if !zone.possible() { fail r.bad("MMODEL : elements ${zone.part.shape.name()} incompatibles avec ce modele") }
     zone
@@ -784,11 +831,26 @@ priv fn Reader.nodal(mut r: Reader) -> fem.NodalField fails { fault.Fault } {
     fem.NodalField { parts }
 }
 
-priv fn Reader.dof(mut r: Reader) -> fem.Dof fails { fault.Fault } { fem.Dof.of_code(r.below(fem.DOF_KINDS, "inconnue")?) }
+/// The names `put_species` wrote, which no other species of the file may share.
+priv fn Reader.species(mut r: Reader, what: str) -> fem.Dof fails { fault.Fault } {
+    let primal = r.quoted()?
+    let dual = r.quoted()?
+    try {
+        let d = fem.Dof.species(primal, dual)?
+        fem.enlist(mut r.fluxes, d)?
+        d
+    } catch { fault.Fault { msg, .. } => fail r.bad("$what : $msg") }
+}
+
+priv fn Reader.dof(mut r: Reader) -> fem.Dof fails { fault.Fault } {
+    r.skip()
+    if r.pos < r.src.len() && r.src.byte(r.pos) == '"' { return r.species("RIGIDITE")? }
+    fem.Dof.of_code(r.below(fem.FIXED_DOFS, "inconnue")?)
+}
 
 priv fn Reader.block(mut r: Reader) -> fem.Block fails { fault.Fault } {
     let nodes = r.nodes()?
-    let n = r.below(fem.DOF_KINDS + 1, "nombre d'inconnues")?
+    let n = r.below(MAX_WIDTH, "nombre d'inconnues")?
     let dofs: Vec<fem.Dof> = []
     let seen: Set<u64> = Set.new()
     for _ in 0..n {
@@ -850,13 +912,11 @@ priv fn Reader.stiffness(mut r: Reader) -> fem.Stiffness fails { fault.Fault } {
 
 priv fn Reader.loading(mut r: Reader) -> fem.Loading fails { fault.Fault } {
     let kind = r.quoted()?
-    let known = false
-    for k in LOADINGS { if k == kind { known = true } }
-    if !known { fail r.bad("CHARGEME : chargement '$kind' inconnu") }
     let field = r.nodal()?
+    if !fem.is_loading(r.fluxes, kind, field) { fail r.bad("CHARGEME : chargement '$kind' inconnu, ou de composantes incompatibles") }
     let history = r.curve()?
     // Imposed values come from `DEPI`, and only those.
-    let imposed = kind is "DIMP" | "TIMP"
+    let imposed = fem.is_imposed(kind)
     for p in field.parts { if (p.comp == fem.IMPOSED) != imposed { fail r.bad("CHARGEME : composante '${p.comp}' incompatible avec '$kind'") } }
     fem.Loading { kind, field, history }
 }
@@ -1071,6 +1131,13 @@ priv fn Reader.section(mut r: Reader, mut found: Snapshot, labeled: bool) fails 
     let plane = PLANES[r.below(3, "mode")?]
     if plane == .Axis && dim != 2 { fail r.bad("MODE AXIS demande la dimension 2") }
 
+    r.skip()
+    if r.src[r.pos..].starts_with(SPECIES) {
+        r.expect(SPECIES)?
+        let count = r.length()?
+        for _ in 0..count { let _ = r.species("especes")? }
+    }
+
     r.expect("points")?
     let n = r.length()?
     let before = found.points.len()
@@ -1159,6 +1226,7 @@ priv fn Reader.section(mut r: Reader, mut found: Snapshot, labeled: bool) fails 
         found.objects.push((name, r.value(kind)?))
     }
     r.expect("end")?
+    found.fluxes = r.fluxes.clone()
 }
 
 /// Reads a whole file, or with `until` its sections up to that label.
@@ -1166,8 +1234,8 @@ priv fn read_snapshot(src: str, point_base: u64, table_base: u64, salt: u64, unt
     let header = "$MAGIC\n"
     if !src.starts_with(header) { fail fault.of(.Value, "REST : en-tete '$MAGIC' attendu (les fichiers .sauv de Cast3M ne sont pas lus)") }
     if !src.ends_with("\nend\n") { fail fault.of(.Value, "REST : fichier tronque, fin 'end' absente") }
-    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new() }
-    let found = Snapshot { dim: 0, plane: .Strain, points: [], tables: [], objects: [], labels: [], spans: [] }
+    let r = Reader { src: src.clone(), pos: header.len(), point_base, point_count: 0, table_base, table_count: 0, salt, merged: Map.new(), fluxes: Map.new() }
+    let found = Snapshot { dim: 0, plane: .Strain, points: [], tables: [], objects: [], fluxes: Map.new(), labels: [], spans: [] }
     r.skip()
     if src[r.pos..].starts_with("sections") {
         r.expect("sections")?
@@ -1442,7 +1510,14 @@ pub fn Machine.restore(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails {
         fail a.error(.Value, "objets sauves en dimension ${found.dim}, dimension courante ${m.settings.dim}")
     }
 
+    // A species of the file may contradict one of the run.
+    let fluxes = m.geo.fluxes.clone()
+    for primal in found.fluxes.keys_view() {
+        try { fem.enlist(mut fluxes, fem.Dof.species(primal, found.fluxes.lookup(primal) ?? "")?)? } catch { fault.Fault { kind, msg, .. } => fail a.error(kind, msg) }
+    }
+
     // Nothing below can fail.
+    m.geo.fluxes = fluxes
     let _ = m.geo.mint()
     if m.settings.dim == 0 && found.dim != 0 {
         m.settings.dim = found.dim
