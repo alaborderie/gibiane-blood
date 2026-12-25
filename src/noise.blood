@@ -1,0 +1,167 @@
+/// `BRUI 'BLAN'`: numbers drawn at random, the same ones at each run of a script.
+namespace run
+
+/// Step between two terms: the golden ratio in 64 bits, an odd number.
+const GAMMA: u64 = 0x9E3779B97F4A7C15
+
+/// Term `t` of a sequence of independent 64-bit integers (SplitMix64). Any term is
+/// had at once, so that skipping terms and drawing them leave the same state.
+@overflow(wrap)
+priv fn scrambled(t: u64) -> u64 {
+    let z = t * GAMMA
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// A real strictly between 0 and 1, for draw `k` of term `t`.
+priv fn chance(t: u64, k: u64) -> f64 {
+    let bits = scrambled(scrambled(t) ^ (k + 1))
+    ((bits >> 12).to_f64() + 0.5) / 4503599627370496.0
+}
+
+@derive(Copy, Eq)
+priv enum Law { Gauss, Even, Exponential }
+
+/// One value of the law. For `Even`, `spread` is how far it goes on each side of the mean.
+priv fn drawn(law: Law, mean: f64, spread: f64, t: u64) -> f64 {
+    let u = chance(t, 0)
+    match law {
+        .Gauss => mean + spread * (-2.0 * std.f64.ln(u)).sqrt() * (2.0 * std.f64.PI * chance(t, 1)).cos(),
+        .Even => mean + spread * (2.0 * u - 1.0),
+        .Exponential => -spread * std.f64.ln(u),
+    }
+}
+
+/// From this mean on, a Poisson count is drawn by rejection.
+const MANY: i64 = 30
+
+/// Beyond this mean the digits of a real no longer tell the odds of one count.
+const MOST: i64 = 1_000_000_000
+
+/// Logarithm of the factorial of `k`.
+priv fn log_factorial(k: f64) -> f64 {
+    if k < 10.0 {
+        let sum = 0.0
+        let i = 2.0
+        while i <= k {
+            sum += std.f64.ln(i)
+            i += 1.0
+        }
+        return sum
+    }
+    let r = 1.0 / k
+    (k + 0.5) * std.f64.ln(k) - k + 0.5 * std.f64.ln(2.0 * std.f64.PI) + r * (1.0 / 12.0 - r * r * (1.0 / 360.0 - r * r * (1.0 / 1260.0 - r * r / 1680.0)))
+}
+
+test "log_factorial joins its two ways" {
+    assert (log_factorial(5.0) - std.f64.ln(120.0)).abs() < 1.0e-14
+    assert (log_factorial(10.0) - std.f64.ln(3628800.0)).abs() < 1.0e-12
+    assert log_factorial(0.0) == 0.0
+}
+
+/// One count of a Poisson law: products of draws for a small mean, else Hormann's
+/// transformed rejection (PTRS, 1993), whose cost does not depend on the mean.
+priv fn counted(mean: f64, t: u64) -> i64 {
+    let k: u64 = 0
+    if mean < MANY.to_f64() {
+        let total: i64 = 0
+        let limit = std.f64.exp(-mean)
+        let product = chance(t, 0)
+        while product > limit {
+            k += 1
+            total += 1
+            product *= chance(t, k)
+        }
+        return total
+    }
+    let b = 0.931 + 2.53 * mean.sqrt()
+    let a = 0.02483 * b - 0.059
+    let inverse = 1.1239 + 1.1328 / (b - 3.4)
+    let sure = 0.9277 - 3.6224 / (b - 2.0)
+    loop {
+        let (u, v) = (chance(t, k) - 0.5, chance(t, k + 1))
+        k += 2
+        let s = 0.5 - u.abs()
+        let n = ((2.0 * a / s + b) * u + mean + 0.43).floor()
+        if s >= 0.07 && v <= sure { return n.to_i64() }
+        if n < 0.0 || (s < 0.013 && v > s) { continue }
+        if std.f64.ln(v * inverse / (a / (s * s) + b)) <= n * std.f64.ln(mean) - mean - log_factorial(n) { return n.to_i64() }
+    }
+}
+
+/// Moves past `count` terms and tells where they begin.
+priv fn Machine.terms(mut m: Machine, skipped: u64, count: u64) -> u64 {
+    let from = m.noise.wrapping_add(skipped)
+    m.noise = from.wrapping_add(count)
+    from
+}
+
+/// `BRUI 'BLAN' law mean spread (length | times (colour) | mesh) (skipped)`, or
+/// `BRUI 'BLAN' 'POIS' mean length (skipped)`.
+fn Machine.noisy(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    if !a.next_flag("BLAN") { fail a.error(.Type, "mot-cle 'BLAN' attendu en tete") }
+    let word = a.word()?
+    let law: Law = match syntax.four(std.text.ascii_upper_str(word)) {
+        "GAUS" => .Gauss,
+        "UNIF" => .Even,
+        "EXPO" => .Exponential,
+        "POIS" => return .Ints(m.counts(mut a)?),
+        _ => fail a.error(.Unsupported, "repartition '$word' (disponibles : GAUS, UNIF, EXPO, POIS)"),
+    }
+    // Both come first, and may be written as integers.
+    let numbers: Vec<f64> = []
+    for _ in 0..2 {
+        let v = a.any()?
+        let .Some(x) = v.number() else { fail a.error(.Type, "moyenne et ecart de la repartition attendus, pas ${v.type_name()}") }
+        numbers.push(x)
+    }
+    let (mean, spread) = (numbers[0], numbers[1])
+    if !mean.is_finite() || !(spread >= 0.0 && spread.is_finite()) { fail a.error(.Value, "moyenne finie et ecart positif ou nul attendus") }
+    let times = a.opt_reals()
+    let support: Option<Vec<u64>> = if times is .None && a.items.any({ v => v is .Mesh(_) | .Point(_) }) { .Some(a.support()?.nodes(m.geo)) } else { .None }
+    let color: Option<str> = if times is .Some(_) && a.opt_word() is .Some(w) { .Some(a.color_named(w)?) } else { .None }
+    let count = if times is .Some(xs) { xs.len() } else if support is .Some(nodes) { nodes.len() } else { a.room()? }
+    if count == 0 { fail a.error(.Value, "support vide") }
+    let skipped = a.skipped()?
+    a.done()?
+    let from = m.noise.wrapping_add(skipped)
+    let out: Vec<algebra.Number> = []
+    for i in 0..count {
+        let x = drawn(law, mean, spread, from.wrapping_add(i))
+        if !x.is_finite() { fail a.error(.Value, "valeur tiree hors des reels") }
+        // The number drawn is what it is: nothing is known better.
+        out.push(algebra.Number.within(x, 0.0))
+    }
+    let _ = m.terms(skipped, count)
+    if support is .Some(nodes) { return .Nodal(fem.NodalField { parts: [fem.NodalPart.listed("SCAL", nodes, out)] }) }
+    let ys = algebra.Reals.new()
+    for y in out { ys.push(y) }
+    let .Some(xs) = times else { return .Reals(ys) }
+    .Evolution(curve.Evolution { curves: [curve.Curve { color: color ?? "BLAN", x_name: "", y_name: "", xs, ys }] })
+}
+
+/// The length of the list to draw.
+priv fn Args.room(mut a: Args) -> u64 fails { fault.Fault } {
+    let count = a.positive()?
+    if count > MAX_LIST { fail a.error(.Limit, "liste de plus de $MAX_LIST valeurs") }
+    count
+}
+
+/// The last argument: how many terms of the generator to jump.
+priv fn Args.skipped(mut a: Args) -> u64 fails { fault.Fault } {
+    let n = a.opt_int() ?? 0
+    if n < 0 { fail a.error(.Value, "nombre de termes a sauter negatif ($n)") }
+    n.to_u64()
+}
+
+priv fn Machine.counts(mut m: Machine, mut a: Args) -> Vec<i64> fails { fault.Fault } {
+    let mean = a.int()?
+    if mean < 0 { fail a.error(.Value, "moyenne d'une loi de Poisson negative ($mean)") }
+    let count = a.room()?
+    let skipped = a.skipped()?
+    a.done()?
+    if mean > MOST { fail a.error(.Limit, "loi de Poisson de moyenne superieure a $MOST") }
+    let from = m.terms(skipped, count)
+    Vec.from_fn(count) { i => counted(mean.to_f64(), from.wrapping_add(i)) }
+}

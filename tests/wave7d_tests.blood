@@ -191,7 +191,7 @@ test "a refused band leaves no point and no object" {
 test "a chained TRAN refuses a surface without sides, and a null vector" {
     assert run("$FLAT S = DROI 2 A B TRAN 1 V TRAN 1 A;") == "VALEUR TRAN : vecteur de translation nul"
     assert run("$FLAT S = DROI 2 A B TRAN 1 V TRAN 1;").starts_with("TYPE TRAN : argument de type POINT attendu")
-    assert run("$FLAT L = (DROI 1 A B) ET (B D 1 (2. 1.)) ; L = (DROI 1 A B COUL ROUG);").starts_with("TYPE")
+    assert run("$FLAT L = (DROI 1 A B) ET (B D 1 (2. 1.)) ; L = (DROI 1 A B NOPE ROUG);").starts_with("TYPE")
 }
 
 test "TRAN stays an option of VOLU, and ROTA of CERC" {

@@ -115,7 +115,7 @@ pub fn Machine.deform(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
     let q = a.mesh()?
     let u = a.nodal()?
     let scale = a.opt_real()
-    let color = q.color.clone()
+    let color = q.hue()
     if a.opt_word() is .Some(w) {
         color = syntax.four(std.text.ascii_upper_str(w))
         if ink(color) is .None { fail a.error(.Unsupported, "couleur '$w'") }
@@ -185,6 +185,25 @@ priv fn ink(color: str) -> Option<str> {
         "GRIS" => "#777777",
         "ORAN" => "#d96c00",
         "VIOL" => "#6a2fb5",
+        "AZUR" => "#2f8fe0",
+        "OCEA" => "#1f6f8b",
+        "CYAN" => "#0aa5b5",
+        "OLIV" => "#6b7a1e",
+        "POUR" => "#9b1fa8",
+        "BRUN" => "#7a4a1f",
+        "BRIQ" => "#a8321f",
+        "CORA" => "#f0694a",
+        "BEIG" => "#a89a6a",
+        "OR" => "#c79a00",
+        "MARI" => "#12256e",
+        "BOUT" => "#0b6b4f",
+        "LIME" => "#5fae00",
+        "LAVA" => "#c4161c",
+        "BRON" => "#9c6b2e",
+        "KAKI" => "#8f8a4a",
+        "PEAU" => "#d99a73",
+        "CARA" => "#b5651d",
+        "INDI" => "#40209a",
         _ => return .None,
     })
 }
@@ -567,7 +586,7 @@ pub fn Machine.draw_mesh(mut m: Machine, mut a: Args) needs { std.sys.Stdio, std
             .Mesh(q) => {
                 let nodes = q.nodes(m.geo)
                 let at = nodes.map { n => m.geo.at(n) }
-                let color = q.color.clone()
+                let color = q.hue()
                 layers.push(Layer { mesh: q, nodes, at, color })
             },
             .Deformed(more) => {

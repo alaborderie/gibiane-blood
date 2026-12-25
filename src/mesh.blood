@@ -261,12 +261,15 @@ pub fn Part.count(p: Part) -> u64 { p.conn.len() / p.shape.size() }
 
 pub struct Mesh {
     pub parts: Vec<Part>
+    /// Every colour of the elements, see `palette.blood`.
     pub color: str
     /// The lines around a surface built from lines, in order around it (`COTE`).
     pub borders: Vec<Mesh>
     /// Where a closed line starts and ends, when `INVE`, `ET`, `DROI` or `CERC`
     /// made it: grouped by shape, its stored elements do not tell.
     pub start: Option<u64> = .None
+    /// Which element has which colour, when there are several and it is known.
+    runs: Vec<Run> = []
 }
 
 pub fn empty(color: str) -> Mesh { Mesh { parts: [], color: color.clone(), borders: [] } }
@@ -550,10 +553,15 @@ priv fn joined_ends(a: Mesh, b: Mesh) -> Vec<Mesh> {
 pub fn Mesh.join(move a: Mesh, b: Mesh) -> Mesh {
     let ends = joined_ends(a, b)
     a.borders = []
+    let blended = !a.parts.is_empty() && !b.parts.is_empty() && (a.color != b.color || !a.runs.is_empty() || !b.runs.is_empty())
+    let runs: Option<Vec<Run>> = if blended { a.known_runs() } else { .None }
+    let names: Vec<str> = if blended { a.colors() } else { [] }
+    let fresh: Vec<bool> = []
     // An empty mesh takes the colour and the start of what it receives. A union
     // of two has no start of its own.
     if a.parts.is_empty() {
         a.color = b.color.clone()
+        a.runs = b.runs.clone()
         a.start = b.start
     } else if !b.parts.is_empty() { a.start = .None }
     for q in b.parts {
@@ -563,15 +571,15 @@ pub fn Mesh.join(move a: Mesh, b: Mesh) -> Mesh {
         }
         match host {
             .None => a.parts.push(q.clone()),
-            .Some(i) => {
-                for id in q.conn {
-                    if q.shape != .Poi1 || !a.parts[i].conn.contains(id) { a.parts[i].conn.push(id) }
-                }
+            .Some(i) => for id in q.conn {
+                let new = q.shape != .Poi1 || !a.parts[i].conn.contains(id)
+                if new { a.parts[i].conn.push(id) }
+                if blended && q.shape == .Poi1 { fresh.push(new) }
             },
         }
     }
     a.borders = move ends
-    a
+    if blended { a.dyed_as(runs, names, b, fresh) } else { a }
 }
 
 priv fn Geometry.on_line(mut g: Geometry, a: u64, b: u64, step: Vec3, t: f64, slack: f64) -> u64 {
@@ -1059,6 +1067,9 @@ pub fn sweep(mut g: Geometry, m: Mesh, motion: Motion, move layers: Layers, want
     let step: u64 = if curved_somewhere { 1 } else { 2 }
     if !trail.moves(g, m, step) || !trail.keeps_sides(g, m, step) { fail .Collapsed }
     let out = empty(m.color)
+    // Each new element has the colour of the one it comes from.
+    let own = m.known_runs()
+    let runs: Vec<Run> = []
     for layer in 0..n {
         for p in m.parts {
             let size = p.shape.size()
@@ -1076,9 +1087,11 @@ pub fn sweep(mut g: Geometry, m: Mesh, motion: Motion, move layers: Layers, want
                     }
                 }
                 out = Mesh.join(move out, of_part(made, move conn))
+                if own is .Some(all) { for r in all { if r.shape == p.shape { runs.push(Run { shape: made, count: r.count, color: r.color.clone() }) } } }
             }
         }
     }
+    out = out.dyed(if own is .Some(_) { .Some(runs) } else { .None }, m.colors())
     let lines = m.parts.len() == 1 && m.parts[0].shape.dim() == 1
     if lines { out.borders = swept_borders(mut g, m.parts[0], mut trail, n) }
     if !m.parts.is_empty() && (m.parts.all { p => p.shape.dim() == 2 }) { out.borders = swept_ends(mut g, m, mut trail, n) }
@@ -1107,15 +1120,15 @@ test "a refused sweep adds no point" {
 
 /// The two ends of a volume swept from a surface: the surface and its final position.
 priv fn swept_ends(mut g: Geometry, m: Mesh, mut trail: Trail, n: u64) -> Vec<Mesh> {
-    let base = empty(m.color)
-    let top = empty(m.color)
+    let base = empty("DEFA")
+    let top = empty("DEFA")
     for p in m.parts {
         let conn: Vec<u64> = []
         for id in p.conn { conn.push(trail.point(mut g, id, 2 * n)) }
         base.parts.push(p.clone())
         top.parts.push(Part { shape: p.shape, conn })
     }
-    [move base, move top]
+    [base.dyed_like(m), top.dyed_like(m)]
 }
 
 /// The four sides of a surface swept from a line: the line, the path of its
@@ -1191,45 +1204,38 @@ pub fn merge_between(mut g: Geometry, m: Mesh, other: Mesh, tol: f64) {
     }
 }
 
-/// Elements of `m` whose points are all (`strict`) or at least partly in `chosen`.
-pub fn touching(g: Geometry, m: Mesh, chosen: Vec<u64>, strict: bool) -> Mesh {
+/// Ranks, from 0, of the elements of `m` whose points are all (`strict`) or at least
+/// partly in `chosen`.
+pub fn touching(g: Geometry, m: Mesh, chosen: Vec<u64>, strict: bool) -> Vec<u64> {
     let wanted: Set<u64> = Set.new()
     for id in chosen { let _ = wanted.insert(g.rep(id)) }
-    let out = empty(m.color)
+    let out: Vec<u64> = []
+    let rank: u64 = 0
     for p in m.parts {
         let size = p.shape.size()
-        let conn: Vec<u64> = []
         for e in 0..p.count() {
             let hits: u64 = 0
             for k in 0..size {
                 if wanted.contains(g.rep(p.conn[e * size + k])) { hits += 1 }
             }
-            if hits == size || (!strict && hits > 0) {
-                for k in 0..size { conn.push(p.conn[e * size + k]) }
-            }
+            if hits == size || (!strict && hits > 0) { out.push(rank) }
+            rank += 1
         }
-        if !conn.is_empty() { out.parts.push(Part { shape: p.shape, conn }) }
     }
     out
-}
-
-/// The `index`-th element (from 0) as a one-element mesh.
-pub fn element(m: Mesh, index: u64) -> Option<Mesh> {
-    let left = index
-    for p in m.parts {
-        if left < p.count() {
-            let size = p.shape.size()
-            return .Some(Mesh { parts: [Part { shape: p.shape, conn: p.conn.slice(left * size, (left + 1) * size) }], color: m.color.clone(), borders: [] })
-        }
-        left -= p.count()
-    }
-    .None
 }
 
 /// Cuts every QUA4 into two TRI3 and keeps the rest.
 pub fn split_quads(m: Mesh) -> Mesh {
     let out = empty(m.color)
+    let dyer = m.dyer()
+    let rank: u64 = 0
     for p in m.parts {
+        let (made, pieces): (Shape, u64) = if p.shape == .Qua4 { (.Tri3, 2) } else { (p.shape, 1) }
+        for _ in 0..p.count() {
+            dyer.give(rank, made, pieces)
+            rank += 1
+        }
         if p.shape == .Qua4 {
             let conn: Vec<u64> = []
             for e in 0..p.count() {
@@ -1237,10 +1243,10 @@ pub fn split_quads(m: Mesh) -> Mesh {
             }
             out = Mesh.join(move out, of_part(.Tri3, move conn))
         } else {
-            out = Mesh.join(move out, Mesh { parts: [p.clone()], color: "DEFA", borders: [] })
+            out = Mesh.join(move out, of_part(p.shape, p.conn.clone()))
         }
     }
-    out
+    out.dyed_from(m, dyer)
 }
 
 /// Elements as text, equal when shape and points are, whatever the order.
@@ -1252,7 +1258,7 @@ pub fn signature(g: Geometry, shape: Shape, ids: Vec<u64>) -> str {
     out
 }
 
-/// Elements of both meshes (`shared`), or of exactly one of them.
+/// Elements of both meshes (`shared`), or of exactly one of them, in their colours.
 pub fn compare(g: Geometry, a: Mesh, b: Mesh, shared: bool) -> Mesh {
     let out = empty(a.color)
     let sides: Vec<Mesh> = [a.clone(), b.clone()]
@@ -1264,15 +1270,16 @@ pub fn compare(g: Geometry, a: Mesh, b: Mesh, shared: bool) -> Mesh {
         }
     }
     for k in 0..(if shared { 1u64 } else { 2u64 }) {
+        let ranks: Vec<u64> = []
+        let rank: u64 = 0
         for p in sides[k].parts {
             let size = p.shape.size()
-            let conn: Vec<u64> = []
             for e in 0..p.count() {
-                let ids = p.conn.slice(e * size, (e + 1) * size)
-                if known[1 - k].contains(signature(g, p.shape, ids)) == shared { conn.append_copy(ids) }
+                if known[1 - k].contains(signature(g, p.shape, p.conn.slice(e * size, (e + 1) * size))) == shared { ranks.push(rank) }
+                rank += 1
             }
-            if !conn.is_empty() { out = Mesh.join(move out, of_part(p.shape, move conn)) }
         }
+        out = Mesh.join(move out, sides[k].picked(ranks))
     }
     out
 }
@@ -1423,10 +1430,19 @@ pub fn reversed(g: Geometry, m: Mesh) -> Mesh {
 /// element keeps its first point. Points are left as they are.
 pub fn inverted(m: Mesh) -> Mesh {
     let out = empty(m.color)
+    let dyer = m.dyer()
+    // The rank of the first element of each group.
+    let firsts: Vec<u64> = []
+    let total: u64 = 0
+    for p in m.parts {
+        firsts.push(total)
+        total += p.count()
+    }
     // The groups of a line mesh are walked backwards too.
     let lines = m.parts.all { p => p.shape.dim() == 1 }
     for k in 0..m.parts.len() {
-        let p = m.parts[if lines { m.parts.len() - 1 - k } else { k }].clone()
+        let at = if lines { m.parts.len() - 1 - k } else { k }
+        let p = m.parts[at].clone()
         let size = p.shape.size()
         let corners = p.shape.corners()
         let line = p.shape.dim() == 1
@@ -1435,10 +1451,11 @@ pub fn inverted(m: Mesh) -> Mesh {
         for n in 0..p.count() {
             let e = if line { p.count() - 1 - n } else { n }
             for from in order { conn.push(p.conn[e * size + from]) }
+            dyer.give(firsts[at] + e, p.shape, 1)
         }
         out.parts.push(Part { shape: p.shape, conn })
     }
-    out
+    out.dyed_from(m, dyer)
 }
 
 /// Line elements of `m`, or `None` when it holds anything else.
@@ -1583,6 +1600,8 @@ pub fn completed(mut g: Geometry, m: Mesh) -> Option<Mesh> {
 /// all of them complete.
 priv fn promoted(mut g: Geometry, m: Mesh, mut middles: Middles, full: bool) -> Mesh {
     let out = empty(m.color)
+    let dyer = m.dyer()
+    let rank: u64 = 0
     for p in m.parts {
         let made = if full { p.shape.complete() } else { p.shape.quadratic() }
         let size = p.shape.size()
@@ -1604,9 +1623,13 @@ priv fn promoted(mut g: Geometry, m: Mesh, mut middles: Middles, full: bool) -> 
                 if made.is_complete() { conn.push(middles.centre(mut g, made.outline(), ids)) }
             }
         }
+        for _ in 0..p.count() {
+            dyer.give(rank, made, 1)
+            rank += 1
+        }
         out = Mesh.join(move out, of_part(made, move conn))
     }
-    out.color = m.color.clone()
+    out = out.dyed_from(m, dyer)
     out.start = m.start
     let borders: Vec<Mesh> = []
     for side in m.borders { borders.push(promoted(mut g, side, mut middles, full)) }
@@ -1617,15 +1640,21 @@ priv fn promoted(mut g: Geometry, m: Mesh, mut middles: Middles, full: bool) -> 
 /// Keeps the corners of every element.
 pub fn linearised(m: Mesh) -> Mesh {
     let out = empty(m.color)
+    let dyer = m.dyer()
+    let rank: u64 = 0
     for p in m.parts {
         let size = p.shape.size()
         let ranks: Vec<u64> = []
         for c in 0..p.shape.corners() { ranks.push(p.shape.between(c, c)) }
         let conn: Vec<u64> = []
-        for e in 0..p.count() { for k in ranks { conn.push(p.conn[e * size + k]) } }
+        for e in 0..p.count() {
+            for k in ranks { conn.push(p.conn[e * size + k]) }
+            dyer.give(rank, p.shape.linear(), 1)
+            rank += 1
+        }
         out = Mesh.join(move out, of_part(p.shape.linear(), move conn))
     }
-    out.color = m.color.clone()
+    out = out.dyed_from(m, dyer)
     out.start = m.start
     out.borders = m.borders.map { side => linearised(side) }
     out

@@ -562,7 +562,8 @@ fn Machine.derived(mut m: Machine, op: Operator, mut a: Args) -> Value fails { f
                     // The sides of the model whose points all carry a pressure.
                     let whole = mesh.empty("DEFA")
                     for z in model.zones { whole.parts.push(z.part.clone()) }
-                    mesh.touching(m.geo, mesh.boundary(m.geo, whole, m.dimension()?), support_of(f, m.geo), true)
+                    let around = mesh.boundary(m.geo, whole, m.dimension()?)
+                    around.picked(mesh.touching(m.geo, around, support_of(f, m.geo), true))
                 },
                 _ => fail a.error(.Type, "MAILLAGE sur lequel la pression agit attendu"),
             }

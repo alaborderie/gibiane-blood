@@ -282,6 +282,7 @@ priv fn Machine.straight(mut m: Machine, mut a: Args) -> Value fails { fault.Fau
     let .Some(made) = mesh.line(mut m.geo, start, end, layers, m.quadratic()) else {
         fail a.error(.Value, "segment trop fin pour la precision des coordonnees (noeuds confondus)")
     }
+    let made = m.dyed(made)
     match move before { .Some(q) => .Mesh(q.followed_by(m.geo, made)), .None => .Mesh(made) }
 }
 
@@ -294,12 +295,13 @@ pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fail
             let _ = a.flag("PLAN")
             let sides: Vec<mesh.Mesh> = []
             for _ in 0..4 { sides.push(a.mesh()?) }
-            .Mesh(mesh.quadrangle(mut m.geo, sides, m.triangles()) catch {
+            let made = mesh.quadrangle(mut m.geo, sides, m.triangles()) catch {
                 mesh.BadContour.NotALine => fail a.error(.Type, "chaque cote doit etre une ligne continue de SEG2, ou de SEG3 pour les quatre"),
                 mesh.BadContour.TooBig => fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements"),
                 mesh.BadContour.Open => fail a.error(.Value, "les quatre cotes ne se suivent pas en contour ferme"),
                 mesh.BadContour.Unequal => fail a.error(.Unsupported, "cotes opposes avec des nombres d'elements differents"),
-            })
+            }
+            .Mesh(m.dyed(made))
         },
         .Tran => {
             let source = a.support()?
@@ -323,87 +325,12 @@ pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fail
             m.geo.set_origin(made, m.geo.weighted([(p, 1.0), (by, sign)]))
             .Point(made)
         },
-        .Elem => {
-            let q = a.mesh()?
-            if a.flag("TYPE") {
-                let names: Vec<str> = []
-                for p in q.parts {
-                    let name = p.shape.name()
-                    if p.count() > 0 && !names.contains(name) { names.push(name.clone()) }
-                }
-                return .Words(names)
-            }
-            if a.opt_int() is .Some(i) {
-                if i < 1 { fail a.error(.Value, "numero d'element $i") }
-                let .Some(one) = mesh.element(q, i.to_u64() - 1) else { fail a.error(.Value, "element $i hors limites (1 a ${q.count()})") }
-                return .Mesh(one)
-            }
-            let word = a.word()?
-            let found: mesh.Mesh = match syntax.four(std.text.ascii_upper_str(word)) {
-                "APPU" => {
-                    let _ = a.flag("STRI")
-                    let strict = !a.flag("LARG")
-                    mesh.touching(m.geo, q, a.support()?.nodes(m.geo), strict)
-                },
-                "CONT" => mesh.touching(m.geo, q, [a.point()?], false),
-                name => {
-                    let .Some(shape) = mesh.Shape.parse(name) else { fail a.error(.Unsupported, "option '$word'") }
-                    q.parts.retain { p => p.shape == shape }
-                    q
-                },
-            }
-            if found.count() == 0 { fail a.error(.Value, "aucun element ne correspond a '$word'") }
-            .Mesh(found)
-        },
+        .Elem => m.selected(mut a)?,
         .Nbno => .Int(a.support()?.nodes(m.geo).len().to_i64()),
         .Nbel => .Int(a.support()?.count().to_i64()),
-        .Coul => {
-            // Four characters, as the other names: `'TURQ '` is TURQ.
-            let color = syntax.four(std.text.ascii_upper_str(a.word()?))
-            if a.opt_vectors() is .Some(sets) {
-                for s in mut sets { s.color = color.clone() }
-                return .Vectors(sets)
-            }
-            if a.opt_mesh() is .Some(q) {
-                q.color = color
-                return .Mesh(q)
-            }
-            // A point carries no colour, but stays usable as before.
-            .Point(a.point()?)
-        },
+        .Coul => m.colored(mut a)?,
         _ => m.by_hand(mut a)?,
     }
-}
-
-/// `MANU`: an element from its points, or a CHPOINT from its values: one number
-/// per component, or a LISTREEL with one value per point of the support.
-priv fn Machine.by_hand(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
-    let word = a.word()?
-    let kind = syntax.four(std.text.ascii_upper_str(word))
-    if kind == "CHPO" {
-        let nodes = a.support()?.nodes(m.geo)
-        // The component count is redundant with the pairs that follow.
-        if a.items.len() % 2 == 1 { let _ = a.opt_int() }
-        let out = fem.NodalField { parts: [] }
-        while a.setting()? is .Some(pair) {
-            if pair.1 is .Reals(xs) {
-                if xs.len() != nodes.len() { fail a.error(.Value, "'${pair.0}' : LISTREEL de ${xs.len()} valeurs pour ${nodes.len()} noeuds") }
-                let numbers = Vec.from_fn(nodes.len()) { i => xs.at(i) }
-                for n in numbers { if !n.x.is_finite() { fail a.error(.Value, "'${pair.0}' : valeur non finie dans le LISTREEL") } }
-                out.parts.push(fem.NodalPart.listed(pair.0, nodes, numbers))
-                continue
-            }
-            let .Some(v) = pair.1.known() else { fail a.error(.Type, "valeur numerique ou LISTREEL attendu pour '${pair.0}'") }
-            out.parts.push(fem.NodalPart.uniform(pair.0, nodes, fem.Fine.of(v)))
-        }
-        if out.parts.is_empty() { fail a.error(.Type, "composante et valeur attendues") }
-        return .Nodal(out)
-    }
-    let .Some(shape) = mesh.Shape.parse(kind) else { fail a.error(.Unsupported, "option '$word'") }
-    let conn: Vec<u64> = []
-    while a.opt_point() is .Some(p) { conn.push(p) }
-    if conn.is_empty() || conn.len() % shape.size() != 0 { fail a.error(.Value, "${conn.len()} points pour des elements $kind") }
-    .Mesh(mesh.of_part(shape, move conn))
 }
 
 priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fault } {

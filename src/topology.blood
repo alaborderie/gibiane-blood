@@ -275,15 +275,20 @@ priv fn shrunk(shape: Shape, ids: Vec<u64>) -> Part {
 }
 
 /// `m` numbered by surviving points, elements with merged nodes replaced by the
-/// shape that is left of them, and each element (same shape, same points) once.
+/// shape that is left of them, and each element (same shape, same points) once, in the
+/// colour of the first.
 pub fn regenerated(g: Geometry, m: Mesh) -> Mesh {
     let seen: Set<str> = Set.new()
     let out = empty(m.color)
+    let dyer = m.dyer()
+    let rank: u64 = 0
     for p in m.parts {
         let size = p.shape.size()
         for e in 0..p.count() {
+            rank += 1
             let made = shrunk(p.shape, p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) })
             if !seen.insert(signature(g, made.shape, made.conn)) { continue }
+            dyer.give(rank - 1, made.shape, 1)
             let host: Option<u64> = .None
             for i in 0..out.parts.len() { if out.parts[i].shape == made.shape { host = .Some(i) } }
             match host {
@@ -292,7 +297,7 @@ pub fn regenerated(g: Geometry, m: Mesh) -> Mesh {
             }
         }
     }
-    out
+    out.dyed_from(m, dyer)
 }
 
 /// How many elements list a point twice, or two points at the same place.

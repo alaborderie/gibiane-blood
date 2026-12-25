@@ -1,0 +1,266 @@
+/// Infix operators on fields and lists, value by value.
+namespace run
+
+/// The field on points numbered from 0, part by part, and where those points were:
+/// a CHPOINT may hold two points that `ELIM` merged since, each with its value.
+priv fn apart(p: fem.NodalPart) -> (fem.NodalField, mesh.Geometry) {
+    let g = mesh.Geometry.new()
+    for _ in p.nodes { let _ = g.add(mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0) }
+    let q = p.clone()
+    q.nodes = Vec.from_fn(p.nodes.len()) { i => i }
+    (fem.NodalField { parts: [q] }, g)
+}
+
+/// `f + k`, `f - k`, or `k - f` when `reversed`, on every component.
+fn shifted(f: fem.NodalField, op: syntax.Infix, k: algebra.Number, reversed: bool) -> fem.NodalField fails { fault.Fault } {
+    let out = fem.NodalField { parts: [] }
+    let sign: f64 = if op == .Sub { -1.0 } else { 1.0 }
+    for p in f.parts {
+        for x in p.values { let _ = if reversed { arithmetic(op, k.x, x)? } else { arithmetic(op, x, k.x)? } }
+        let (own, g) = apart(p)
+        let all = fem.NodalField { parts: [fem.NodalPart.uniform(p.comp, own.parts[0].nodes, fem.Fine.of(k))] }
+        let sum = if reversed { all.plus(sign, own, g)? } else { own.plus(sign, all, g)? }
+        let made = sum.parts[0].clone()
+        made.nodes = p.nodes.clone()
+        out.parts.push(made)
+    }
+    out
+}
+
+/// `k / f`.
+fn inverted(f: fem.NodalField, k: algebra.Number) -> fem.NodalField fails { fault.Fault } {
+    let out = fem.NodalField { parts: [] }
+    let top = fem.Fine.of(k)
+    for p in f.parts {
+        let made = fem.NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        for i in 0..p.nodes.len() {
+            let _ = arithmetic(.Div, k.x, p.values[i])?
+            made.push(p.nodes[i], top.scaled(p.known(i), true))?
+        }
+        out.parts.push(made)
+    }
+    out
+}
+
+/// `f ** k`, or `k ** f` when `reversed`. `whole` is `k` when it is an ENTIER.
+fn raised(f: fem.NodalField, k: algebra.Number, whole: Option<i64>, reversed: bool) -> fem.NodalField fails { fault.Fault } {
+    let out = f.clone()
+    for p in mut out.parts {
+        // Every value is checked before the first is replaced.
+        for x in p.values { let _ = one_power(x, k, whole, reversed)? }
+        p.map(0.0, { x =>
+            try { one_power(x, k, whole, reversed)?.gap() } catch { _ => std.f64.INFINITY }
+        }, { x =>
+            try { Option<f64>.Some(one_power(x, k, whole, reversed)?.x) } catch { _ => Option<f64>.None }
+        })
+    }
+    out
+}
+
+/// `x ** k`, or `k ** x` when `reversed`, `x` being exact.
+priv fn one_power(x: f64, k: algebra.Number, whole: Option<i64>, reversed: bool) -> algebra.Number fails { fault.Fault } {
+    let own = algebra.Number.within(x, 0.0)
+    if reversed { compute(.Pow, k, own)? } else { power(own, k, whole)? }
+}
+
+/// Surviving points of the field.
+priv fn standing(f: fem.NodalField, g: mesh.Geometry) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for p in f.parts { for id in p.nodes { let _ = out.insert(g.rep(id)) } }
+    out
+}
+
+/// Surviving points of both fields.
+priv fn common(a: fem.NodalField, b: fem.NodalField, g: mesh.Geometry) -> Set<u64> {
+    let there = standing(b, g)
+    let out: Set<u64> = Set.new()
+    for p in a.parts { for id in p.nodes { if there.contains(g.rep(id)) { let _ = out.insert(g.rep(id)) } } }
+    out
+}
+
+/// Where `SCAL` is the only component the field has: the rank of each such point in it.
+priv fn alone_at(f: fem.NodalField) -> (Map<u64, u64>, fem.NodalPart) {
+    let count: Map<u64, u64> = Map.new()
+    let scalar = fem.NodalPart { comp: "SCAL", nodes: [], values: [] }
+    for p in f.parts {
+        if p.comp == "SCAL" { scalar = p.clone() }
+        for id in p.nodes { count.insert(id, (count.lookup(id) ?? 0) + 1) }
+    }
+    let out: Map<u64, u64> = Map.new()
+    for i in 0..scalar.nodes.len() { if count.lookup(scalar.nodes[i]) is .Some(1) { out.insert(scalar.nodes[i], i) } }
+    (out, scalar)
+}
+
+/// `a op b` at one point, in all the digits of either field.
+priv fn at_point(mut out: fem.NodalPart, node: u64, op: syntax.Infix, p: fem.NodalPart, i: u64, q: fem.NodalPart, j: u64, fine: bool) fails { fault.Fault } {
+    let made = compute(op, p.number(i), q.number(j))?
+    if fine && op is .Mul | .Div {
+        out.push(node, if op == .Mul { p.known(i).times(q.known(j)) } else { p.known(i).scaled(q.known(j), true) })?
+        return
+    }
+    out.nodes.push(node)
+    out.values.push(made.x)
+    if !out.slips.is_empty() { out.slips.push(0.0) }
+    out.slipped(out.values.len() - 1, made.gap())
+}
+
+/// Product or quotient of two CHPOINT, by the default rule of the notice: where one
+/// has the component `SCAL` alone, every component of the other is multiplied by it.
+/// The result stands on such points only. A divisor has to be the `SCAL`.
+fn scaled_by_field(op: syntax.Infix, a: fem.NodalField, b: fem.NodalField, g: mesh.Geometry) -> fem.NodalField fails { fault.Fault } {
+    let both = common(a, b, g)
+    let (f, h) = (a.restricted(g, both, op.symbol())?, b.restricted(g, both, op.symbol())?)
+    let fine = f.is_fine() || h.is_fine()
+    let out = fem.NodalField { parts: [] }
+    let (right, by) = alone_at(h)
+    for p in f.parts {
+        let made = fem.NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        for i in 0..p.nodes.len() {
+            if right.lookup(p.nodes[i]) is .Some(j) { at_point(mut made, p.nodes[i], op, p, i, by, j, fine)? }
+        }
+        if !made.nodes.is_empty() { out.parts.push(made) }
+    }
+    if op == .Mul {
+        let (left, times) = alone_at(f)
+        for q in h.parts {
+            let made = fem.NodalPart { comp: q.comp.clone(), nodes: [], values: [] }
+            for j in 0..q.nodes.len() {
+                if right.contains(q.nodes[j]) { continue }
+                if left.lookup(q.nodes[j]) is .Some(i) { at_point(mut made, q.nodes[j], op, times, i, q, j, fine)? }
+            }
+            if made.nodes.is_empty() { continue }
+            // The points are new to it: this only gathers one component.
+            out = out.plus(1.0, fem.NodalField { parts: [made] }, g)?
+        }
+    }
+    if out.parts.is_empty() {
+        let who = if op == .Mul { "l'un des deux CHPOINT" } else { "le diviseur" }
+        fail fault.of(.Value, "'${op.symbol()}' entre CHPOINT : aucun point commun ou $who n'ait que la composante SCAL")
+    }
+    out
+}
+
+/// The product or quotient named by three lists: component `into[i]` is `left[i]` of `a`
+/// times or over `right[i]` of `b`, on the points that have both.
+fn by_components(op: syntax.Infix, a: fem.NodalField, b: fem.NodalField, left: Vec<str>, right: Vec<str>, into: Vec<str>, g: mesh.Geometry) -> fem.NodalField fails { fault.Fault } {
+    let sign = op.symbol()
+    if left.is_empty() || left.len() != right.len() || left.len() != into.len() { fail fault.of(.Value, "'$sign' entre CHPOINT : listes de composantes vides ou de longueurs differentes") }
+    let both = common(a, b, g)
+    let (f, h) = (a.restricted(g, both, sign)?, b.restricted(g, both, sign)?)
+    let fine = f.is_fine() || h.is_fine()
+    let out = fem.NodalField { parts: [] }
+    for i in 0..left.len() {
+        let name = std.text.ascii_upper_str(into[i]).trim().clone()
+        if out.parts.any({ p => p.comp == name }) { fail fault.of(.Value, "'$sign' entre CHPOINT : composante '$name' en double") }
+        let made = fem.NodalPart { comp: name, nodes: [], values: [] }
+        for p in f.parts {
+            if p.comp.trim() != std.text.ascii_upper_str(left[i]).trim() { continue }
+            for q in h.parts {
+                if q.comp.trim() != std.text.ascii_upper_str(right[i]).trim() { continue }
+                let at: Map<u64, u64> = Map.new()
+                for j in 0..q.nodes.len() { at.insert(q.nodes[j], j) }
+                for k in 0..p.nodes.len() { if at.lookup(p.nodes[k]) is .Some(j) { at_point(mut made, p.nodes[k], op, p, k, q, j, fine)? } }
+            }
+        }
+        if made.nodes.is_empty() { fail fault.of(.Value, "'$sign' entre CHPOINT : aucun point n'a '${left[i]}' dans le premier et '${right[i]}' dans le second") }
+        out.parts.push(made)
+    }
+    out
+}
+
+/// `a ** b`, component by component: both must have the same ones on the same points.
+/// The notice does not list this case, so nothing is guessed for the others.
+fn raised_by_field(a: fem.NodalField, b: fem.NodalField, g: mesh.Geometry) -> fem.NodalField fails { fault.Fault } {
+    let (f, h) = (a.restricted(g, standing(a, g), "**")?, b.restricted(g, standing(b, g), "**")?)
+    let unlike = fault.of(.Value, "'**' entre deux CHPOINT de points ou de composantes differents")
+    if f.parts.len() != h.parts.len() { fail unlike }
+    let out = fem.NodalField { parts: [] }
+    for p in f.parts {
+        let made = fem.NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        for q in h.parts {
+            if q.comp != p.comp || q.nodes.len() != p.nodes.len() { continue }
+            let at: Map<u64, u64> = Map.new()
+            for j in 0..q.nodes.len() { at.insert(q.nodes[j], j) }
+            for i in 0..p.nodes.len() {
+                let .Some(j) = at.lookup(p.nodes[i]) else { fail unlike }
+                at_point(mut made, p.nodes[i], .Pow, p, i, q, j, false)?
+            }
+        }
+        if made.nodes.len() != p.nodes.len() { fail unlike }
+        out.parts.push(made)
+    }
+    out
+}
+
+/// `f op k` on every value of a MCHAML, or `k op f` when `reversed`. `whole` is `k`
+/// when it is an ENTIER.
+fn each_element(f: fem.ElementField, op: syntax.Infix, k: algebra.Number, whole: Option<i64>, reversed: bool) -> fem.ElementField fails { fault.Fault } {
+    let out = f.clone()
+    for z in mut out.zones {
+        if z.traction is .Some(_) { fail fault.of(.Value, "'${op.symbol()}' entre un nombre et un materiau qui porte une courbe TRAC") }
+        let width = z.comps.len()
+        // A number is added to one component, which the notice wants named otherwise.
+        if op is .Add | .Sub && width != 1 { fail fault.of(.Type, "'${op.symbol()}' entre un nombre et un MCHAML de $width composantes") }
+        let offs: Vec<f64> = Vec.filled(width, 0.0)
+        let made: Vec<f64> = []
+        for i in 0..z.data.len() {
+            let x = z.number(i / width, i % width)
+            let y = if reversed { compute(op, k, x)? } else if op == .Pow { power(x, k, whole)? } else { compute(op, x, k)? }
+            made.push(y.x)
+            offs[i % width] = std.f64.max(offs[i % width], y.gap())
+        }
+        z.data = made
+        z.offs = offs
+    }
+    out
+}
+
+/// A LISTREEL, or a LISTENTI as one. None for anything else.
+priv fn Value.as_reals(v: Value) -> Option<algebra.Reals> {
+    match v {
+        .Reals(xs) => .Some(xs.clone()),
+        .Ints(xs) => {
+            let out = algebra.Reals.new()
+            for x in xs { if Value.Int(x).known() is .Some(n) { out.push(n) } }
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+/// `a op b` when one is a LISTREEL or a LISTENTI and the other a list too, or a
+/// number. Integers give integers, as they do one by one. None for other types.
+fn listwise(op: syntax.Infix, a: Value, b: Value) -> Option<Value> fails { fault.Fault } {
+    if !(op is .Add | .Sub | .Mul | .Div | .Pow) { return .None }
+    let (left, right): (Option<u64>, Option<u64>) = (a.length(), b.length())
+    if left is .None && right is .None || (left is .None && a.known() is .None) || (right is .None && b.known() is .None) { return .None }
+    if left is .Some(n) && right is .Some(k) && n != k { fail fault.of(.Value, "'${op.symbol()}' entre ${a.type_name()} et ${b.type_name()} de longueurs differentes ($n et $k)") }
+    // The table of the notice has no number divided by a LISTENTI.
+    if op == .Div && left is .None && b is .Ints(_) { return .None }
+    let count = left ?? right ?? 0
+    if a.whole(count) is .Some(xs) && b.whole(count) is .Some(ys) {
+        let out: Vec<i64> = []
+        for i in 0..count { if integers(op, xs[i], ys[i])? is .Int(n) { out.push(n) } }
+        return .Some(.Ints(out))
+    }
+    let out = algebra.Reals.new()
+    let (xs, ys) = (a.as_reals(), b.as_reals())
+    let zero = algebra.Number.of(0.0)
+    let (one, other) = (a.known() ?? zero, b.known() ?? zero)
+    for i in 0..count {
+        let x = if xs is .Some(l) { l.at(i) } else { one }
+        let y = if ys is .Some(l) { l.at(i) } else { other }
+        let whole: Option<i64> = match b { .Ints(l) => .Some(l[i]), _ => b.integer() }
+        out.push(if op == .Pow { power(x, y, whole)? } else { compute(op, x, y)? })
+    }
+    .Some(.Reals(out))
+}
+
+priv fn Value.length(v: Value) -> Option<u64> {
+    match v { .Reals(xs) => .Some(xs.len()), .Ints(xs) => .Some(xs.len()), _ => .None }
+}
+
+/// `count` integers: those of a LISTENTI, or an ENTIER over and over.
+priv fn Value.whole(v: Value, count: u64) -> Option<Vec<i64>> {
+    match v { .Ints(xs) => .Some(xs.clone()), .Int(n) => .Some(Vec.filled(count, n)), _ => .None }
+}

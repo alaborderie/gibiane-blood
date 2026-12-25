@@ -276,7 +276,7 @@ priv fn Parser.type_name(mut p: Parser) -> str fails { fault.Fault } {
     }
 }
 
-/// `NAME*TYPE NAME/TYPE ... ;`
+/// `NAME*TYPE NAME/TYPE ... ;`, the sign bare or quoted.
 priv fn Parser.params(mut p: Parser) -> Vec<Param> fails { fault.Fault } {
     let out: Vec<Param> = []
     while !p.at_semi()? {
@@ -284,6 +284,7 @@ priv fn Parser.params(mut p: Parser) -> Vec<Param> fails { fault.Fault } {
         let mark: Option<bool> = match p.token()? {
             .Op(.Mul) => .Some(false),
             .Op(.Div) => .Some(true),
+            .Text(t) => match t { "*" => .Some(false), "/" => .Some(true), _ => .None },
             _ => .None,
         }
         let type_name: Option<str> = .None
@@ -398,6 +399,11 @@ priv fn Parser.block(mut p: Parser, closer: Closer, opened: u64) -> Block fails 
                 }
             },
             "SINO" | "FINS" => {
+                if word == "FINS" && !(p.open.any({ o => o.closer is .Branch })) {
+                    p.semi()?
+                    lines.push(Line { line, stmt: .Stray(line) })
+                    continue
+                }
                 if !(closer is .Branch) {
                     let said: str = if word == "SINO" { "SINON" } else { "FINSI" }
                     fail p.crossed(said, .Branch, line, "$said sans SI correspondant")

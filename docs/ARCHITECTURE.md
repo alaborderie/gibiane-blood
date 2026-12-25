@@ -44,7 +44,7 @@ Le contrat de sortie est dans `src/main.blood` :
 - code 2 : mauvais usage (pas exactement un argument) ou fichier illisible ;
 - `--version` imprime `gibiane-blood 0.1.0` et sort 0.
 
-## 2. Modules source (`src/`, 53 fichiers Blood)
+## 2. Modules source (`src/`, 60 fichiers Blood)
 
 ### 2.1 Chaîne de lecture et syntaxe
 
@@ -76,8 +76,13 @@ Le contrat de sortie est dans `src/main.blood` :
 | `src/element.blood` | Noyau élémentaire : chaque loi fournit en des points de calcul les matrices déformation `b` et contrainte `s = D b` ; rigidité, déformations et contraintes en découlent. Propriétés reconnues par `MATE`/`CARA` : `YOUN`, `NU`, `RHO`, `ALPH`, `K`, `C`, `SECT`, `INRY`, `INRZ`, `TORS`, `VECT`, `TREF`, `H`, `TRAC`, `SECY`, `SECZ`, `EPAI`, et les constantes orthotropes `YG1` à `G13`. `SECY`, `SECZ`, `EPAI` ou une constante orthotrope donnée au mauvais modèle est refusée. En `MODE AXIS`, chaque intégrale porte sur le tour complet. |
 | `src/lineage.blood` | Origine du doute d'une coordonnée (`Origin`) : part signée de chaque inconnue, combinée par les rotations, déplacements et moyennes, pour que deux lectures distinguent ce qu'elles partagent. |
 | `src/fold.blood`, `src/reference.blood` | Preuve qu'un élément ne se replie pas (coefficients de Bernstein du jacobien, découpage récursif borné) et places de référence gardées par leurs distances aux côtés. |
+| `src/pointwise.blood` | Opérateurs infixes sur les champs et les listes, valeur par valeur : nombre et CHPOINT, produit de deux CHPOINT par la composante `SCAL` ou par trois listes de noms, puissances, LISTREEL et LISTENTI. |
+| `src/ops_elem.blood` | `ELEM`, `MANU`, `COUL` et `TASS`. |
+| `src/noise.blood` | `BRUI` : générateur reproductible dont chaque terme se calcule seul, lois `GAUS`, `UNIF`, `EXPO` et `POIS`. |
+| `src/palette.blood` | Palette de `COUL`, couleur de chaque élément d'un maillage de plusieurs couleurs. |
+| `src/walk.blood` | Éléments appuyés sur ceux d'un autre maillage, segment d'une ligne entre deux points. |
 | `src/int_comp.blood` | `INT_COMP` : CHPOINT lu aux nœuds d'un autre maillage par les fonctions de forme des éléments qui les contiennent, sans extrapolation. |
-| `src/ops_fem.blood` | Opérateurs de géométrie, modèle, rigidité, chargement et restitution : maillage (`DROI`, `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM`, `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`), mécanique (`MODE`, `MATE`, `CARA`, `RIGI`, `COND`, `BLOQ`, `DEPI`, `FORC`, `MOME`, `RESO`, `REAC`, `SIGM`, `EPSI`, `GRAD`). Limite de `5_000_000` éléments par ligne. |
+| `src/ops_fem.blood` | Opérateurs de géométrie, modèle, rigidité, chargement et restitution : maillage (`DROI`, `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM`, `POIN`, `COOR`, `CHAN`), mécanique (`MODE`, `MATE`, `CARA`, `RIGI`, `COND`, `BLOQ`, `DEPI`, `FORC`, `MOME`, `RESO`, `REAC`, `SIGM`, `EPSI`, `GRAD`). Limite de `5_000_000` éléments par ligne. |
 | `src/orthotropy.blood` | Élasticité à trois plans de symétrie : souplesse dans les axes matériels, inversée puis tournée vers les axes du maillage. Refuse les constantes dont l'énergie ne serait pas positive. |
 | `src/shell.blood` | Coque plane `COQ4` : membrane bilinéaire, flexion épaisse, cisaillement transverse interpolé depuis le milieu des côtés (MITC4), rotation normale liée à celle de la membrane par une raideur de `1.0e-6`. |
 | `src/contact.blood` | Relations (`RELA`) et blocages unilatéraux (`MAXI`, `MINI`), un multiplicateur par relation distincte. Les inconnues imposées passent d'abord dans les bornes ; deux relations ne fusionnent que si l'une est multiple de l'autre sur les inconnues libres, et chaque relation d'origine est vérifiée après résolution. La partie commune des relations tenues est éliminée avant la résolution ; déplacements et multiplicateurs gardent deux fois les chiffres d'un réel, et les écarts sont calculés sur les relations d'origine. L'état des butées se cherche par changements groupés, puis par la méthode duale de Goldfarb et Idnani. Une structure tenue par ses seules butées passe d'abord par un appui élastique de plus en plus souple, absent du calcul final. L'effet de chaque nombre incertain (charge, valeur imposée, borne ou coefficient de relation : `Doubts`) est majoré un par un, en valeur absolue, ou par l'énergie quand elles sont trop nombreuses (`Contact.unsure`) ; `tell` applique la même règle à `PASAPAS`, et `src/origins.blood` rejoue seul chaque nombre flou (valeur nodale, ordonnée ou abscisse d'`EVOL`) quand un pas thermique serait refusé pour ce que les précédents laissent : un nombre flou seul est suivi tel qu'il s'affiche, des nombres qui s'annulent sont refusés. |

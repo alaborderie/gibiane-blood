@@ -497,7 +497,7 @@ test "FACE keeps colours, drops inner faces and takes no other word" {
     // Side 4 of the first cube is side 6 of the second one: neither is outside.
     assert play("$two F1 F2 F3 F4 F5 F6 = FACE W; MESS (NBEL F1) (NBEL F2) (NBEL F3) (NBEL F4) (NBEL F5) (NBEL F6);") == "2 2 2 1 2 1"
     assert kind("$two D = W ET W; F = FACE D 1;") == "VALEUR"
-    // `FACE` takes no colour option: colour the face itself.
-    assert kind("$two F = FACE W 1 'COUL' 'BLEU';") == "TYPE"
+    // `COUL` after the arguments is the operator, applied to the face.
+    assert play("$two F = FACE W 1 'COUL' 'BLEU'; M = F ELEM 'COUL'; MESS (NBEL F) (EXTR M 1);") == "2 BLEU"
     assert play("$two F = (FACE W 1) COUL 'BLEU'; MESS (NBEL F);") == "2"
 }

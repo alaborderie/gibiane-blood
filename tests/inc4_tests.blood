@@ -364,7 +364,7 @@ test "a shell answers alike in any plane and stores nothing in a rigid motion" {
     // The same after y -> z, z -> x, x -> y.
     let turned = numbers("${patch("DEPL (V ET P1) TOUR 120. (0. 0. 0.) (1. 1. 1.);")} ${run.replace("PLUSX", "0. 0.3 0.1").replace("PLUSZ", "1.E-2 0. 0.")}")
     assert flat.len() == 3 && flat[0] > 0.0 && agree(turned, flat, 1.0e-8)
-    let rigid = numbers("${patch("")} Y = COOR 2 V; U = MANU CHPO V 1 UX 0. UY 0. RX 0.01 RY 0. RZ 0.; W = (NOMC UZ (Y * 0.01)) ET U; S = SIGM M E1 W; MESS (MAXI ABS S);")
+    let rigid = numbers("${patch("")} Y = COOR 2 V; U = MANU CHPO V 5 UX 0. UY 0. RX 0.01 RY 0. RZ 0.; W = (NOMC UZ (Y * 0.01)) ET U; S = SIGM M E1 W; MESS (MAXI ABS S);")
     assert rigid.len() == 1 && rigid[0] < 1.0e-15
 }
 

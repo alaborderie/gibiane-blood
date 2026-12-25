@@ -51,10 +51,10 @@ Exit status is 0 when the script ends normally, 1 on an error in the script, 2 o
 
 | Area | Covered |
 |---|---|
-| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, also in front of their operands (`> A B`, `'*' A B`), `COMM`, `MOT`, `VALE`, `VENV`, targets with a type (`N*ENTIER = 3`), `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
-| Lists and curves | `PROG`, `LECT`, `MOTS` up to 10,000,000 values, `ET` with one item at either end, `INSE`, `ENLE`, `EVOL 'MANU'`, `EXTR 'ABSC'` and `'ORDO'`, `IPOL`, `INTG` |
+| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, also in front of their operands (`> A B`, `'*' A B`), `COMM`, `MOT`, `VALE`, `VENV`, targets with a type (`N*ENTIER = 3`), `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; `+ - * / **` between numbers, `LISTREEL`, `LISTENTI` and `CHPOINT`; UTF-8 and Latin-1 files |
+| Lists and curves | `PROG`, `LECT`, `MOTS` up to 10,000,000 values, `ET` with one item at either end, `INSE`, `ENLE`, `EVOL 'MANU'`, `EXTR 'ABSC'` and `'ORDO'`, `IPOL`, `INTG`, `BRUI 'BLAN'` |
 | Data files | `LIRE 'CSV'` with `'DEBU'`, `'FIN'`, `'SEPA'` and `'LIGN'`, giving a TABLE of LISTREELs; other formats are refused. Only under `--data-dir`: relative names, no `..`, no links, no pipes or devices |
-| Meshes | `DROI` (also `A D 10 B`), `CERC` (also `C`; from the centre, `'PASS'`, `'ROTA'`), `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM` (one or two meshes, or two points), `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`, `ROTA`, `REGL`, `SURF 'PLANE'` with holes, `VOLU` (these sweeps also graded by `'DINI'` and `'DFIN'`), `FACE`, `CONT`, `ENVE`, `COTE`, `SYME`, `HOMO`, `TOUR`, `DEPL`, `DIFF`, `INTE`, `INVE` (lines and surfaces), `UNIQ` (POI1 meshes, `LISTENTI`, `LISTMOTS`), `ORIE` (surfaces in 3D, with `'POINT'` or `'DIRECTION'`), `ARET`, `REGE`, `VIDE` on SEG2, TRI3, QUA4, TET4, PRI6, CUB8 and the quadratic SEG3, TRI6, QUA8, TE10, PR15, CU20; `CHAN 'QUAF'` also gives the complete TRI7, QUA9, TE15, PR21, CU27, for meshes only |
+| Meshes | `DROI` (also `A D 10 B`), `CERC` (also `C`; from the centre, `'PASS'`, `'ROTA'`), `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM` (one or two meshes, or two points), `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`, `COUL`, `TASS`, `ROTA`, `REGL`, `SURF 'PLANE'` with holes, `VOLU` (these sweeps also graded by `'DINI'` and `'DFIN'`), `FACE`, `CONT`, `ENVE`, `COTE`, `SYME`, `HOMO`, `TOUR`, `DEPL`, `DIFF`, `INTE`, `INVE` (lines and surfaces), `UNIQ` (POI1 meshes, `LISTENTI`, `LISTMOTS`), `ORIE` (surfaces in 3D, with `'POINT'` or `'DIRECTION'`), `ARET`, `REGE`, `VIDE` on SEG2, TRI3, QUA4, TET4, PRI6, CUB8 and the quadratic SEG3, TRI6, QUA8, TE10, PR15, CU20; `CHAN 'QUAF'` also gives the complete TRI7, QUA9, TE15, PR21, CU27, for meshes only |
 | Output files | `SORT 'VTK'` (legacy ASCII unstructured grid, `CHPOINT` as point data, `MCHAML` as cell data), `SORT 'CSV'` or `'EXCE'` (`EVOLUTIO`, `LISTREEL`, TABLE of LISTREELs), `SORT 'NAS'` (Nastran bulk data: points and elements). Only under `--out-dir`: relative names, no `..`, no links, no pipes or devices |
 | Saved sessions | `SAUV` and `REST`, after `OPTI 'SAUV'` and `OPTI 'REST'`, in this interpreter's own text format, not the Cast3M one (see [Saved sessions](#saved-sessions)) |
 | Drawings | `DEFO`; after `OPTI 'TRAC' 'SVG'`, `TRAC` (meshes, deformed shapes, one colour map per `CHPOINT` component or per one-component `MCHAML`) and `DESS` write SVG files under `--out-dir` |
@@ -115,7 +115,7 @@ These choices are assumptions, to confirm against Cast3M: what `SAUV` saves with
 - `MOT` takes one word and joins or formats nothing (`CHAI` does). An object holding the name of an operator or procedure calls it when it stands first and no other operator follows, or alone as an instruction (`T;`);
 - `COMM` is skipped up to its `;` whatever characters it holds; parentheses and an unclosed quote in it are refused, a `;` between quotes does not end it, and an instruction with `=` is an assignment;
 - `COOR` of a mesh or `CHPOINT` without a number gives as many `CHPOINT` as `OPTI 'DIME'`; `'CURV'` and the density (number `DIME + 1`) are refused;
-- a sign in front reads two operands, then what follows chains on the result: `* 2 3 + 4` is 10. A bare `-` in front stays a sign, so `(- A B)` is a point; `'-' A B` subtracts. More than two operands are refused when they run;
+- a sign in front reads two operands, then what follows chains on the result: `* 2 3 + 4` is 10. A bare `-` in front stays a sign, so `(- A B)` is a point; `'-' A B` subtracts. More than two operands are refused when they run, except two `CHPOINT` and three `LISTMOTS`;
 - a dot with no index (`2. * L.`) changes nothing, except after a table, where it is an error. `T.<NAME`, with no blank after `<`, reads the index `'<NAME'`, so write `L. < M` to compare;
 - a no-break space is a blank; letters and signs from U+00A1 to U+07FF (`é`, `£`, `°`) may stand in names, whose case only folds in ASCII. Digits glued to a letter begin a name (`1ER`), unless they read as a real (`1E5`) or the letters are a word operator (`1EGA 1`). The same holds for a table index (`T.1ER`).
 
@@ -144,6 +144,25 @@ Complete quadratic elements (`CHAN 'QUAF'`):
 - elements share mid-side nodes by corners, and the nodes inside faces by corners and places of the mid-side nodes: linear, quadratic and complete neighbours join. Two faces on the same corners that bend apart keep a centre each;
 - two sides or faces are one, for `CONT` and `TRAC`, when they hold the same nodes (`ELIM` merges those left double); a linear one is any other on its corners, and an incomplete face needs no centre to be a complete one. `ENVE` also joins faces whose other nodes were left double at one place. Faces that bend apart stay two;
 - `OPTI 'ELEM'` refuses these names. So do, for these elements, `MODE`, `MESU` but for `'DENS'`, `REDU` of an `MCHAML`, `INT_COMP` from them, `CHAN 'TRI3'`, sweeps of surfaces, `SORT 'NAS'`, and `SORT 'VTK'` for TE15 and PR21, which VTK has no cell for. TRI7, QUA9 and CU27 are VTK cells 34, 28 and 29. Drawings go through corners and mid-side nodes only.
+
+Arithmetic on fields and lists:
+
+- `CHPOINT ± number` changes every component; so do `number / CHPOINT`, `CHPOINT ** number` and `number ** CHPOINT`. Points that `ELIM` merged keep their own values. A negative value to a power that is not an integer, or an overflow, is a `VALEUR` error, and nothing is assigned. An `ENTIER` as a power keeps all its digits, for numbers, lists and fields: `(-1.) ** 9007199254740993` is -1;
+- `CHPOINT * CHPOINT` follows the notice: where one has the component `SCAL` alone, it multiplies every component of the other, and the result stands on such points only. No such point is an error. `/` wants the `SCAL` in the divisor. `F * G names1 names2 names3` gives component `names3(i)` from `names1(i)` of `F` and `names2(i)` of `G`, where both are known;
+- `CHPOINT ** CHPOINT` is not in the notice: here both must have the same components on the same points;
+- a `LISTENTI` with an `ENTIER` or a `LISTENTI` gives a `LISTENTI`, rounded as integers are; with a real or a `LISTREEL` it gives a `LISTREEL`. The notice prints `LISTENTI` for `FLOTTANT * LISTENTI`, against every other row: a `LISTREEL` is given. A number over a `LISTENTI` is not in the notice and is refused. Lengths must agree;
+- a number is added to a `MCHAML` of one component only.
+
+Colours, `ELEM`, `MANU`, `TASS`, `BRUI` and `OPTI`:
+
+- `COUL` and `OPTI 'COUL'` take the 31 names of the palette, or `COUL` a number of it. `OPTI 'COUL'` colours the meshes built after it; elements swept from a coloured mesh keep its colours. `COUL` may follow the arguments of an operator that makes a mesh: `A DROI 3 B COUL VERT`;
+- a mesh of several colours keeps that of each element through `ET`, `DIFF`, `INTE`, `UNIQ`, `INVE`, `ORIE`, `REGE`, `CHAN` (`TRI3`, `QUAD`, `QUAF`, `LINE`), sweeps, copies and `ELEM`, and names only those its elements have: a point given twice to `ET` keeps its first colour. `SAUV` then `REST`, and `FACE`, keep only the names of the colours there may be: `ELEM` by colour and the list `ELEM 'COUL'` are then refused, on that mesh and on any part of it, until `COUL` paints it. `TRAC` draws a mesh of several colours in the first name it holds;
+- `ELEM` takes a type and a colour in any order, then a number or a `LISTENTI`, counted among the elements chosen. `'CONT'`, `'APPU'`, `'COMP'`, `'TYPE'` and the list `'COUL'` stand alone, as in the notice: a type or colour with them is an error. `'CONT' P` gives the first element that has `P` as a node, or else on which it lies, `'TOUS'` all of them. `'COMP' P1 P2` gives the piece of a line from `P1` to `P2`; a closed line is run its own way. Other branches may leave from `P1` or `P2`, but a branch between them, or another way round, is refused, whichever point comes first. The search in a `MCHAML` is refused;
+- `MANU 'CHPO'` reads `'NATURE'` and `'TITRE'` anywhere and keeps neither. A POI1 support may name a point several times: `DISCRET` adds its values, otherwise they must agree. The number of components, when given, must be right;
+- `TASS` changes no number and no object, which stderr says: it returns the points `ELIM` left, as POI1, those no object uses included;
+- `BRUI 'BLAN'` draws the same series at each run, not those of Cast3M. `'UNIF' m a` goes from `m - a` to `m + a`: the notice only says "amplitude". `'EXPO'` has its standard deviation for mean. One value takes one term of the generator, so the last argument `n` gives what `n` more values before would have. A negative spread or skip is refused;
+- `OPTI` keeps `'DEBU'` (0 or 1) and `'IMPI'` (0 to 2) for `VALE`, and checks `'NORM'` (two pairs of names and factors at most); none has any effect, `RESO` already scales its matrix. `'FOUR'` and `'PLAN' 'GENE'` stay refused;
+- `REPETER` with a negative count runs until `QUITTER`; the counter of a loop is also known by the first seven letters of its label.
 
 `INT_COMP` and the point of an element:
 
@@ -186,7 +205,7 @@ No case has been compared with Cast3M itself yet. These conventions come from pu
 - an element whose mapping vanishes or turns over at a node or a Gauss point is refused: this excludes concave or collapsed QUA4, and mid-side nodes at a quarter of their side;
 - no operator returns a CHPOINT with two components of the same name: it stops instead;
 - `COTE` knows the sides of `DALL`, `TRAN`, `ROTA` and `REGL` surfaces only;
-- `SI`, `REPETER` and `DEBPROC` blocks must nest: a `FINSI` inside a loop cannot close a `SI` opened before it. The error names both opening lines.
+- `SI`, `REPETER` and `DEBPROC` blocks must nest: a `FINSI` inside a loop cannot close a `SI` opened before it. The error names both opening lines. A `FINSI` with no `SI` open at all does nothing and is told once on stderr;
 - `PASAPAS` in heat uses `RELAXATION_THETA` 0.5 unless given (0.5 to 1); Cast3M may default to the implicit scheme, 1;
 - `PASAPAS` treats step 0 as a zero state, refuses a table entry it does not know, and does not couple heat and mechanics;
 - in a mechanical `PASAPAS`, a temperature loading only causes thermal expansion;

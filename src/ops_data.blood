@@ -122,17 +122,51 @@ priv fn Machine.options(mut m: Machine, mut a: Args) fails { fault.Fault } {
             // `'SVG'` writes drawings under `--out-dir`; `'PSC'`, `'X'`,
             // `'OPEN'` and `'NONE'` draw nothing.
             "TRAC" => m.tracer = syntax.four(std.text.ascii_upper_str(a.any()?.brief())),
+            "DEBU" => m.debug = a.level(1)?,
+            "IMPI" => m.messages = a.level(2)?,
+            "COUL" => {
+                let name = a.word()?
+                m.color = a.color_named(name)?
+            },
+            // The solver scales every system itself, whatever the unknowns.
+            "NORM" => a.scaling()?,
             "SORT" => m.out_name = a.word()?,
             "SAUV" => m.sauv_file = persisted_name(mut a)?,
             "REST" => m.rest_file = persisted_name(mut a)?,
             // Graphics settings have one value and no effect here.
-            "ISOV" | "EPTR" | "FTRA" | "POTR" | "LANG" => {
+            "ISOV" | "EPTR" | "FTRA" | "POTR" | "LANG" | "OMBR" | "POLI" | "COSC" | "CADR" => {
                 let _ = a.any()?
             },
             other => fail a.error(.Unsupported, "option '$other'"),
         }
     }
     if turning && m.settings.dim != 2 { fail a.error(.Value, "MODE AXIS demande DIME 2 (dimension courante : ${m.settings.dim})") }
+}
+
+/// The value of an option that goes from 0 to `most`.
+priv fn Args.level(mut a: Args, most: i64) -> i64 fails { fault.Fault } {
+    let n = a.int()?
+    if n < 0 || n > most { fail a.error(.Value, "niveau de 0 a $most attendu (valeur : $n)") }
+    n
+}
+
+/// `'AUTO'`, `'ANNU'`, or the names of unknowns and their factors, once or twice.
+priv fn Args.scaling(mut a: Args) fails { fault.Fault } {
+    if a.items.is_empty() { fail a.error(.Type, "NORM attend 'AUTO', 'ANNU', ou un LISTMOTS et un LISTREEL") }
+    if a.next_flag("AUTO") || a.next_flag("ANNU") { return }
+    if a.items[0] is .Word(w) { fail a.error(.Value, "NORM '$w' (attendus : AUTO, ANNU, ou un LISTMOTS et un LISTREEL)") }
+    let names = a.words()?
+    // The primal unknowns, then the dual ones.
+    let pairs: u64 = 0
+    loop {
+        pairs += 1
+        if pairs > 2 { fail a.error(.Value, "NORM : deux couples de noms et de facteurs au plus") }
+        let factors = a.reals()?
+        if names.is_empty() || names.len() != factors.len() { fail a.error(.Value, "NORM : ${names.len()} inconnues et ${factors.len()} facteurs") }
+        for x in factors.values { if !(x > 0.0 && x.is_finite()) { fail a.error(.Value, "NORM : facteur strictement positif attendu (valeur : $x)") } }
+        let .Some(more) = a.opt_words() else { return }
+        names = more
+    }
 }
 
 /// The file of `OPTI 'SAUV'` or `OPTI 'REST'`, with `'FORM'` before or after it.
@@ -526,6 +560,9 @@ pub fn Machine.data(mut m: Machine, op: Operator, mut a: Args) -> Value fails { 
             "MODE" => .Word(m.mode()),
             "TRAC" => .Word(m.tracer.clone()),
             "ECHO" => .Int(m.echo),
+            "DEBU" => .Int(m.debug),
+            "IMPI" => .Int(m.messages),
+            "COUL" => .Word(m.color.clone()),
             // Logical units, as Cast3M numbers them. Files here only have names.
             "SORT" => .Int(7),
             "SAUV" => .Int(8),
@@ -582,8 +619,8 @@ priv fn key(name: str) -> str { std.text.ascii_upper_str(name).trim().clone() }
 
 /// `'NATU' word`, taken as a pair. The last such pair, so a component may be
 /// called `NATU`; with no word after it, `NATU` is a name. The nature of a field
-/// is not kept.
-priv fn Args.nature(mut a: Args) fails { fault.Fault } {
+/// is not kept: whoever needs it here reads the answer, empty without the pair.
+fn Args.nature(mut a: Args) -> str fails { fault.Fault } {
     let count = a.items.len()
     for back in 1..count {
         let i = count - 1 - back
@@ -591,9 +628,11 @@ priv fn Args.nature(mut a: Args) fails { fault.Fault } {
         if !here || !(a.items[i + 1] is .Word(_)) { continue }
         let _ = a.items.try_remove(i)
         let given: str = match a.items.try_remove(i) { .Some(.Word(w)) => std.text.ascii_upper_str(w).trim().clone(), _ => "" }
-        if !(syntax.four(given) is "DIFF" | "DISC" | "INDE") { fail a.error(.Value, "NATU attend DIFFUS, DISCRET ou INDETER") }
-        return
+        let name = syntax.four(given)
+        if !(name is "DIFF" | "DISC" | "INDE") { fail a.error(.Value, "NATU attend DIFFUS, DISCRET ou INDETER") }
+        return name
     }
+    ""
 }
 
 priv fn Args.field(mut a: Args) -> Value fails { fault.Fault } {
@@ -612,7 +651,7 @@ priv fn extracted(mut a: Args) -> Value fails { fault.Fault } {
     // `NATU` or `NOID`.
     let list = a.opt_words()
     let comp: str = if list is .None { a.word()? } else { "" }
-    a.nature()?
+    let _ = a.nature()?
     let lenient = a.flag("NOID")
     let wanted: Vec<str> = []
     let names: Vec<str> = []

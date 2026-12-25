@@ -1,0 +1,150 @@
+/// `ELEM`: the elements that rest on those of another mesh, and the piece of a line
+/// between two of its points. Points merged by `ELIM` are one.
+namespace mesh
+
+/// Ranks of the elements of `m` that hold every node of some element of `other`.
+pub fn resting(g: Geometry, m: Mesh, other: Mesh) -> Vec<u64> {
+    let elements: Vec<Vec<u64>> = []
+    let at: Map<u64, Vec<u64>> = Map.new()
+    for p in other.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            // Filed under one node: an element that holds them all holds that one.
+            let list = at.lookup(ids[0]) ?? []
+            list.push(elements.len())
+            at.insert(ids[0], list)
+            elements.push(ids)
+        }
+    }
+    let out: Vec<u64> = []
+    let rank: u64 = 0
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            let rests = false
+            for id in ids {
+                if rests { break }
+                let .Some(list) = at.lookup(id) else { continue }
+                for k in list { if elements[k].all({ n => ids.contains(n) }) { rests = true } }
+            }
+            if rests { out.push(rank) }
+            rank += 1
+        }
+    }
+    out
+}
+
+/// Why a line has no one piece between two points.
+pub enum NoPiece { Missing { second: bool }, Forked, Apart, TwoWays }
+
+/// The nodes and elements of a line: the ends of each element, and those at a node.
+priv struct Net { ends: Vec<(u64, u64)>, at: Map<u64, Vec<u64>> }
+
+priv fn Net.of(g: Geometry, m: Mesh) -> Net {
+    let net = Net { ends: [], at: Map.new() }
+    for p in m.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let (a, b) = (g.rep(p.conn[e * size]), g.rep(p.conn[(e + 1) * size - 1]))
+            for id in [a, b] {
+                let list = net.at.lookup(id) ?? []
+                list.push(net.ends.len())
+                net.at.insert(id, list)
+            }
+            net.ends.push((a, b))
+        }
+    }
+    net
+}
+
+/// The other end of element `rank`.
+priv fn Net.across(n: Net, rank: u64, node: u64) -> u64 { if n.ends[rank].0 == node { n.ends[rank].1 } else { n.ends[rank].0 } }
+
+/// True when a way from `a` to `b` is left without the elements of `without`.
+priv fn Net.linked(n: Net, a: u64, b: u64, without: Vec<u64>) -> bool {
+    let cut: Set<u64> = Set.new()
+    for rank in without { let _ = cut.insert(rank) }
+    let met: Set<u64> = Set.new()
+    let _ = met.insert(a)
+    let left: Vec<u64> = [a]
+    while left.try_pop() is .Some(node) {
+        for rank in n.at.lookup(node) ?? [] {
+            if cut.contains(rank) { continue }
+            let next = n.across(rank, node)
+            if next == b { return true }
+            if met.insert(next) { left.push(next) }
+        }
+    }
+    false
+}
+
+/// True when the path from `start` takes every element from its first end to its last.
+priv fn Net.runs_ahead(n: Net, start: u64, path: Vec<u64>, ahead: bool) -> bool {
+    let node = start
+    for rank in path {
+        if (n.ends[rank].0 == node) != ahead { return false }
+        node = n.across(rank, node)
+    }
+    true
+}
+
+/// The piece of line `m` from point `from` to point `to`, run that way. Other elements
+/// may leave from either of these points, but not from between them, nor give another
+/// way round: that holds from `to` to `from` as well. A closed line has two pieces: the
+/// one it runs through from `from` on is given.
+pub fn between(g: Geometry, m: Mesh, from: u64, to: u64) -> Mesh fails { NoPiece } {
+    let net = Net.of(g, m)
+    let (start, goal) = (g.rep(from), g.rep(to))
+    let .Some(leaving) = net.at.lookup(start) else { fail .Missing { second: false } }
+    let .Some(coming) = net.at.lookup(goal) else { fail .Missing { second: true } }
+    // The ways with nothing else on them.
+    let found: Vec<Vec<u64>> = []
+    for first in leaving {
+        let path: Vec<u64> = [first]
+        let node = net.across(first, start)
+        while node != goal && node != start {
+            let here = net.at.lookup(node) ?? []
+            if here.len() != 2 { break }
+            let next = if here[0] == path[path.len() - 1] { here[1] } else { here[0] }
+            path.push(next)
+            node = net.across(next, node)
+        }
+        if node == goal { found.push(path) }
+    }
+    let ring = found.len() == 2 && leaving.len() == 2 && coming.len() == 2
+    if !ring {
+        let straight: Vec<u64> = if found.len() == 1 { found[0].clone() } else { [] }
+        if net.linked(start, goal, straight) { fail .Forked }
+        if found.is_empty() { fail .Apart }
+    }
+    let path = found[0].clone()
+    if ring {
+        let (one, other) = (found[0].clone(), found[1].clone())
+        if net.runs_ahead(start, other, true) && net.runs_ahead(start, one, false) { path = other } else if !(net.runs_ahead(start, one, true) && net.runs_ahead(start, other, false)) { fail .TwoWays }
+    }
+    let out = m.picked(path)
+    // Elements the path takes backwards are turned.
+    let done: Map<u64, u64> = Map.new()
+    let node = start
+    for rank in path {
+        let k: u64 = 0
+        let left = rank
+        while left >= m.parts[k].count() {
+            left -= m.parts[k].count()
+            k += 1
+        }
+        let e = done.lookup(k) ?? 0
+        done.insert(k, e + 1)
+        let ahead = net.ends[rank].0 == node
+        node = net.across(rank, node)
+        if ahead { continue }
+        for p in mut out.parts {
+            if p.shape != m.parts[k].shape { continue }
+            let size = p.shape.size()
+            p.conn.swap(e * size, (e + 1) * size - 1)
+        }
+    }
+    out
+}

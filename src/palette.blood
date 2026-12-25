@@ -1,0 +1,211 @@
+/// The colours of the notice of `COUL`, by number, and the colours of the elements of
+/// a mesh. `Mesh.color` names every colour of the mesh, a space between two; `runs`
+/// tells which element has which when there are several. Without runs, several names
+/// are only the colours its elements may have: some may be gone, and what asks for
+/// them must refuse (`held_colors`, `ranks`).
+namespace mesh
+
+const PALETTE: [str; 31] = [
+    "DEFA", "BLEU", "ROUG", "ROSE", "VERT", "TURQ", "JAUN", "BLAN", "NOIR", "VIOL", "ORAN",
+    "AZUR", "OCEA", "CYAN", "OLIV", "GRIS", "POUR", "BRUN", "BRIQ", "CORA", "BEIG", "OR",
+    "MARI", "BOUT", "LIME", "LAVA", "BRON", "KAKI", "PEAU", "CARA", "INDI",
+]
+
+/// True for the four characters of a colour name.
+pub fn is_color(name: str) -> bool {
+    for c in PALETTE { if c == name { return true } }
+    false
+}
+
+/// Colour `number`, from 1. None beyond the palette.
+pub fn color_numbered(number: i64) -> Option<str> {
+    if number < 1 || number.to_u64() > PALETTE.len() { return .None }
+    .Some(PALETTE[number.to_u64() - 1].clone())
+}
+
+/// `count` elements of one shape, in the order the mesh holds them.
+pub struct Run { shape: Shape, count: u64, color: str }
+
+/// Every colour the mesh may have, once.
+fn Mesh.colors(m: Mesh) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in m.color.split(" ") { out.push(name.clone()) }
+    out
+}
+
+/// The colours its elements have, each worn by one at least. None when only those they
+/// may have are known.
+pub fn Mesh.held_colors(m: Mesh) -> Option<Vec<str>> {
+    if m.count() == 0 { return .Some([]) }
+    if m.known_runs() is .None { return .None }
+    .Some(m.colors())
+}
+
+/// The colour a mesh is drawn in: the first of its names.
+pub fn Mesh.hue(m: Mesh) -> str { m.colors()[0].clone() }
+
+/// Paints every element.
+pub fn Mesh.painted(move m: Mesh, color: str) -> Mesh {
+    m.color = color.clone()
+    m.runs = []
+    m
+}
+
+/// The runs of the mesh. None when it has several colours and lost their places.
+fn Mesh.known_runs(m: Mesh) -> Option<Vec<Run>> {
+    if !m.runs.is_empty() {
+        for p in m.parts {
+            let told: u64 = 0
+            for r in m.runs { if r.shape == p.shape { told += r.count } }
+            if told != p.count() { return .None }
+        }
+        return .Some(m.runs.clone())
+    }
+    if m.colors().len() > 1 { return .None }
+    .Some(m.parts.map { p => Run { shape: p.shape, count: p.count(), color: m.color.clone() } })
+}
+
+/// Gives the mesh the colours of `runs`, or only the names when they are unknown. A
+/// name that no element has is dropped.
+fn Mesh.dyed(move m: Mesh, move runs: Option<Vec<Run>>, names: Vec<str>) -> Mesh {
+    let kept = names.clone()
+    if runs is .Some(all) {
+        kept = []
+        for name in names { if all.any({ r => r.count > 0 && r.color == name }) { kept.push(name.clone()) } }
+        if kept.is_empty() { kept = [names[0].clone()] }
+    }
+    m.color = std.text.join(kept, " ")
+    m.runs = if kept.len() > 1 { runs ?? [] } else { [] }
+    m
+}
+
+/// The colours of a mesh, handed to the elements made from its own.
+struct Dyer { names: Vec<str>, of: Option<Vec<u64>>, runs: Vec<Run> }
+
+fn Mesh.dyer(m: Mesh) -> Dyer {
+    if m.runs.is_empty() { return Dyer { names: [], of: .None, runs: [] } }
+    Dyer { names: m.colors(), of: m.dyes(), runs: [] }
+}
+
+/// The next `count` elements of this shape come from element `rank` of the source.
+fn Dyer.give(mut d: Dyer, rank: u64, shape: Shape, count: u64) {
+    let .Some(of) = d.of else { return }
+    let name = d.names[of[rank]].clone()
+    let last = d.runs.len()
+    if last > 0 && d.runs[last - 1].shape == shape && d.runs[last - 1].color == name { d.runs[last - 1].count += count } else { d.runs.push(Run { shape, count, color: name }) }
+}
+
+/// `out`, made from `m`, in the colours that `d` gave its elements.
+fn Mesh.dyed_from(move out: Mesh, m: Mesh, move d: Dyer) -> Mesh {
+    out.color = m.color.clone()
+    if d.of is .None { return out }
+    out.dyed(.Some(d.runs.clone()), d.names)
+}
+
+/// `out`, which has an element in the place of each of `m`, in the same colours.
+fn Mesh.dyed_like(move out: Mesh, m: Mesh) -> Mesh {
+    out.color = m.color.clone()
+    out.runs = m.runs.clone()
+    out
+}
+
+/// `whole` holds the elements of `a`, of colours `names`, then those of `b`. `fresh`
+/// tells which POI1 of `b` were not there already; empty, all were added.
+fn Mesh.dyed_as(move whole: Mesh, a: Option<Vec<Run>>, names: Vec<str>, b: Mesh, fresh: Vec<bool>) -> Mesh {
+    let others = b.count() - (if fresh.is_empty() { 0 } else { fresh.len() })
+    if others == 0 && !fresh.is_empty() && !fresh.contains(true) { return whole.dyed(a.clone(), names) }
+    let all = names.clone()
+    for name in b.colors() { if !all.contains(name) { all.push(name.clone()) } }
+    let runs: Option<Vec<Run>> = match (a, b.known_runs()) {
+        (.Some(x), .Some(y)) => {
+            let out = x.clone()
+            let at: u64 = 0
+            for r in y {
+                let one = r.clone()
+                if r.shape == .Poi1 && !fresh.is_empty() {
+                    one.count = 0
+                    for i in at..(at + r.count) { if fresh[i] { one.count += 1 } }
+                    at += r.count
+                }
+                if one.count > 0 { out.push(one) }
+            }
+            .Some(out)
+        },
+        _ => .None,
+    }
+    whole.dyed(runs, all)
+}
+
+/// The colour of each element, as a rank in `colors`, in the order of `element`.
+/// None when it is unknown.
+priv fn Mesh.dyes(m: Mesh) -> Option<Vec<u64>> {
+    let .Some(runs) = m.known_runs() else { return .None }
+    let names = m.colors()
+    let out: Vec<u64> = []
+    for p in m.parts {
+        for r in runs {
+            if r.shape != p.shape { continue }
+            let rank: u64 = 0
+            for k in 0..names.len() { if names[k] == r.color { rank = k } }
+            for _ in 0..r.count { out.push(rank) }
+        }
+    }
+    .Some(out)
+}
+
+/// Ranks, from 0, of the elements of a shape and a colour, each when it is given.
+/// None when the mesh no longer knows the colour of its elements.
+pub fn Mesh.ranks(m: Mesh, shape: Option<Shape>, color: Option<str>) -> Option<Vec<u64>> {
+    let wanted: Option<u64> = .None
+    let dyes: Vec<u64> = []
+    if color is .Some(name) {
+        let names = m.colors()
+        for k in 0..names.len() { if names[k] == name { wanted = .Some(k) } }
+        if wanted is .None { return .Some([]) }
+        let .Some(all) = m.dyes() else { return .None }
+        dyes = all
+    }
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for p in m.parts {
+        let fits = match shape { .Some(s) => s == p.shape, .None => true }
+        for e in at..(at + p.count()) {
+            let right = match wanted { .Some(k) => dyes[e] == k, .None => true }
+            if fits && right { out.push(e) }
+        }
+        at += p.count()
+    }
+    .Some(out)
+}
+
+/// The elements at these ranks, in this order, with their colours. When those are not
+/// known, they stay so, even for a single element.
+pub fn Mesh.picked(m: Mesh, ranks: Vec<u64>) -> Mesh {
+    let names = m.colors()
+    let dyes: Option<Vec<u64>> = if names.len() > 1 { m.dyes() } else { .None }
+    let conns: Vec<Vec<u64>> = m.parts.map { _ => [] }
+    let runs: Vec<Vec<Run>> = m.parts.map { _ => [] }
+    for rank in ranks {
+        let k: u64 = 0
+        let e = rank
+        while e >= m.parts[k].count() {
+            e -= m.parts[k].count()
+            k += 1
+        }
+        let size = m.parts[k].shape.size()
+        for i in 0..size { conns[k].push(m.parts[k].conn[e * size + i]) }
+        if dyes is .Some(all) {
+            let name = names[all[rank]].clone()
+            let last = runs[k].len()
+            if last > 0 && runs[k][last - 1].color == name { runs[k][last - 1].count += 1 } else { runs[k].push(Run { shape: m.parts[k].shape, count: 1, color: name }) }
+        }
+    }
+    let out = empty(m.color)
+    let all: Vec<Run> = []
+    for k in 0..conns.len() {
+        if conns[k].is_empty() { continue }
+        out.parts.push(Part { shape: m.parts[k].shape, conn: conns[k].clone() })
+        for r in runs[k] { all.push(r.clone()) }
+    }
+    if dyes is .None { out } else { out.dyed(.Some(all), names) }
+}

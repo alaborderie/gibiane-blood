@@ -35,10 +35,14 @@ import string
 
 _TABLE = (pathlib.Path(__file__).resolve().parent.parent / "src"
           / "operator.blood").read_text(encoding="utf-8")
+# Operator.makes_mesh: `COUL` chains after them.
+MESH_MAKERS = frozenset(name.upper() for name in re.findall(
+    r"\.(\w+)", _TABLE.split("fn Operator.makes_mesh(op: Operator) -> bool {")[1]
+    .split("}")[0]))
 _TABLE = _TABLE.split("match syntax.four(name)")[1].split("_ => return")[0]
 OPERATORS = frozenset(re.findall(r'"([A-Z_]+)"', _TABLE))
 # Operator.stands_alone: called even as a lone word on the right of `=`.
-STANDS_ALONE = {"TABL", "PROG", "LECT", "MOTS"}
+STANDS_ALONE = {"TABL", "PROG", "LECT", "MOTS", "TASS"}
 # Variables the machine defines before the first line.
 CONSTANTS = {"VRAI", "FAUX"}
 WORD_INFIX = {"ET", "OU", "EGA", "NEG"}
@@ -64,7 +68,8 @@ UNREAD = re.compile(r"'(?:[^'\n]|'')*'|(?<=\n)\*[^\n]*")
 
 # The `OPTI` keywords of src/ops_data.blood that take one value.
 OPTI_VALUED = {"DIME", "ELEM", "MODE", "DENS", "ERRE", "ECHO", "TRAC", "SORT",
-               "SAUV", "REST", "ISOV", "EPTR", "FTRA", "POTR", "LANG"}
+               "SAUV", "REST", "ISOV", "EPTR", "FTRA", "POTR", "LANG", "OMBR",
+               "POLI", "COSC", "CADR", "DEBU", "IMPI", "COUL", "NORM"}
 # persist.format_word: may stand before or after the file of `SAUV` or `REST`.
 FILE_FORMS = {"FORM", "FORMAT", "FORMATE"}
 # Taken wherever they follow `MODE PLAN`.
@@ -501,6 +506,12 @@ class Deck:
                 if i < len(arguments) and self._literal(arguments[i]) in FILE_FORMS:
                     i += 1
             self.options.add((key, value and value[:4]))
+            if key == "NORM" and value is None:
+                # Names and factors, both lists, once or twice.
+                i += 1
+                if (i + 1 < len(arguments)
+                        and self._literal(arguments[i]) is None):
+                    i += 2
             if key == "MODE":
                 planar = planar or value is not None and value[:4] == "PLAN"
             elif key == "TRAC":
@@ -529,6 +540,8 @@ class Deck:
 
     def _run(self, script, times):
         self.frames, self.maybe = [set(CONSTANTS)], set()
+        # Open blocks, innermost last: ("SI", None), ("SINO", None) past the
+        # SINON, ("REPE", label) or ("DEBP", None). A label may be any word.
         self.made, self.procs, blocks = {}, {}, []
         self.names = [tokens[1][1] for tokens in script
                       if keyword(tokens) == "DEBP" and len(tokens) > 1]
@@ -558,7 +571,7 @@ class Deck:
                 self.ops.add(word)
             if word == "SI":
                 self._value(rest.sequence())
-                blocks.append("SI")
+                blocks.append(("SI", None))
                 self.frames.append(set())
                 branch = []
                 node = ["if", [branch], False]
@@ -566,16 +579,21 @@ class Deck:
                 outer.append((self.sink, node))
                 self.sink = branch
             elif word == "SINO":
-                if not blocks or blocks[-1] != "SI":
+                if not blocks or blocks[-1][0] != "SI":
                     raise Refused("SINON without SI")
+                blocks[-1] = ("SINO", None)
                 self._close()
                 self.frames.append(set())
                 node = outer[-1][1]
                 self.sink = []
                 node[1].append(self.sink)
                 node[2] = node[2] or len(tokens) == 1
+            elif word == "FINS" and not any(kind in ("SI", "SINO")
+                                            for kind, _ in blocks):
+                # Nothing to close: the parser passes over it.
+                rest.end()
             elif word == "FINS":
-                if not blocks or blocks.pop() != "SI":
+                if blocks.pop()[0] not in ("SI", "SINO"):
                     raise Refused("FINSI without SI")
                 self._close()
                 self.sink = outer.pop()[0]
@@ -591,15 +609,18 @@ class Deck:
                     self.maybe.update(assigned(later))
                 if rest.peek()[0] != ";":
                     self._value(rest.sequence())
-                blocks.append(label)
-                self.frames.append({f"&{label}"})
-                self._write(f"&{label}")
+                blocks.append(("REPE", label))
+                # Machine.repeat: the first seven letters name the counter too.
+                counters = {f"&{label}", f"&{label[:7]}"}
+                self.frames.append(set(counters))
+                for counter in counters:
+                    self._write(counter)
                 body = []
                 self.sink.append(("loop", body))
                 outer.append((self.sink, None))
                 self.sink = body
             elif word == "FIN" and len(tokens) > 1:
-                if not blocks or blocks.pop() != tokens[1][1]:
+                if not blocks or blocks.pop() != ("REPE", tokens[1][1]):
                     raise Refused("FIN closes no loop")
                 self._close()
                 self.sink = outer.pop()[0]
@@ -612,7 +633,7 @@ class Deck:
                 if blocks:
                     raise Refused("DEBPROC inside a block")
                 name = rest.take()[1]
-                blocks.append("DEBP")
+                blocks.append(("DEBP", None))
                 # A call may come after any top-level assignment.
                 self.maybe.update(top_level - self.frames[0])
                 self.frames.append(set())
@@ -625,7 +646,7 @@ class Deck:
                 self.now = times.get(number, set())
                 self.procs = self._visible(min(self.now, default=defined))
             elif word == "FINP":
-                if not blocks or blocks.pop() != "DEBP":
+                if not blocks or blocks.pop()[0] != "DEBP":
                     raise Refused("FINPROC without DEBPROC")
                 while rest.peek()[0] != ";":
                     self._value(rest.operand())
@@ -661,7 +682,7 @@ class Deck:
             self.frames[-1].add(name)
             self._write(name)
             kind, value = rest.peek()
-            if kind == "op" and value in "*/":
+            if kind in ("op", "string") and value in ("*", "/"):
                 self.params.add(value)
                 rest.at += 2
 
@@ -768,10 +789,11 @@ class Deck:
         for i in range(start, len(items)):
             name = self._callee(items[i])
             operator = name and self._operator(name)
-            # As Machine.next_operator: only lines and arcs chain, and a
-            # translation after them or another one.
+            # As Machine.next_operator: only lines and arcs chain, a
+            # translation after them or another one, and `COUL` after a mesh.
             if operator and (same is None
                              or {operator, same} <= {"DROI", "CERC"}
+                             or operator == "COUL" and same in MESH_MAKERS
                              or operator == "TRAN"
                              and same in ("DROI", "CERC", "TRAN")):
                 return i

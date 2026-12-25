@@ -28,16 +28,18 @@ fn Machine.measure(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
     .Real(if dim == wanted { fem.measure(m.geo, q)? } else if wanted == 2 { fem.bounded_area(m.geo, q)? } else { fem.enclosed_volume(m.geo, q)? })
 }
 
-/// Sweeps `source` through `layers`, with the shapes `OPTI ELEM` asks for.
+/// Sweeps `source` through `layers`, with the shapes `OPTI ELEM` asks for, in its
+/// colours if it was given some.
 fn Machine.swept(mut m: Machine, a: Args, source: mesh.Mesh, motion: mesh.Motion, move layers: mesh.Layers) -> mesh.Mesh fails { fault.Fault } {
     let n = layers.count()
     if n > mesh.MAX_ELEMENTS || source.count() * n > mesh.MAX_ELEMENTS { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements") }
     let wanted = mesh.Wanted { triangles: m.triangles(), quadratic: m.quadratic() }
-    mesh.sweep(mut m.geo, source, motion, move layers, wanted) catch {
+    let made = mesh.sweep(mut m.geo, source, motion, move layers, wanted) catch {
         mesh.SweepRefusal.NoExtrusion { shape } => fail a.error(.Unsupported, "generation a partir d'elements ${shape.name()}"),
         mesh.SweepRefusal.Collapsed => fail a.error(.Value, "couches confondues : balayage de longueur nulle ou trop fin pour la precision des coordonnees"),
         mesh.SweepRefusal.Mismatched => fail a.error(.Value, "les deux maillages ne se correspondent pas : un meme point irait vers deux points differents"),
     }
+    if source.color == "DEFA" { m.dyed(made) } else { made }
 }
 
 /// The unit vector from `from` to `to`.
@@ -169,13 +171,14 @@ pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh
                 if word != "PLAN" { fail a.error(.Unsupported, "surface '$word' (disponible : PLAN)") }
             }
             let quads = !m.triangles()
-            surface.fill(mut m.geo, contour, quads) catch {
+            let made = surface.fill(mut m.geo, contour, quads) catch {
                 surface.Refusal.NotLines => fail a.error(.Type, "le contour doit etre fait de SEG2 seuls ou de SEG3 seuls"),
                 surface.Refusal.Open => fail a.error(.Value, "contour non ferme"),
                 surface.Refusal.NotFlat => fail a.error(.Value, "contour non plan"),
                 surface.Refusal.Crossed => fail a.error(.Value, "contour qui se recoupe ou degenere"),
                 surface.Refusal.TooBig => fail a.error(.Limit, "surface de plus de 200000 points"),
             }
+            m.dyed(made)
         },
         .Cont => {
             let optional = a.flag("NOID")
@@ -455,6 +458,7 @@ fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
     let nodes = m.arc_nodes(a, circle, m.geo.at(start), m.geo.at(end), layers, false)?
     let gaps = m.arc_gaps(a, circle, through, guides, nodes, shares, slack)
     let made = mesh.arc(mut m.geo, nodes, gaps, shares, start, end, m.quadratic())
+    let made = m.dyed(made)
     match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
 }
 
@@ -643,5 +647,6 @@ priv fn Machine.turning_arc(mut m: Machine, mut a: Args, dim: u64, given: algebr
         made
     }
     let made = mesh.arc(mut m.geo, nodes, gaps, shares, start, end, m.quadratic())
+    let made = m.dyed(made)
     match move before { .Some(q) => q.followed_by(m.geo, made), .None => made }
 }

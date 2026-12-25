@@ -10,9 +10,17 @@ pub fn Machine.unique(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
             for p in q.parts {
                 if p.shape != .Poi1 { fail a.error(.Unsupported, "doublons d'un maillage d'elements ${p.shape.name()} (POI1 seulement)") }
             }
-            let out = mesh.empty(q.color)
-            let nodes = q.nodes(m.geo)
-            if !nodes.is_empty() { out.parts.push(mesh.Part { shape: .Poi1, conn: move nodes }) }
+            let seen: Set<u64> = Set.new()
+            let ranks: Vec<u64> = []
+            let rank: u64 = 0
+            for p in q.parts {
+                for id in p.conn {
+                    if seen.insert(m.geo.rep(id)) { ranks.push(rank) }
+                    rank += 1
+                }
+            }
+            let out = q.picked(ranks)
+            for p in mut out.parts { for id in mut p.conn { id = m.geo.rep(id) } }
             .Mesh(out)
         },
         .Ints(xs) => {
@@ -96,7 +104,7 @@ priv fn Machine.orient_reference(m: Machine, a: Args, q: mesh.Mesh) -> mesh.Mesh
     }
     if !turned && q.count() > 0 { fail a.error(.Unsupported, "aucun element orientable sans 'POINT' ni 'DIRECTION' (lignes en 1D, surfaces en 2D, volumes en 3D)") }
     out.borders = q.borders.map { b => b.clone() }
-    out
+    out.dyed_like(q)
 }
 
 /// True when a line element runs towards increasing x. One whose ends are not
@@ -304,7 +312,7 @@ pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
         }
         out.parts.push(mesh.Part { shape: p.shape, conn })
     }
-    .Mesh(out)
+    .Mesh(out.dyed_like(q))
 }
 
 /// The outline relisted from whichever corner, and whichever way round, reads

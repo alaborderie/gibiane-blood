@@ -51,6 +51,15 @@ pub struct Machine {
     pub tracer: str
     /// `OPTI 'ECHO'`, kept for `VALE`: the listing never echoes the input.
     pub echo: i64
+    /// `OPTI 'DEBU'` and `OPTI 'IMPI'`, kept for `VALE`: neither changes a result.
+    pub debug: i64 = 0
+    pub messages: i64 = 0
+    /// `OPTI 'COUL'`: the colour of the meshes built from now on.
+    pub color: str = "DEFA"
+    /// A `FINSI` without `SI` has been reported.
+    pub told_stray: bool = false
+    /// Terms of the generator of `BRUI` drawn or skipped so far.
+    pub noise: u64 = 0
     /// Drawings written so far.
     pub drawings: u64
     /// All that `VENV` can see, from `--env`.
@@ -61,6 +70,9 @@ pub struct Machine {
 enum Flow { Next, Quit(Option<str>), Iterate(Option<str>), End }
 
 const MAX_CALLS: u64 = 200
+
+/// Letters of a label that its counter keeps.
+const COUNTER: u64 = 7
 
 pub fn Machine.new() -> Machine {
     let vars: Map<str, Value> = Map.new()
@@ -192,6 +204,10 @@ priv fn Machine.step(mut m: Machine, program: syntax.Program, stmt: syntax.Stmt)
             }
         },
         .Define(index) => m.procs.insert(program.procs[index].name.clone(), index),
+        .Stray(line) => {
+            if !m.told_stray { std.sys.Stdio.eprintln("note : FINSI sans SI ouvert, ignore (ligne $line)") }
+            m.told_stray = true
+        },
         .End => return .End,
     }
     .Next
@@ -202,13 +218,16 @@ priv fn Machine.repeat(mut m: Machine, program: syntax.Program, label: str, coun
     if count is .Some(e) {
         let v = m.value(program, e)?
         let .Int(n) = v else { fail fault.of(.Type, "REPETER attend un ENTIER, pas un ${v.type_name()}") }
-        limit = n
+        // Below zero, only `QUITTER` ends the block.
+        if n >= 0 { limit = n }
     }
     let i: i64 = 0
     while i < limit {
         i += 1
         let top = m.top()
         m.frames[top].vars.insert("&$label", .Int(i))
+        // The counter is called by the first letters of the label.
+        if label.len() > COUNTER { m.frames[top].vars.insert("&${label[0..label.floor_char_boundary(COUNTER)]}", .Int(i)) }
         m.frames[top].loops.push(label.clone())
         let flow = m.block(program, body)?
         let _ = m.frames[top].loops.try_pop()
@@ -328,7 +347,7 @@ priv fn Machine.value(mut m: Machine, program: syntax.Program, e: syntax.Expr) -
         .Int(v) => .Int(v),
         .Real(v) => .Real(v),
         .Text(t) => .Word(t.clone()),
-        .Name(n) => m.lookup(n) ?? Value.Word(n.clone()),
+        .Name(n) => m.value_named(n),
         .Index { table, key } => {
             let owner = m.value(program, table.view())?
             let .Table(t) = owner else { fail fault.of(.Type, "acces par '.' dans un ${owner.type_name()} : une TABLE est attendue") }
@@ -339,9 +358,7 @@ priv fn Machine.value(mut m: Machine, program: syntax.Program, e: syntax.Expr) -
         .Binary { op, left, right } => {
             let a = m.value(program, left.view())?
             let b = m.value(program, right.view())?
-            combine(mut m.geo, op, a, b) catch {
-                fault.Fault { kind, line, msg } => fail fault.at(kind, line, "$msg${m.unassigned(left.view(), right.view())}"),
-            }
+            m.combined(op, left.view(), right.view(), a, b)?
         },
         .Negate(inner) => {
             let v = m.value(program, inner.view())?
@@ -358,6 +375,36 @@ priv fn Machine.value(mut m: Machine, program: syntax.Program, e: syntax.Expr) -
             all[0].clone()
         },
     }
+}
+
+/// `a op b`, the values of `left` and `right`.
+priv fn Machine.combined(mut m: Machine, op: syntax.Infix, left: syntax.Expr, right: syntax.Expr, move a: Value, b: Value) -> Value fails { fault.Fault } {
+    combine(mut m.geo, op, a, b) catch {
+        fault.Fault { kind, line, msg } => fail fault.at(kind, line, "$msg${m.unassigned(left, right)}"),
+    }
+}
+
+/// True for `a * b x y z` and `a / b x y z`: two fields may take three lists of names.
+priv fn takes_names(items: Vec<syntax.Expr>) -> bool { items.len() == 4 && items[0] is .Binary { op: .Mul | .Div, left: _, right: _ } }
+
+/// What `by_names` found: the field, or the plain value of the first item.
+enum Product { Named(Value), Plain(Value) }
+
+/// The product or quotient of two CHPOINT by the three LISTMOTS after it.
+priv fn Machine.by_names(mut m: Machine, program: syntax.Program, items: Vec<syntax.Expr>) -> Product needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    let .Binary { op, left, right } = items[0] else { return .Plain(m.value(program, items[0])?) }
+    let a = m.value(program, left.view())?
+    let b = m.value(program, right.view())?
+    if a is .Nodal(f) && b is .Nodal(h) {
+        let lists: Vec<Vec<str>> = []
+        for i in 1..4 {
+            let v = m.value(program, items[i])?
+            let .Words(names) = v else { fail fault.of(.Type, "'${op.symbol()}' entre CHPOINT : LISTMOTS attendu, pas ${v.type_name()}") }
+            lists.push(names.clone())
+        }
+        return .Named(.Nodal(by_components(op, f, h, lists[0], lists[1], lists[2], m.geo)?))
+    }
+    .Plain(m.combined(op, left.view(), right.view(), a, b)?)
 }
 
 /// Says which operands of a refused operation are names that were never given
@@ -386,6 +433,43 @@ priv fn Machine.callee(m: Machine, e: syntax.Expr) -> Option<str> {
     }
 }
 
+/// The length of the list `name` holds, if it holds one.
+priv fn Machine.list_size(m: Machine, name: str) -> Option<u64> {
+    let depth = m.frames.len()
+    while depth > 0 {
+        depth -= 1
+        if m.frames[depth].vars.get_view(name) is .Some(v) {
+            return match v { .Reals(xs) => .Some(xs.len()), .Ints(xs) => .Some(xs.len()), .Words(xs) => .Some(xs.len()), _ => .None }
+        }
+        if m.frames[depth].hidden.contains(name) { return .None }
+    }
+    .None
+}
+
+/// `EXTR name rank` for a list of `count` values, read in place: a loop over a long
+/// list would otherwise copy all of it at every turn.
+priv fn Machine.item_of(mut m: Machine, name: str, count: u64, rank: Value, op: str) -> Value needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    if rank is .Int(i) && i >= 1 && i.to_u64() <= count {
+        let depth = m.frames.len()
+        while depth > 0 {
+            depth -= 1
+            if m.frames[depth].vars.get_view(name) is .Some(v) {
+                match v {
+                    .Reals(xs) => return .Real(xs.at(i.to_u64() - 1)),
+                    .Ints(xs) => return .Int(xs[i.to_u64() - 1]),
+                    .Words(xs) => return .Word(xs[i.to_u64() - 1].clone()),
+                    _ => {},
+                }
+            }
+        }
+    }
+    // Anything else is refused, or read, as any other argument.
+    let whole = m.value_named(name)
+    m.apply(.Extr, Args { op: op.clone(), items: [whole, rank.clone()] })?[0].clone()
+}
+
+priv fn Machine.value_named(m: Machine, name: str) -> Value { m.lookup(name) ?? Value.Word(name.clone()) }
+
 /// Evaluates a sequence: operator call, procedure call, point or plain value.
 /// `instruction` is true when nothing receives the result.
 priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, instruction: bool) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
@@ -402,6 +486,10 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
             if o == .Oubl { return m.oublier(program, items)? }
             if o == .Sauv { return m.save(items)? }
             if o == .Exis && items.len() > 1 && m.unknown(items[1]) { return [Value.Bool(false)] }
+            if o == .Extr && items.len() == 3 && items[1] is .Name(list) && m.list_size(list) is .Some(count) {
+                let rank = m.value(program, items[2])?
+                return [m.item_of(list, count, rank, syntax.four(name))?]
+            }
             // No precedence: in `NON A ET B`, `NON` reads `A` and `ET` comes after.
             if o == .Non && items.len() == 2 && logical(items[1]) { return [m.value(program, on_first(items[0], items[1]))?] }
             let end = m.next_operator(items, 1, .Some(o))
@@ -412,6 +500,9 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
         if items.len() == 1 && !instruction { return [m.value(program, items[0])?] }
         // The parser leaves such a sign in front only when more than two operands follow.
         if syntax.quoted_infix(name) is .Some(o) && !(o is .Eq | .Ne | .And | .Or) && items.len() > 2 {
+            if takes_names(items.slice(1, items.len()).map { e => e.clone() }) {
+                if m.by_names(program, items.slice(1, items.len()).map { e => e.clone() })? is .Named(f) { return [f] }
+            }
             fail fault.of(.Unsupported, "'$name' en tete avec plus de deux operandes")
         }
         if m.next_operator(items, 1, .None) >= items.len() {
@@ -428,7 +519,9 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
     let at = m.next_operator(items, 1, .None)
     if at >= items.len() {
         // Read once: the index of a table may call a procedure.
-        let first = m.value(program, items[0])?
+        let first: Value = if takes_names(items) {
+            match m.by_names(program, items)? { .Named(f) => return [f], .Plain(v) => v }
+        } else { m.value(program, items[0])? }
         if m.alias(items[0], first) is .Some(name) {
             let named = items.clone()
             named[0] = .Text(name)
@@ -474,6 +567,8 @@ priv fn Machine.prolong(mut m: Machine, move a: Args) -> Value needs { std.sys.S
     // A side runs around the surface: turned back, it goes the way of the first line.
     let edge = before.borders[2].clone()
     for p in mut edge.parts { p.conn.reverse() }
+    let hue = edge.hue()
+    edge = edge.painted(hue)
     let args = a.items.clone()
     args[0] = .Mesh(edge)
     let count = m.geo.coords.len()
@@ -552,14 +647,15 @@ priv fn Machine.oublier(mut m: Machine, program: syntax.Program, items: Vec<synt
 }
 
 /// Index of the next item naming an operator, or the item count. When `same` is
-/// given, only an operator that chains with it counts: lines and arcs do, and a
-/// translation of a line, an arc or a translation.
+/// given, only an operator that chains with it counts: lines and arcs do, a
+/// translation of a line, an arc or a translation, and `COUL` after what makes a mesh.
 priv fn Machine.next_operator(m: Machine, items: Vec<syntax.Expr>, from: u64, same: Option<Operator>) -> u64 {
     for i in from..items.len() {
         if m.callee(items[i]) is .Some(name) {
             if Operator.parse(name) is .Some(o) {
                 if same is .None { return i }
                 if o is .Droi | .Cerc && same is .Some(.Droi) | .Some(.Cerc) { return i }
+                if o == .Coul && same is .Some(maker) && maker.makes_mesh() { return i }
                 if o == .Tran && same is .Some(.Droi) | .Some(.Cerc) | .Some(.Tran) { return i }
             }
         }

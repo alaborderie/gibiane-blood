@@ -6,7 +6,7 @@ priv fn finite(x: f64, op: syntax.Infix) -> f64 fails { fault.Fault } {
     x
 }
 
-priv fn integers(op: syntax.Infix, a: i64, b: i64) -> Value fails { fault.Fault } {
+fn integers(op: syntax.Infix, a: i64, b: i64) -> Value fails { fault.Fault } {
     try {
         match op {
             .Add => .Int(a.checked_add(b)?),
@@ -49,7 +49,7 @@ priv fn integer_power(a: i64, b: i64) -> i64 fails { std.DivByZero, std.Overflow
 }
 
 /// `+ - * / **` on reals.
-priv fn arithmetic(op: syntax.Infix, a: f64, b: f64) -> f64 fails { fault.Fault } {
+fn arithmetic(op: syntax.Infix, a: f64, b: f64) -> f64 fails { fault.Fault } {
     let x = match op {
         .Add => a + b,
         .Sub => a - b,
@@ -68,8 +68,36 @@ priv fn arithmetic(op: syntax.Infix, a: f64, b: f64) -> f64 fails { fault.Fault 
     finite(x, op)?
 }
 
+/// Largest integer up to which a real holds every integer.
+const WHOLE: u64 = 9_007_199_254_740_992
+
+/// `a ** n`. A real loses the last digits of a large `n`, and with them whether it is
+/// odd: the sign is read from the integer, and `n` split in two parts reals can hold.
+priv fn whole_power(a: f64, n: i64) -> f64 fails { fault.Fault } {
+    if n == 0 { return 1.0 }
+    if a == 0.0 {
+        if n < 0 { fail fault.of(.DivByZero, "zero a la puissance $n") }
+        return if n % 2 == 0 { 0.0 } else { a }
+    }
+    if n == 2 { return finite(a * a, .Pow)? }
+    let size = a.abs()
+    let low = if n.unsigned_abs() <= WHOLE { 0 } else { n % 2048 }
+    let x = size.pow((n - low).to_f64())
+    if low != 0 { x *= size.pow(low.to_f64()) }
+    finite(if a < 0.0 && n % 2 != 0 { -x } else { x }, .Pow)?
+}
+
+/// `a ** k`, `whole` being `k` when the script gives it as an ENTIER.
+fn power(a: algebra.Number, k: algebra.Number, whole: Option<i64>) -> algebra.Number fails { fault.Fault } {
+    let .Some(n) = whole else { return compute(.Pow, a, k)? }
+    a.power(algebra.Number.within(n.to_f64(), 0.0), whole_power(a.x, n)?)
+}
+
+/// The integer a value is, if it is one.
+fn Value.integer(v: Value) -> Option<i64> { match v { .Int(n) => .Some(n), _ => .None } }
+
 /// The same on numbers of the script, with the error of the result.
-priv fn compute(op: syntax.Infix, a: algebra.Number, b: algebra.Number) -> algebra.Number fails { fault.Fault } {
+fn compute(op: syntax.Infix, a: algebra.Number, b: algebra.Number) -> algebra.Number fails { fault.Fault } {
     let x = arithmetic(op, a.x, b.x)?
     match op {
         .Add => a.plus(b, x),
@@ -277,13 +305,13 @@ priv fn longer(move a: Value, b: Value) -> Value fails { fault.Fault } {
 pub fn combine(mut g: mesh.Geometry, op: syntax.Infix, move a: Value, b: Value) -> Value fails { fault.Fault } {
     if op == .And && (a.is_list() || b.is_list()) { return longer(a, b)? }
     if a is .Int(x) && b is .Int(y) { return integers(op, x, y)? }
-    if a.known() is .Some(x) && b.known() is .Some(y) { return reals(op, x, y)? }
+    if a.known() is .Some(x) && b.known() is .Some(y) { return if op == .Pow { .Real(power(x, y, b.integer())?) } else { reals(op, x, y)? } }
     if op == .And {
         let .Some(v) = joined(mut g, a, b)? else { fail mismatch(op, a, b) }
         return v
     }
     let additive = op is .Add | .Sub
-    let scaling = op is .Mul | .Div
+    if listwise(op, a, b)? is .Some(v) { return v }
     match (a.clone(), b.clone()) {
         (.Bool(x), .Bool(y)) => match op {
             .Or => return .Bool(x || y),
@@ -308,13 +336,12 @@ pub fn combine(mut g: mesh.Geometry, op: syntax.Infix, move a: Value, b: Value) 
             },
             _ => {},
         },
-        (.Reals(x), .Reals(y)) => if additive || scaling {
-            if x.len() != y.len() { fail fault.of(.Value, "LISTREEL de longueurs differentes (${x.len()} et ${y.len()})") }
-            let out = algebra.Reals.new()
-            for i in 0..x.len() { out.push(compute(op, x.at(i), y.at(i))?) }
-            return .Reals(out)
+        (.Nodal(x), .Nodal(y)) => match op {
+            .Add | .Sub => return .Nodal(x.plus(if op == .Add { 1.0 } else { -1.0 }, y, g)?),
+            .Mul | .Div => return .Nodal(scaled_by_field(op, x, y, g)?),
+            .Pow => return .Nodal(raised_by_field(x, y, g)?),
+            _ => {},
         },
-        (.Nodal(x), .Nodal(y)) => if additive { return .Nodal(x.plus(if op == .Add { 1.0 } else { -1.0 }, y, g)?) },
         (.Element(x), .Element(y)) => if additive { return .Element(add_elements(op, x, y)?) },
         _ => {},
     }
@@ -324,12 +351,15 @@ pub fn combine(mut g: mesh.Geometry, op: syntax.Infix, move a: Value, b: Value) 
         (.Some(x), _) => (b.clone(), x, true),
         _ => fail mismatch(op, a, b),
     }
-    if what is .Reals(xs) && op is .Add | .Sub | .Mul | .Div | .Pow {
-        let out = algebra.Reals.new()
-        for i in 0..xs.len() { out.push(if reversed { compute(op, k, xs.at(i))? } else { compute(op, xs.at(i), k)? }) }
-        return .Reals(out)
+    let scales = op == .Mul || (op == .Div && !reversed)
+    if !scales && op is .Add | .Sub | .Div | .Pow {
+        match what {
+            .Nodal(f) => return .Nodal(if additive { shifted(f, op, k, reversed)? } else if op == .Div { inverted(f, k)? } else { raised(f, k, b.integer(), reversed)? }),
+            .Element(f) => return .Element(each_element(f, op, k, b.integer(), reversed)?),
+            _ => {},
+        }
     }
-    if op == .Mul || (op == .Div && !reversed) {
+    if scales {
         match what {
             .Point(p) => {
                 let factor = if op == .Mul { k.x } else { arithmetic(.Div, 1.0, k.x)? }

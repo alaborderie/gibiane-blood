@@ -58,7 +58,9 @@ test "structure errors carry their line" {
     assert refusal("a = 1 + ;").contains("expression incomplete")
     assert refusal("a = 1").contains("point-virgule")
     assert refusal("a = 'abc;\n").contains("non terminee")
-    assert refusal("FINSI;").contains("FINSI sans SI")
+    // A FINSI that closes nothing is passed over, a SINON is not.
+    assert refusal("FINSI;").is_empty()
+    assert refusal("SINON;").contains("SINON sans SI")
     assert refusal("a = 1;\nFIN;\nn'importe quoi (").is_empty()
 }
 
@@ -73,7 +75,8 @@ test "a block cannot be closed across an inner block, and both are named" {
     assert refusal("REPETER B 2;\nSI VRAI;\nFIN B;\n") == "3: FIN B ne peut pas fermer le REPETER B de la ligne 1 : le SI de la ligne 2, ouvert a l'interieur, n'est pas ferme"
     assert refusal("DEBP P;\nSI VRAI;\nFINP;\n").contains("3: FINPROC ne peut pas fermer le DEBPROC P de la ligne 1 : le SI de la ligne 2")
     // Nothing of the kind is open: the plain message stays.
-    assert refusal("REPETER B 2;\nFINSI;\n").contains("2: FINSI sans SI correspondant")
+    assert refusal("REPETER B 2;\nSINON;\n").contains("2: SINON sans SI correspondant")
+    assert refusal("REPETER B 2;\nFINSI;\n").contains("FIN B manquant")
     assert refusal("SI VRAI;\nFIN B;\n").contains("2: FIN B ne ferme aucun bloc REPETER ouvert")
     assert refusal("SI VRAI;\nFINP;\n").contains("2: FINPROC sans DEBPROC correspondant")
 }

@@ -45,6 +45,8 @@ pub enum Stmt {
     Yield(Vec<Expr>)
     /// `DEBPROC`: makes `Program.procs[index]` callable.
     Define(u64)
+    /// A `FINSI` of that line with no `SI` open around it, which does nothing.
+    Stray(u64)
     End
 }
 

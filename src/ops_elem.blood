@@ -1,0 +1,273 @@
+/// `ELEM`, `MANU`, `COUL` and `TASS`: parts of a mesh, objects made by hand, colours.
+namespace run
+
+/// A word as Gibiane compares it: four upper-case characters, without the blanks that
+/// pad a shorter one.
+priv fn short(word: str) -> str { syntax.four(std.text.ascii_upper_str(word).trim().clone()) }
+
+/// The colour that `word` names in the palette of `COUL`.
+fn Args.color_named(a: Args, word: str) -> str fails { fault.Fault } {
+    let name = short(word)
+    if !mesh.is_color(name) { fail a.error(.Value, "couleur '$word' absente de la palette") }
+    name
+}
+
+/// The colour of that number in the palette. A negative one is the default colour.
+priv fn Args.color_ranked(a: Args, number: i64) -> str fails { fault.Fault } {
+    if number < 0 { return "DEFA" }
+    let .Some(name) = mesh.color_numbered(number) else { fail a.error(.Value, "couleur numero $number absente de la palette") }
+    name
+}
+
+/// A mesh the script has just built, in the colour of `OPTI 'COUL'`.
+fn Machine.dyed(m: Machine, move q: mesh.Mesh) -> mesh.Mesh { if m.color == "DEFA" { q } else { q.painted(m.color) } }
+
+/// `COUL object (name | number | names)`: the object in another colour, that of
+/// `OPTI 'COUL'` when none is given. A list gives one colour per curve, mesh or set.
+fn Machine.colored(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let names: Vec<str> = []
+    let listed = false
+    if a.opt_words() is .Some(list) {
+        listed = true
+        for w in list { names.push(a.color_named(w)?) }
+    } else if a.opt_word() is .Some(w) {
+        names = [a.color_named(w)?]
+    } else if a.opt_int() is .Some(n) {
+        names = [a.color_ranked(n)?]
+    } else { names = [m.color.clone()] }
+    let what = a.any()?
+    let count: u64 = match what { .Evolution(e) => e.curves.len(), .Deformed(l) => l.len(), .Vectors(s) => s.len(), _ => 1 }
+    if listed {
+        if !(what is .Evolution(_) | .Deformed(_) | .Vectors(_)) { fail a.error(.Type, "un ${what.type_name()} ne prend qu'une couleur, pas un LISTMOTS") }
+        if names.len() != count { fail a.error(.Value, "${names.len()} couleurs pour $count objets") }
+    }
+    let pick = Vec.from_fn(count) { i => if listed { names[i].clone() } else { names[0].clone() } }
+    match what {
+        .Mesh(q) => .Mesh(q.painted(names[0])),
+        // A point carries no colour, but stays usable as before.
+        .Point(p) => .Point(p),
+        .Evolution(e) => {
+            for i in 0..count { e.curves[i].color = pick[i].clone() }
+            .Evolution(e)
+        },
+        .Deformed(layers) => {
+            for i in 0..count { layers[i].color = pick[i].clone() }
+            .Deformed(layers)
+        },
+        .Vectors(sets) => {
+            for i in 0..count { sets[i].color = pick[i].clone() }
+            .Vectors(sets)
+        },
+        v => fail a.error(.Type, "MAILLAGE, EVOLUTIO, DEFORME ou VECTEUR attendu, pas ${v.type_name()}"),
+    }
+}
+
+/// What stops `ELEM` rather than name a colour that may be gone.
+const LOST: str = "maillage de plusieurs couleurs dont la place n'est plus connue"
+
+/// `ELEM`: some elements of a mesh, or the types and colours it holds.
+fn Machine.selected(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    if a.items.any({ v => v is .Element(_) }) { fail a.error(.Unsupported, "recherche d'elements selon les valeurs d'un MCHAML") }
+    let q = a.mesh()?
+    let shape: Option<mesh.Shape> = .None
+    let color: Option<str> = .None
+    let said: Vec<str> = []
+    while a.opt_word() is .Some(word) {
+        let name = short(word)
+        // The notice gives these forms alone: nothing chosen before them would count.
+        let alone = name is "TYPE" | "APPU" | "CONT" | "COMP" || (name == "COUL" && !(a.items.any({ v => v is .Int(_) })))
+        if alone && !said.is_empty() { fail a.error(.Value, "'${std.text.join(said, " ")}' et '$word' ne se combinent pas") }
+        said.push(word.clone())
+        match name {
+            "TYPE" => {
+                let names: Vec<str> = []
+                for p in q.parts {
+                    let one = p.shape.name()
+                    if p.count() > 0 && !names.contains(one) { names.push(one.clone()) }
+                }
+                return .Words(names)
+            },
+            "COUL" => {
+                let .Some(n) = a.opt_int() else {
+                    let .Some(names) = q.held_colors() else { fail a.error(.Unsupported, LOST) }
+                    return .Words(names)
+                }
+                if color is .Some(_) { fail a.error(.Value, "deux couleurs demandees") }
+                color = .Some(a.color_ranked(n)?)
+            },
+            "APPU" | "CONT" | "COMP" => {
+                let found = if name == "APPU" { m.resting_on(q, mut a)? } else if name == "CONT" { m.holding(q, mut a)? } else { m.piece(q, mut a)? }
+                // Nothing is left to choose by colour: `'COUL'` gives one.
+                if !a.next_flag("COUL") { return .Mesh(found) }
+                let given = a.word()?
+                return .Mesh(found.painted(a.color_named(given)?))
+            },
+            _ => {
+                if mesh.Shape.parse(name) is .Some(s) {
+                    if shape is .Some(_) { fail a.error(.Value, "deux types d'elements demandes") }
+                    shape = .Some(s)
+                } else if mesh.is_color(name) {
+                    if color is .Some(_) { fail a.error(.Value, "deux couleurs demandees") }
+                    color = .Some(name)
+                } else { fail a.error(.Unsupported, "option '$word'") }
+            },
+        }
+    }
+    let asked: Option<Vec<i64>> = a.opt_ints()
+    if asked is .None && a.opt_int() is .Some(n) { asked = .Some([n]) }
+    if said.is_empty() && asked is .None { fail a.error(.Type, "type, couleur ou numero d'element attendu") }
+    let .Some(ranks) = q.ranks(shape, color) else { fail a.error(.Unsupported, LOST) }
+    let chosen: Vec<u64> = []
+    match asked {
+        .Some(numbers) => for n in numbers {
+            if n < 1 || n.to_u64() > ranks.len() { fail a.error(.Value, "element $n hors limites (1 a ${ranks.len()})") }
+            chosen.push(ranks[n.to_u64() - 1])
+        },
+        .None => chosen = ranks.clone(),
+    }
+    if chosen.is_empty() { fail a.error(.Value, "aucun element ne correspond a '${std.text.join(said, " ")}'") }
+    .Mesh(q.picked(chosen))
+}
+
+/// `'APPU' ('STRI' | 'LARG' | 'ELEM') support ('NOVE')`.
+priv fn Machine.resting_on(m: Machine, q: mesh.Mesh, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let empty_too = a.flag("NOVE")
+    let (strict, wide, whole) = (a.flag("STRI"), a.flag("LARG"), a.flag("ELEM"))
+    if strict && wide || strict && whole || wide && whole { fail a.error(.Value, "'STRI', 'LARG' et 'ELEM' s'excluent") }
+    let other = a.support()?
+    let ranks = if whole { mesh.resting(m.geo, q, other) } else { mesh.touching(m.geo, q, other.nodes(m.geo), !wide) }
+    if ranks.is_empty() && !empty_too { fail a.error(.Value, "aucun element ne s'appuie sur ce support") }
+    q.picked(ranks)
+}
+
+/// `'CONT' point ('TOUS') ('NOVE')`: the first element that has this point, or all. When
+/// no element has it as a node, those on which it lies.
+priv fn Machine.holding(m: Machine, q: mesh.Mesh, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let (all, empty_too) = (a.flag("TOUS"), a.flag("NOVE"))
+    let point = a.point()?
+    let ranks = mesh.touching(m.geo, q, [point], false)
+    if ranks.is_empty() { ranks = fem.covering(m.geo, m.dimension()?, q, point) }
+    if ranks.is_empty() && !empty_too { fail a.error(.Value, "aucun element ne contient ce point") }
+    if !all { ranks.truncate(1) }
+    q.picked(ranks)
+}
+
+/// `'COMP' P1 P2`: the piece of a line from P1 to P2.
+priv fn Machine.piece(m: Machine, q: mesh.Mesh, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let (from, to) = (a.point()?, a.point()?)
+    if !q.is_line() { fail a.error(.Type, "'COMPRIS' attend une ligne") }
+    if m.geo.rep(from) == m.geo.rep(to) { fail a.error(.Value, "les deux points de 'COMPRIS' sont confondus") }
+    mesh.between(m.geo, q, from, to) catch {
+        mesh.NoPiece.Missing { second } => fail a.error(.Value, "le ${if second { "second" } else { "premier" }} point n'est pas une extremite d'element de la ligne"),
+        mesh.NoPiece.Forked => fail a.error(.Value, "la ligne se ramifie : un autre chemin ou une branche entre les deux points"),
+        mesh.NoPiece.Apart => fail a.error(.Value, "la ligne ne relie pas les deux points"),
+        mesh.NoPiece.TwoWays => fail a.error(.Value, "ligne fermee sans sens de parcours : deux segments possibles"),
+    }
+}
+
+/// `MANU`: elements from their points, or a CHPOINT from its values.
+fn Machine.by_hand(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    let kind = short(word)
+    if kind == "CHPO" { return .Nodal(m.field_by_hand(mut a)?) }
+    let .Some(shape) = mesh.Shape.parse(kind) else { fail a.error(.Unsupported, "option '$word'") }
+    let color: str = if a.opt_word() is .Some(w) { a.color_named(w)? } else { m.color.clone() }
+    let conn: Vec<u64> = []
+    let rest: Vec<Value> = []
+    for v in a.items {
+        match v {
+            .Point(p) => conn.push(p),
+            .Mesh(q) => conn.append_copy(q.nodes(m.geo)),
+            _ => rest.push(v.clone()),
+        }
+    }
+    a.items = rest
+    a.done()?
+    if conn.is_empty() || conn.len() % shape.size() != 0 { fail a.error(.Value, "${conn.len()} points pour des elements $kind") }
+    .Mesh(mesh.of_part(shape, move conn).painted(color))
+}
+
+/// `'TITR' word`, wherever it stands. A component may bear that name before a number.
+priv fn Args.untitled(mut a: Args) {
+    for i in 1..a.items.len() {
+        let here = match a.items[i - 1] { .Word(w) => short(w) == "TITR", _ => false }
+        if !here || !(a.items[i] is .Word(_)) { continue }
+        let _ = a.items.try_remove(i - 1)
+        let _ = a.items.try_remove(i - 1)
+        return
+    }
+}
+
+/// `'CHPO' support (count) name value ...` or `'CHPO' support names values`, with
+/// `'TITR'` and `'NATU'`. A POI1 support may name a point several times, each with its
+/// value: `DISCRET` adds them up, and otherwise they must agree.
+priv fn Machine.field_by_hand(m: Machine, mut a: Args) -> fem.NodalField fails { fault.Fault } {
+    a.untitled()
+    let nature = a.nature()?
+    let support = a.support()?
+    let places = if support.parts.all({ p => p.shape == .Poi1 }) {
+        let all: Vec<u64> = []
+        for p in support.parts { for id in p.conn { all.push(m.geo.rep(id)) } }
+        all
+    } else { support.nodes(m.geo) }
+    let pairs: Vec<(str, Value)> = []
+    if a.opt_words() is .Some(names) {
+        let values = a.reals()?
+        if values.len() > names.len() { fail a.error(.Value, "${values.len()} valeurs pour ${names.len()} composantes") }
+        for i in 0..names.len() { pairs.push((std.text.ascii_upper_str(names[i]), .Real(if i < values.len() { values.at(i) } else { algebra.Number.of(0.0) }))) }
+    } else {
+        let count: Option<i64> = if !a.items.is_empty() && a.items[0] is .Int(_) { a.opt_int() } else { .None }
+        while a.setting()? is .Some(pair) { pairs.push(pair) }
+        if count is .Some(n) && n != pairs.len().to_i64() { fail a.error(.Value, "$n composantes annoncees, ${pairs.len()} donnees") }
+    }
+    if pairs.is_empty() { fail a.error(.Type, "composante et valeur attendues") }
+    let out = fem.NodalField { parts: [] }
+    for (name, v) in pairs {
+        if v is .Reals(xs) {
+            if xs.len() != places.len() { fail a.error(.Value, "'$name' : LISTREEL de ${xs.len()} valeurs pour ${places.len()} noeuds") }
+            for x in xs.values { if !x.is_finite() { fail a.error(.Value, "'$name' : valeur non finie dans le LISTREEL") } }
+            out.parts.push(gathered(fem.NodalPart.listed(name, places, Vec.from_fn(places.len()) { i => xs.at(i) }), nature == "DISC", a)?)
+            continue
+        }
+        let .Some(x) = v.known() else { fail a.error(.Type, "valeur numerique ou LISTREEL attendu pour '$name'") }
+        out.parts.push(gathered(fem.NodalPart.uniform(name, places, fem.Fine.of(x)), nature == "DISC", a)?)
+    }
+    out
+}
+
+/// The part with each point once.
+priv fn gathered(move p: fem.NodalPart, adds: bool, a: Args) -> fem.NodalPart fails { fault.Fault } {
+    let at: Map<u64, u64> = Map.new()
+    let nodes: Vec<u64> = []
+    let sums: Vec<fem.Fine> = []
+    for i in 0..p.nodes.len() {
+        let .Some(k) = at.lookup(p.nodes[i]) else {
+            at.insert(p.nodes[i], nodes.len())
+            nodes.push(p.nodes[i])
+            sums.push(p.known(i))
+            continue
+        }
+        if adds { sums[k] = sums[k].plus(p.known(i)) } else if sums[k].real() != p.values[i] {
+            fail a.error(.Value, "'${p.comp}' : valeurs differentes au noeud ${p.nodes[i] + 1}, donne plusieurs fois (NATURE DISCRET les additionne)")
+        }
+    }
+    if nodes.len() == p.nodes.len() { return p }
+    let out = fem.NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+    for k in 0..nodes.len() { out.push(nodes[k], sums[k])? }
+    out
+}
+
+/// `TASS (mesh) ('NOOP')`: the surviving points, one POI1 each, in the order of their
+/// numbers. Renumbering is an optimisation of the memory and of the solver, which this
+/// engine has no use for: no point moves or changes number, so every object, `ELIM`
+/// and what is known of the coordinates stay as they are.
+fn Machine.packed(m: Machine, mut a: Args) -> Value needs { std.sys.Stdio } fails { fault.Fault } {
+    let _ = a.flag("NOOP")
+    let _ = a.opt_mesh()
+    a.done()?
+    std.sys.Stdio.eprintln("note : TASS, la numerotation des points n'est pas changee")
+    let kept: Vec<u64> = []
+    for id in 0..m.geo.coords.len() { if m.geo.rep(id) == id { kept.push(id) } }
+    if kept.is_empty() { return .Mesh(mesh.empty("DEFA")) }
+    .Mesh(mesh.of_part(.Poi1, move kept))
+}

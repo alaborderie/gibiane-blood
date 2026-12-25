@@ -1106,6 +1106,51 @@ class SignsInFrontTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(self.read(text).unparsed)
 
+    def test_stray_finsi_and_quoted_signs(self):
+        for text in ("FINSI; X = 1;", "REPE B 2; FINSI; FIN B;",
+                     "DEBP P N '*' ENTIER M '/' MOT; FINP N;"):
+            with self.subTest(text=text):
+                self.assertFalse(self.read(text).unparsed)
+        self.assertEqual(self.read("DEBP P N '*' ENTIER M '/' MOT; FINP N;").params,
+                         {"*", "/"})
+        for text in ("SI V; REPE B 2; FINSI; FIN B; FINSI;", "FINSI 3;",
+                     "SINON;", "REPE B 2; SINON; FIN B;"):
+            with self.subTest(text=text):
+                self.assertTrue(self.read(text).unparsed)
+
+    def test_a_label_named_like_a_block_is_no_block(self):
+        """As the binary: FINSI and SINON see the SI of a script, no label."""
+        for text in ("REPE SI 2; FINSI; MESS &SI; FIN SI;",
+                     "REPE SI 2; SI V; X = 1; SINON; X = 2; FINSI; FIN SI;",
+                     "REPE SI 2; SI V; FINSI; FINSI; FIN SI;",
+                     "REPE SINO 2; FINSI; FIN SINO;",
+                     "REPE DEBP 2; FINSI; FIN DEBP;",
+                     "DEBP P; REPE SI 2; FINSI; FIN SI; FINP;"):
+            with self.subTest(text=text):
+                self.assertFalse(self.read(text).unparsed)
+        for text in ("REPE SI 2; SINON; FIN SI;", "REPE SI 2; FINSI;",
+                     "REPE DEBP 2; FINP;", "SI V; FIN SI;",
+                     "SI V; REPE SI 2; FINSI; FIN SI; FINSI;",
+                     "SI V; SINON; SINON; FINSI;"):
+            with self.subTest(text=text):
+                self.assertTrue(self.read(text).unparsed)
+
+    def test_coul_chains_after_a_mesh_only(self):
+        calls = [call[0] for call in self.read("X = A DROI 3 B COUL VERT;").calls]
+        self.assertEqual(calls, ["DROI", "COUL"])
+        calls = [call[0] for call in self.read("X = L ELEM COUL VERT;").calls]
+        self.assertEqual(calls, ["ELEM"])
+
+    def test_options_after_a_norm(self):
+        deck = self.read("OPTI NORM (MOTS A) (PROG 1.) (MOTS B) (PROG 2.) DIME 3;")
+        self.assertEqual(deck.options, {("NORM", None), ("DIME", None)})
+        # The binary stops at a third pair and reads nothing after it.
+        deck = self.read("OPTI NORM (MOTS A) (PROG 1.) (MOTS B) (PROG 2.)"
+                         " (MOTS C) (PROG 3.) DIME 3;")
+        self.assertEqual(deck.options, {("NORM", None)})
+        deck = self.read("OPTI NORM AUTO DEBU 1 DIME 3;")
+        self.assertEqual(deck.options, {("NORM", "AUTO"), ("DEBU", None), ("DIME", None)})
+
     def test_refused(self):
         for text in ("X = > 3;", "X = (*);", "X = 3 * > 2;", "T . = 3;",
                      "COMM a (b);", "COMM l'eau;", "COMM ?", "X = 3 ?;",

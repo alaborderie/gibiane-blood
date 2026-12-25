@@ -344,6 +344,31 @@ priv fn found(cells: Vec<Cell>, k: u64, q: mesh.Vec3, tol: f64) -> Option<Spot> 
     .Some(Spot { cell: k, weights, slopes: there.n.map { s => s.g }, rows, foot, rounding, node })
 }
 
+/// Ranks, from 0, of the elements of `m` on which the place of point `id` lies.
+pub fn covering(g: mesh.Geometry, dim: u64, m: mesh.Mesh, id: u64) -> Vec<u64> {
+    let q = kept(g.at(id), dim)
+    let out: Vec<u64> = []
+    let rank: u64 = 0
+    for p in m.parts {
+        let width = p.shape.size()
+        for e in 0..p.count() {
+            let at = p.conn.slice(e * width, (e + 1) * width).map { n => kept(g.at(n), dim) }
+            let (low, high) = (at[0], at[0])
+            for a in at {
+                low = v3(low.x.min(a.x), low.y.min(a.y), low.z.min(a.z))
+                high = v3(high.x.max(a.x), high.y.max(a.y), high.z.max(a.z))
+            }
+            let size = high.minus(low).most()
+            // A curved side may leave the box of its nodes by a share of its size.
+            let room = 0.5 * size
+            let near = q.x >= low.x - room && q.x <= high.x + room && q.y >= low.y - room && q.y <= high.y + room && q.z >= low.z - room && q.z <= high.z + room
+            if near && size > 0.0 && nearest(p.shape, at, q, size).gap <= ON { out.push(rank) }
+            rank += 1
+        }
+    }
+    out
+}
+
 priv fn cells_of(g: mesh.Geometry, dim: u64, source: mesh.Mesh) -> Vec<Cell> fails { fault.Fault } {
     let flat = mesh.Geometry.new()
     let local: Map<u64, u64> = Map.new()

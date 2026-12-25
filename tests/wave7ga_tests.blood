@@ -1,0 +1,688 @@
+/// Syntax gaps, infix operators on fields and lists, `OPTI`, `ELEM`, `MANU`, `TASS`
+/// and `BRUI`.
+namespace wave7ga_tests
+
+priv fn play(src: str) -> str {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .None, .None)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// The same with `dir` as data and output directory.
+priv fn stored(dir: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(dir.clone()), .Some(dir.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// The label of the error that stops a script.
+priv fn kind(src: str) -> str {
+    let said = play(src)
+    for label in ["NON SUPPORTE", "DIVISION PAR ZERO", "SYNTAXE", "LIMITE", "VALEUR", "TYPE"] { if said.starts_with("$label ") { return label.clone() } }
+    "autre : $said"
+}
+
+priv fn warned(src: str) -> str {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .None, .None)?
+            std.sys.Stdio.Capture.stderr_text()?
+        } catch { _ => "erreur" }
+    }
+}
+
+/// What the script prints, word by word.
+priv fn words(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in play(src).replace("\n", " ").split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+priv fn parsed(w: str) -> f64 { std.num.parse_f64(w) catch { _ => std.f64.NAN } }
+
+priv fn numbers(src: str) -> Vec<f64> { words(src).map { w => parsed(w) } }
+
+priv fn count(haystack: str, needle: str) -> u64 { haystack.split(needle).len() - 1 }
+
+/// The script prints these numbers, each to `tol` beside its size.
+priv fn gives(src: str, want: Vec<f64>, tol: f64) -> bool {
+    let got = numbers(src)
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * std.f64.max(1.0, want[i].abs())) { return false } }
+    true
+}
+
+/// Three points on a line, a scalar field and a vector field on them.
+const FIELD: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 2. 0.; L = A DROI 1 B DROI 1 C; P = CHAN 'POI1' L; S = MANU 'CHPO' P 'SCAL' (PROG 1. 2. 4.); V = MANU 'CHPO' P 'HUM' (PROG 3. 5. 7.) 'VIT' (PROG -1. 0. 2.); "
+
+/// Prints component `comp` of field `name` at the three points.
+priv fn at_all(name: str, comp: str) -> str { "MESS (EXTR $name '$comp' A) (EXTR $name '$comp' B) (EXTR $name '$comp' C);" }
+
+// ------------------------------------------------------------------ syntax
+
+test "a FINSI that closes nothing is passed over, once told" {
+    let src = "MESS 1; FINSI; MESS 2; FINSI; MESS 3;"
+    assert words(src) == ["1", "2", "3"]
+    assert count(warned(src), "FINSI") == 1
+    assert words("REPE B 2; FINSI; MESS &B; FIN B;") == ["1", "2"]
+    assert play("DEBP P N*ENTIER; FINSI; FINP (N + 1); MESS (P 3);") == "4"
+    // A SI is open further out: the blocks cross.
+    assert kind("SI VRAI; REPE B 2; FINSI; FIN B; FINSI;") == "SYNTAXE"
+    assert kind("MESS 1; SINON; MESS 2;") == "SYNTAXE"
+    assert kind("FINSI 3;") == "SYNTAXE"
+    assert warned("SI VRAI; MESS 1; FINSI;") == ""
+}
+
+test "a quoted sign separates an argument from its type" {
+    assert play("DEBP P N '*' ENTIER M '/' ENTIER; R = N; SI (EXIS M); R = N + M; FINSI; FINP R; MESS (P 3) (P 3 4);") == "3 7"
+    assert play("DEBP P; ARGU N '*' 'ENTIER'; FINP (N * 2); MESS (P 3);") == "6"
+    assert kind("DEBP P N '+' ENTIER; FINP N; MESS (P 3);") == "SYNTAXE"
+    assert kind("DEBP P N '*' ENTIER; FINP N; MESS (P 'a');") == "TYPE"
+}
+
+test "REPETER with a negative count runs until QUITTER, and never with zero" {
+    assert play("W = 'x'; REPE TOUR -4; SI (&TOUR > 6); QUIT TOUR; FINSI; W = CHAI W &TOUR; FIN TOUR; MESS W;") == "x123456"
+    assert play("W = 'x'; REPE TOUR 0; W = 'y'; FIN TOUR; MESS W;") == "x"
+}
+
+test "the counter of a loop is known by seven letters of its label" {
+    assert play("S = 0; REPE BOUCLELONGUE 3; S = S + &BOUCLEL + (10 * &BOUCLELONGUE); FIN BOUCLELONGUE; MESS S;") == "66"
+    assert words("REPE TOUR 2; MESS &TOUR; FIN TOUR;") == ["1", "2"]
+}
+
+test "COUL after an operator colours what it makes" {
+    let base = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; "
+    assert play("$base L = A DROI 3 B COUL 'VERT'; MESS (NBEL L) (EXTR (L ELEM 'COUL') 1);") == "3 VERT"
+    assert play("$base L = DROI 3 A B COUL 'BLEU'; MESS (EXTR (L ELEM 'COUL') 1);") == "BLEU"
+    assert play("$base S = (A DROI 2 B) TRAN 2 (0. 1.) COUL 'ROUG'; T = S PLUS (3. 0.) 'COUL' 'JAUN'; MESS (NBEL S) (EXTR (S ELEM 'COUL') 1) (EXTR (T ELEM 'COUL') 1);") == "4 ROUG JAUN"
+    assert play("$base S = (A DROI 2 B) TRAN 2 (0. 1.); F = S COTE 1 COUL 'ROSE'; Q = CHAN 'POI1' S COUL 'CYAN'; MESS (EXTR (F ELEM 'COUL') 1) (EXTR (Q ELEM 'COUL') 1);") == "ROSE CYAN"
+    assert kind("$base L = A DROI 3 B COUL 'NOPE';") == "VALEUR"
+    assert kind("$base M = (3 PLUS 4) COUL 'VERT';") == "TYPE"
+}
+
+test "EXTR reads one value of a named list in place, as it reads any other" {
+    assert play("L = LECT 14 -5 60; R = PROG 1.5 2.5; W = MOTS 'a' 'b'; I = 2; MESS (EXTR L 3) (EXTR R I) (EXTR W 1) (L EXTR 1);") == "60 2.50000000000000E+00 a 14"
+    assert play("L = LECT 14 -5 60; MESS (EXTR L 4);") == play("MESS (EXTR (LECT 14 -5 60) 4);")
+    assert play("L = LECT 14 -5 60; MESS (EXTR L 0);") == play("MESS (EXTR (LECT 14 -5 60) 0);")
+    assert play("L = LECT 14 -5 60; MESS (EXTR L 'a');") == play("MESS (EXTR (LECT 14 -5 60) 'a');")
+    // The list of the innermost procedure is the one read.
+    assert play("L = LECT 1 2; DEBP P; L = LECT 7 8; FINP (EXTR L 2); MESS (P) (EXTR L 2);") == "8 2"
+}
+
+// ------------------------------------------------------------------- lists
+
+test "lists of integers stay integers with integers" {
+    assert play("L = LECT 7 -7 2; LIST (L + 1);") == play("LIST (LECT 8 -6 3);")
+    assert play("LIST ((LECT 7 -7 2) / 2);") == play("LIST (LECT 3 -3 1);")
+    assert play("LIST ((LECT 2 3) ** 3);") == play("LIST (LECT 8 27);")
+    assert play("LIST (2 ** (LECT 0 1 10));") == play("LIST (LECT 1 2 1024);")
+    assert play("LIST (10 - (LECT 1 2));") == play("LIST (LECT 9 8);")
+    assert play("LIST ((LECT 1 2) * (LECT 3 4));") == play("LIST (LECT 3 8);")
+    assert play("LIST ((LECT 1 2) - (LECT 3 4));") == play("LIST (LECT -2 -2);")
+}
+
+test "a real or a list of reals makes a list of reals" {
+    for (made, want) in [
+        ("(LECT 1 2) + 0.5", "PROG 1.5 2.5"), ("0.5 * (LECT 1 3)", "PROG 0.5 1.5"), ("(LECT 1 3) / 2.", "PROG 0.5 1.5"),
+        ("(LECT 1 3) - (PROG 0.5 0.5)", "PROG 0.5 2.5"), ("(PROG 0.5 8.) / (LECT 2 4)", "PROG 0.25 2."),
+        ("(PROG 1. 3.) ** 2", "PROG 1. 9."), ("(PROG 4. 9.) ** 0.5", "PROG 2. 3."), ("2 ** (PROG 1. 3.)", "PROG 2. 8."),
+        ("(PROG 2. 3.) ** (PROG 3. 2.)", "PROG 8. 9."), ("(PROG 2. 3.) ** (LECT 3 2)", "PROG 8. 9."), ("6 / (PROG 2. 3.)", "PROG 3. 2."),
+    ] {
+        assert play("X = ($made) - ($want); MESS (TYPE X) (MAXI X 'ABS');").starts_with("LISTREEL")
+        assert gives("X = ($made) - ($want); MESS (MAXI X 'ABS');", [0.0], 1.0e-14)
+    }
+}
+
+test "operations on lists that have no answer are refused" {
+    for bad in ["(PROG 1. 2.) + (PROG 1.)", "(LECT 1 2) * (LECT 1 2 3)", "(PROG 1. 2.) ** (PROG 1.)", "(PROG 4. -2.) ** 0.5", "(PROG 1.E200) ** 2", "(PROG 1.E200) * 1.E200", "(LECT 3) * 9000000000000000000", "(LECT 10) ** 40"] {
+        assert kind("X = $bad;") == "VALEUR"
+    }
+    for bad in ["(PROG 1. 2.) / 0.", "(LECT 1 2) / 0", "(PROG 1.) / (PROG 0.)", "1. / (PROG 2. 0.)", "(PROG 0.) ** -1"] {
+        assert kind("X = $bad;") == "DIVISION PAR ZERO"
+    }
+    // The notice has no number over a LISTENTI, and no list of words here.
+    for bad in ["1 / (LECT 1 2)", "1. / (LECT 1 2)", "(MOTS 'a') + 1", "(LECT 1) + 'a'"] { assert kind("X = $bad;") == "TYPE" }
+    // Nothing is assigned by a refused operation.
+    assert play("OPTI ERRE IGNO; L = LECT 1 2; L = L / 0; MESS (EXTR L 2);").ends_with("2")
+}
+
+// ------------------------------------------------------------------ fields
+
+test "a number is added to every value of a CHPOINT" {
+    assert gives("$FIELD F = S - 1.; ${at_all("F", "SCAL")}", [0.0, 1.0, 3.0], 0.0)
+    assert gives("$FIELD F = S + 1; ${at_all("F", "SCAL")}", [2.0, 3.0, 5.0], 0.0)
+    assert gives("$FIELD F = 1. - S; ${at_all("F", "SCAL")}", [0.0, -1.0, -3.0], 0.0)
+    assert gives("$FIELD F = 10 + V; ${at_all("F", "HUM")} ${at_all("F", "VIT")}", [13.0, 15.0, 17.0, 9.0, 10.0, 12.0], 0.0)
+    // The field read is left as it was.
+    assert gives("$FIELD F = S - 1.; ${at_all("S", "SCAL")}", [1.0, 2.0, 4.0], 0.0)
+    assert kind("$FIELD F = S + 'a';") == "TYPE"
+    assert kind("$FIELD F = (S * 1.E308) + 1.7E308;") == "VALEUR"
+}
+
+test "a number over a CHPOINT" {
+    assert gives("$FIELD F = 4. / S; ${at_all("F", "SCAL")}", [4.0, 2.0, 1.0], 0.0)
+    assert gives("$FIELD F = 1 / (S * 3.); ${at_all("F", "SCAL")}", [1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0], 1.0e-15)
+    assert kind("$FIELD F = 1. / V;") == "DIVISION PAR ZERO"
+}
+
+test "powers of a CHPOINT" {
+    assert gives("$FIELD F = S ** 2; ${at_all("F", "SCAL")}", [1.0, 4.0, 16.0], 0.0)
+    assert gives("$FIELD F = S ** 0.5; ${at_all("F", "SCAL")}", [1.0, 1.4142135623730951, 2.0], 1.0e-14)
+    assert gives("$FIELD F = V ** 3; ${at_all("F", "HUM")} ${at_all("F", "VIT")}", [27.0, 125.0, 343.0, -1.0, 0.0, 8.0], 1.0e-14)
+    assert gives("$FIELD F = S ** -1; ${at_all("F", "SCAL")}", [1.0, 0.5, 0.25], 1.0e-15)
+    assert gives("$FIELD F = 2 ** S; ${at_all("F", "SCAL")}", [2.0, 4.0, 16.0], 1.0e-14)
+    assert gives("$FIELD F = 0.25 ** S; ${at_all("F", "SCAL")}", [0.25, 0.0625, 0.00390625], 1.0e-14)
+    assert kind("$FIELD F = V ** 0.5;") == "VALEUR"
+    assert kind("$FIELD F = V ** -1;") == "DIVISION PAR ZERO"
+    assert kind("$FIELD F = (S * 1.E200) ** 2;") == "VALEUR"
+    assert kind("$FIELD F = (-2.) ** (S * 0.5);") == "VALEUR"
+    assert kind("$FIELD F = 1.E200 ** S;") == "VALEUR"
+    // A refusal at the last point changes nothing.
+    assert play("$FIELD OPTI ERRE IGNO; S = S - 1.5; F = S; S = S ** 0.5; MESS (EXTR S 'SCAL' C);").ends_with("2.50000000000000E+00")
+}
+
+/// The smallest ENTIER, which has no opposite.
+const LEAST: str = "(-9223372036854775807 - 1)"
+
+/// `base ** n` for a number, a LISTREEL with an ENTIER or a LISTENTI, a number with a
+/// LISTENTI, and a CHPOINT.
+priv fn ways(base: str, n: str) -> Vec<str> {
+    let ways: Vec<str> = []
+    for src in [
+        "MESS (($base) ** $n);", "L = (PROG ($base)) ** $n; MESS (EXTR L 1);", "L = (PROG ($base)) ** (LECT $n); MESS (EXTR L 1);", "L = ($base) ** (LECT $n); MESS (EXTR L 1);",
+        "OPTI DIME 2; A = 0. 0.; F = (MANU 'CHPO' (MANU 'POI1' A) 'SCAL' ($base)) ** $n; MESS (EXTR F 'SCAL' A);",
+    ] { ways.push(play(src)) }
+    ways
+}
+
+test "an ENTIER as a power keeps all its digits" {
+    for (base, n, want) in [
+        ("-1.", "9007199254740993", "-1.0"), ("-1.", "9007199254740992", "1.0"), ("-1.", "(-9007199254740993)", "-1.0"), ("-1.", "(-9007199254740992)", "1.0"),
+        ("-1.", "9223372036854775807", "-1.0"), ("-1.", "(-9223372036854775807)", "-1.0"), ("-1.", "$LEAST", "1.0"), ("1.", "$LEAST", "1.0"),
+        ("2.", "$LEAST", "0.0"), ("0.5", "9223372036854775807", "0.0"), ("0.", "0", "1.0"), ("-3.", "0", "1.0"), ("0.", "9007199254740993", "0.0"),
+        ("-2.", "3", "-8.0"), ("-2.", "(-3)", "-0.125"), ("-2.", "2", "4.0"),
+    ] {
+        for got in ways(base, n) { assert !got.contains(" ") && parsed(got) == parsed(want) }
+    }
+    for n in ["(-1)", "(-9007199254740993)", "$LEAST"] { for got in ways("0.", n) { assert got.starts_with("DIVISION PAR ZERO") } }
+    for (base, n) in [("2.", "1024"), ("-2.", "9223372036854775807"), ("0.5", "$LEAST"), ("-0.5", "(-1025)")] { for got in ways(base, n) { assert got.starts_with("VALEUR") } }
+    // Beyond 2 ** 53 the size is right too: (1 - d) ** (1 / d) with d = 2 ** -53 is near 1 / e.
+    assert gives("D = 2. ** -53; X = (1. - D) ** 9007199254740993; Y = (1. - D) ** 36028797018963969; MESS X Y;", [0.36787944117144233, 0.01831563888873418], 1.0e-14)
+    // A MCHAML too.
+    let bar = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; Q = (A DROI 1 B) TRAN 1 (0. 1.); M = MODE Q MECANIQUE; Y = (EXCO 'YOUN' (MATE M YOUN 4. NU 0.25)) - 5.; "
+    assert gives("$bar MESS (MAXI (Y ** 9007199254740993)) (MAXI (Y ** 9007199254740992));", [-1.0, 1.0], 0.0)
+}
+
+test "a CHPOINT to the power of another asks for the same points and components" {
+    assert gives("$FIELD F = S ** S; ${at_all("F", "SCAL")}", [1.0, 4.0, 256.0], 1.0e-13)
+    assert kind("$FIELD F = V ** S;") == "VALEUR"
+    assert kind("$FIELD F = S ** (REDU S A);") == "VALEUR"
+    assert kind("$FIELD F = (S - 3.) ** (S * 0.5);") == "VALEUR"
+}
+
+test "the product of two CHPOINT follows the one that is SCAL alone" {
+    for made in ["V * S", "S * V"] { assert gives("$FIELD F = $made; ${at_all("F", "HUM")} ${at_all("F", "VIT")}", [3.0, 10.0, 28.0, -1.0, 0.0, 8.0], 0.0) }
+    assert gives("$FIELD F = S * S; ${at_all("F", "SCAL")}", [1.0, 4.0, 16.0], 0.0)
+    assert gives("$FIELD F = V / S; ${at_all("F", "HUM")}", [3.0, 2.5, 1.75], 0.0)
+    // Only where both are known.
+    assert play("$FIELD F = V * (REDU S (A ET B)); MESS (NBNO (EXTR F 'MAIL'));") == "2"
+    assert kind("$FIELD F = V * V;") == "VALEUR"
+    assert kind("$FIELD F = S / V;") == "VALEUR"
+    assert kind("$FIELD F = (REDU S A) * (REDU S C);") == "VALEUR"
+    assert kind("$FIELD F = V / (S - 2.);") == "DIVISION PAR ZERO"
+    assert kind("$FIELD F = (S * 1.E200) * (S * 1.E200);") == "VALEUR"
+}
+
+test "three lists of names say which components are multiplied" {
+    let fields = "$FIELD W = MANU 'CHPO' P 'CAP' (PROG 2. -1. 0.) 'DEB' 5. 'SON' (PROG 1. 3. 9.); Z = MANU 'CHPO' P 'GEL' (PROG 4. 8. 16.) 'HUM' (PROG -2. 0.5 10.); "
+    let lists = "(MOTS 'SON' 'CAP' 'DEB') (MOTS 'GEL' 'HUM' 'HUM') (MOTS 'R1' 'R2' 'R3')"
+    for made in ["W * Z $lists", "W '*' Z $lists", "'*' W Z $lists"] {
+        assert gives("$fields F = $made; ${at_all("F", "R1")} ${at_all("F", "R2")} ${at_all("F", "R3")}", [4.0, 24.0, 144.0, -4.0, -0.5, 0.0, -10.0, 2.5, 50.0], 0.0)
+    }
+    assert gives("$fields F = W / Z (MOTS 'SON') (MOTS 'GEL') (MOTS 'Q'); ${at_all("F", "Q")}", [0.25, 0.375, 0.5625], 0.0)
+    for bad in ["(MOTS 'CAP') (MOTS 'GEL' 'HUM') (MOTS 'Q')", "(MOTS 'CAP' 'SON') (MOTS 'GEL' 'HUM') (MOTS 'Q' 'Q')", "(MOTS 'NON') (MOTS 'GEL') (MOTS 'Q')"] { assert kind("$fields F = W * Z $bad;") == "VALEUR" }
+    assert kind("$fields F = W * Z (MOTS 'CAP') (MOTS 'HUM') 3;") == "TYPE"
+    // Without two fields these are no names of components.
+    assert kind("X = 2 * 3 (MOTS 'a') (MOTS 'b') (MOTS 'c');") == "SYNTAXE"
+}
+
+test "points merged by ELIM each keep their value, and a product wants them equal" {
+    let two = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 0. 0.; C = 1. 0.; P = MANU 'POI1' A B C; F = MANU 'CHPO' P 'SCAL' (PROG 7. -2. 0.5); G = MANU 'CHPO' P 'SCAL' 2.; ELIM 1.E-6 P; "
+    assert count(play("$two H = F + 1.; LIST H;"), "SCAL noeud") == 3
+    assert kind("$two H = F * G;") == "VALEUR"
+    assert gives("$two H = G * G; MESS (EXTR H 'SCAL' A) (EXTR H 'SCAL' C);", [4.0, 4.0], 0.0)
+}
+
+test "a number and a MCHAML" {
+    let bar = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; Q = (A DROI 1 B) TRAN 1 (0. 1.); M = MODE Q MECANIQUE; E = MATE M YOUN 4. NU 0.25; Y = EXCO 'YOUN' E; "
+    assert gives("$bar MESS (MAXI (Y + 1.)) (MAXI (1. - Y)) (MAXI (Y ** 0.5)) (MAXI (2. / Y)) (MAXI (2 ** Y));", [5.0, -3.0, 2.0, 0.5, 16.0], 1.0e-14)
+    assert kind("$bar X = E + 1.;") == "TYPE"
+    assert kind("$bar X = 1. / (Y - 4.);") == "DIVISION PAR ZERO"
+    assert kind("$bar X = (Y - 5.) ** 0.5;") == "VALEUR"
+}
+
+// -------------------------------------------------------------------- OPTI
+
+test "OPTI keeps the settings that change nothing, within their range" {
+    assert play("OPTI 'DEBU' 1 'IMPI' 2; MESS (VALE 'DEBU') (VALE 'IMPI');") == "1 2"
+    assert play("MESS (VALE 'DEBU') (VALE 'IMPI') (VALE 'COUL');") == "0 0 DEFA"
+    for bad in ["'DEBU' 2", "'DEBU' -1", "'IMPI' 3"] { assert kind("OPTI $bad;") == "VALEUR" }
+    assert kind("OPTI 'DEBU' 'OUI';") == "TYPE"
+    assert play("OPTI 'OMBR' FAUX 'POLI' 'HELV' DIME 3; MESS (VALE DIME);") == "3"
+}
+
+test "OPTI 'NORM' is checked and has no effect" {
+    for good in ["'AUTO'", "'ANNU'", "(MOTS 'CAP' 'DEB' 'SON') (PROG 0.25 7. 3.E4)", "(MOTS 'GEL') (PROG 12.5) (MOTS 'HUM') (PROG 0.08)"] {
+        assert play("OPTI 'NORM' $good 'DIME' 2; MESS (VALE 'DIME');") == "2"
+    }
+    for bad in ["'PEUT'", "(MOTS 'CAP' 'DEB') (PROG 6.)", "(MOTS 'CAP') (PROG 0.)", "(MOTS 'CAP') (PROG -1.)"] { assert kind("OPTI 'NORM' $bad;") == "VALEUR" }
+    for bad in ["", "3", "(MOTS 'CAP')", "(PROG 6.)"] { assert kind("OPTI 'NORM' $bad;") == "TYPE" }
+    // Primal unknowns, dual ones, and nothing more.
+    let two = "(MOTS 'GEL') (PROG 12.5) (MOTS 'HUM') (PROG 0.08)"
+    for bad in ["$two (MOTS 'SON') (PROG 3.)", "$two $two"] { assert kind("OPTI 'NORM' $bad;") == "VALEUR" }
+    assert kind("OPTI 'NORM' $two (MOTS 'SON');") == "VALEUR"
+    assert kind("OPTI 'NORM' $two (PROG 3.);") == "TYPE"
+}
+
+test "OPTI still refuses what it cannot do" {
+    for bad in ["'MODE' 'PLAN' 'GENE'", "'MODE' 'FOUR' 1", "'INCO' 'A' 'B'", "'NOPE' 1"] { assert kind("OPTI 'DIME' 2 $bad;") == "NON SUPPORTE" }
+}
+
+test "OPTI 'COUL' colours the meshes built after it" {
+    let base = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; OLD = A DROI 1 B; OPTI 'COUL' 'VERT'; "
+    let tells = "MESS (EXTR (X ELEM 'COUL') 1) (DIME (X ELEM 'COUL')) (EXTR (OLD ELEM 'COUL') 1) (VALE 'COUL');"
+    for made in ["A DROI 2 B", "(1. 0.) CERC 2 A (0. 1.)", "MANU 'SEG2' A B", "SURF (A DROI 2 B DROI 2 C DROI 2 D DROI 2 A) 'PLAN'", "DALL (A DROI 1 B) (B DROI 1 C) (C DROI 1 D) (D DROI 1 A)", "OLD TRAN 1 (0. 1.)", "OLD COUL"] {
+        assert play("$base X = $made; $tells") == "VERT 1 DEFA VERT"
+    }
+    assert play("$base X = MANU 'SEG2' 'MARI' A B; $tells") == "MARI 1 DEFA VERT"
+    // What a line is made longer by has the colour, not what it was.
+    assert play("$base X = OLD DROI 3 C; MESS (NBEL (X ELEM 'DEFA')) (NBEL (X ELEM 'VERT'));") == "1 3"
+    assert kind("OPTI 'COUL' 'NOPE';") == "VALEUR"
+    assert play("OPTI ERRE IGNO; OPTI 'COUL' 'NOPE'; MESS (VALE 'COUL');").ends_with("DEFA")
+}
+
+test "COUL takes a name, a number or, for curves, a list" {
+    let base = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = A DROI 1 B; "
+    for (given, want) in [("'BLEUE'", "BLEU"), ("2", "BLEU"), ("22", "OR"), ("31", "INDI"), ("-4", "DEFA"), ("", "DEFA"), ("'OR'", "OR"), ("'OR  '", "OR"), ("'kaki'", "KAKI")] {
+        assert play("$base X = COUL L $given; MESS (EXTR (X ELEM 'COUL') 1);") == want
+    }
+    for bad in ["0", "32", "'NOPE'"] { assert kind("$base X = COUL L $bad;") == "VALEUR" }
+    assert kind("$base X = COUL L (MOTS 'VERT');") == "TYPE"
+    let curves = "E = EVOL 'MANU' (PROG 0. 1.) (PROG 0. 1.); E = E ET E; "
+    assert play("$curves X = COUL E (MOTS 'VERT' 'BLEU'); MESS (TYPE X);") == "EVOLUTIO"
+    assert play("$curves X = COUL E 'VERT'; MESS (TYPE X);") == "EVOLUTIO"
+    assert kind("$curves X = COUL E (MOTS 'VERT');") == "VALEUR"
+    assert kind("X = COUL 'VERT' 3;") == "TYPE"
+}
+
+// -------------------------------------------------------------------- ELEM
+
+/// Three lines, 2 OLIV, 1 BRIQ and 3 OLIV elements, along y = 0.
+const TINTED: str = "OPTI DIME 2 ELEM SEG3; A = 0. 0.; B = 2. 0.; C = 3. 0.; D = 6. 0.; L = (A DROI 2 B COUL 'OLIV') ET (B DROI 1 C COUL 'BRIQ') ET (C DROI 3 D COUL 'OLIV'); "
+
+/// Prints the count of the mesh X and its span along x.
+const SPAN: str = "MESS (NBEL X) (MINI (COOR 1 X)) (MAXI (COOR 1 X));"
+
+test "ELEM chooses by colour, type and number" {
+    assert play("$TINTED N = L ELEM 'COUL'; MESS (DIME N) (EXTR N 1) (EXTR N 2);") == "2 OLIV BRIQ"
+    assert gives("$TINTED X = L ELEM 'OLIV'; $SPAN", [5.0, 0.0, 6.0], 0.0)
+    assert gives("$TINTED X = L ELEM 'BRIQUE'; $SPAN", [1.0, 2.0, 3.0], 0.0)
+    assert gives("$TINTED X = L ELEM 'COUL' 19; $SPAN", [1.0, 2.0, 3.0], 0.0)
+    assert gives("$TINTED X = L ELEM 'OLIV' 4; $SPAN", [1.0, 4.0, 5.0], 0.0)
+    assert gives("$TINTED X = L ELEM 'SEG3' 'OLIV' (LECT 4 2); $SPAN", [2.0, 1.0, 5.0], 0.0)
+    assert gives("$TINTED X = L ELEM 'OLIV' 'SEG3' (LECT 4 2); $SPAN", [2.0, 1.0, 5.0], 0.0)
+    assert gives("$TINTED X = L ELEM (LECT 3 4); $SPAN", [2.0, 2.0, 4.0], 0.0)
+    assert gives("$TINTED X = L ELEM 3; $SPAN", [1.0, 2.0, 3.0], 0.0)
+    // Colours follow the elements picked, and the order asked for is kept.
+    assert play("$TINTED X = L ELEM (LECT 4 3); P = X ELEM 1; N = P ELEM 'COUL'; MESS (MINI (COOR 1 P)) (EXTR N 1) (DIME N);") == "3.00000000000000E+00 OLIV 1"
+}
+
+test "ELEM refuses a number out of range and an empty answer" {
+    for bad in ["7", "0", "-1", "(LECT 1 7)", "'OLIV' 6", "'BRIQ' (LECT 2)", "'GRIS'", "'TRI3'", "'COUL' 40", "'OLIV' 'BRIQ'", "'SEG3' 'TRI3'"] { assert kind("$TINTED X = L ELEM $bad;") == "VALEUR" }
+    assert kind("$TINTED X = L ELEM 'NOPE';") == "NON SUPPORTE"
+    assert kind("$TINTED X = L ELEM;") == "TYPE"
+    assert kind("$TINTED X = L ELEM 'OLIV' 1. ;") == "TYPE"
+}
+
+test "elements swept from a coloured line, or run the other way, keep its colours" {
+    let swept = "$TINTED OPTI ELEM QUA8; S = L TRAN 2 (0. 1.); "
+    assert gives("$swept X = S ELEM 'BRIQ'; $SPAN", [2.0, 2.0, 3.0], 0.0)
+    assert play("$swept MESS (NBEL (S ELEM 'OLIV')) (NBEL ((S PLUS (0. 5.)) ELEM 'OLIV'));") == "10 10"
+    assert gives("$TINTED X = (INVE L) ELEM 'BRIQ'; $SPAN", [1.0, 2.0, 3.0], 0.0)
+    assert play("$TINTED X = (INVE L) COUL 'NOIR'; MESS (NBEL (X ELEM 'NOIR'));") == "6"
+}
+
+test "ELEM never passes over a word that chooses" {
+    let base = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = A DROI 2 B COUL VERT; "
+    assert kind("$base R = L ELEM BLEU COMP A B;") == "VALEUR"
+    // Not even one that all the elements fit.
+    for first in ["VERT", "SEG2", "SEG2 VERT", "COUL 5"] {
+        for form in ["COMP A B", "CONT A", "CONT A TOUS", "APPU LARG A", "TYPE"] { assert kind("$base R = L ELEM $first $form;") == "VALEUR" }
+        if first != "COUL 5" { assert kind("$base R = L ELEM $first COUL;") == "VALEUR" }
+    }
+    for bad in ["COMP A B BLEU", "COMP A B SEG2", "CONT A BLEU", "APPU LARG A BLEU", "COMP A B 1", "TYPE VERT", "COUL VERT"] { assert kind("$base R = L ELEM $bad;") == "TYPE" }
+    for bad in ["STRI LARG", "LARG STRI", "STRI ELEM", "LARG ELEM"] { assert kind("$base R = L ELEM APPU $bad L;") == "VALEUR" }
+    assert play("$base MESS (NBEL (L ELEM COMP A B)) (NBEL (L ELEM VERT SEG2)) (NBEL ((L ELEM COMP A B) ELEM VERT));") == "2 2 2"
+}
+
+test "a mesh names the colours of the elements it holds, and no other" {
+    let base = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 2. 0.; P = MANU POI1 A; "
+    // A point already there keeps the colour it had.
+    assert play("$base Q = (P COUL VERT) ET (P COUL ROUG); N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (EXTR N 1) (NBEL (Q ELEM VERT));") == "1 1 VERT 1"
+    assert kind("$base Q = (P COUL VERT) ET (P COUL ROUG); X = Q ELEM ROUG;") == "VALEUR"
+    // Of the points in several colours, those that are new bring theirs.
+    let many = "$base R = (P COUL ROUG) ET ((MANU POI1 B) COUL NOIR) ET ((MANU POI1 C) COUL CYAN); "
+    assert play("$many Q = (((MANU POI1 A C) COUL VERT)) ET R; N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (NBEL (Q ELEM VERT)) (NBEL (Q ELEM NOIR)) (COOR 1 (POIN 1 (Q ELEM NOIR)));") == "3 2 2 1 1.00000000000000E+00"
+    assert play("$many Q = R ET R; N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (NBEL (Q ELEM ROUG)) (NBEL (Q ELEM CYAN));") == "3 3 1 1"
+    let lines = "$base L = A DROI 1 B COUL VERT; M = B DROI 1 C COUL ROUG; "
+    assert play("$lines Q = (L ET M) DIFF M; N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (EXTR N 1) (NBEL (Q ELEM VERT));") == "1 1 VERT 1"
+    assert play("$lines Q = (L ET M) INTE M; N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (EXTR N 1);") == "1 1 ROUG"
+    assert play("$lines Q = L DIFF M; N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (NBEL (Q ELEM ROUG));") == "2 2 1"
+    // ELIM leaves both elements on the one point, and UNIQ the first.
+    let twin = "$base Q = (P COUL VERT) ET ((MANU POI1 (0. 0.)) COUL ROUG); ELIM 0.1 Q; "
+    assert play("$twin N = Q ELEM COUL; MESS (NBEL Q) (DIME N) (NBEL (Q ELEM ROUG));") == "2 2 1"
+    assert play("$twin U = UNIQ Q; N = U ELEM COUL; MESS (NBEL U) (DIME N) (EXTR N 1);") == "1 1 VERT"
+}
+
+/// A green segment, then a longer red one.
+const PAIR: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; C = 8. 0.; G = A DROI 1 B COUL VERT; H = B DROI 1 C COUL ROUG; L = G ET H; "
+
+/// Elements of `X`, colours it names, and elements found by those colours. A colour that
+/// no element has stops the script.
+const TALLY: str = "N = X ELEM COUL; T = 0; REPE I (DIME N); T = T + (NBEL (X ELEM (EXTR N &I))); FIN I; MESS (NBEL X) (DIME N) T;"
+
+test "one element of a mesh turned over has one colour" {
+    let tells = "$TALLY MESS (EXTR N 1) (MINI (COOR 1 X));"
+    for (made, want) in [
+        ("(INVE L) ELEM 1", "1 1 1 ROUG 2"),
+        ("(INVE L) ELEM 2", "1 1 1 VERT 0"),
+        ("(INVE (INVE L)) ELEM 1", "1 1 1 VERT 0"),
+        ("(INVE L) ELEM (LECT 2)", "1 1 1 VERT 0"),
+        ("(INVE L) ELEM COMP C B", "1 1 1 ROUG 2"),
+        ("(INVE L) ELEM COMP A B", "1 1 1 VERT 0"),
+        ("(INVE L) ELEM CONT A", "1 1 1 VERT 0"),
+        ("(INVE L) INTE G", "1 1 1 VERT 0"),
+        ("(INVE L) INTE H", "1 1 1 ROUG 2"),
+        ("(INVE L) DIFF G", "1 1 1 ROUG 2"),
+        ("(INVE L) DIFF (INVE H)", "1 1 1 VERT 0"),
+    ] {
+        let got = words("$PAIR X = $made; $tells")
+        let at = got.try_pop() ?? ""
+        let wanted = want.split(" ")
+        assert std.text.join(got, " ") == std.text.join(wanted.slice(0, 4), " ")
+        assert parsed(at) == parsed(wanted[4])
+        // The other colour is not there.
+        let other = if wanted[3] == "VERT" { "ROUG" } else { "VERT" }
+        assert kind("$PAIR X = $made; Y = X ELEM $other;") == "VALEUR"
+    }
+    assert play("$PAIR X = INVE L; $TALLY") == "2 2 2"
+    assert play("$PAIR X = (INVE L) ET (C DROI 3 (9. 0.) COUL NOIR); $TALLY MESS (NBEL (X ELEM NOIR));") == "5 3 5\n 3"
+}
+
+test "elements rebuilt one by one keep their colours" {
+    // Surfaces: green up to x = 2, red beyond. Lines of two kinds become one kind.
+    let area = "$PAIR OPTI ELEM QUA4; S = L TRAN 2 (0. 1.); "
+    let mixed = "$PAIR OPTI ELEM SEG3; D = 9. 0.; S = L ET (C DROI 2 D COUL VERT) ET (D DROI 1 (10. 0.) COUL ROUG); "
+    let halves = "Y = X ELEM VERT; Z = X ELEM ROUG; MESS (MAXI (COOR 1 Y)) (MINI (COOR 1 Z));"
+    let cases: Vec<(str, f64)> = [("INVE S", 4.0), ("CHAN TRI3 S", 8.0), ("CHAN QUAD S", 4.0), ("CHAN QUAF S", 4.0), ("CHAN LINE (CHAN QUAD S)", 4.0), ("REGE S", 4.0), ("ORIE S", 4.0), ("ORIE (INVE S)", 4.0), ("INVE (CHAN TRI3 S)", 8.0), ("S PLUS (0. 3.)", 4.0)]
+    for (made, count) in cases {
+        assert gives("$area X = $made; $TALLY $halves", [count, 2.0, count, 2.0, 2.0], 0.0)
+        assert play("$area X = ($made) ELEM 1; $TALLY MESS (EXTR N 1);") == "1 1 1\n VERT"
+    }
+    for made in ["INVE S", "CHAN QUAD S", "CHAN QUAF S", "CHAN LINE S", "CHAN LINE (INVE S)", "REGE S"] {
+        assert gives("$mixed X = $made; $TALLY Y = X ELEM VERT; Z = X ELEM ROUG; MESS (MESU Y) (MESU Z);", [5.0, 2.0, 5.0, 3.0, 7.0], 1.0e-14)
+    }
+    // A closed element is a point of its colour, and the second of two alike goes.
+    assert play("$PAIR ELIM 3. L; X = REGE L; $TALLY MESS (EXTR N 1);").starts_with("2 2 2")
+    assert play("$PAIR M = L ET (B DROI 1 A COUL NOIR); X = REGE M; $TALLY") == "2 2 2"
+}
+
+test "colours that may be gone are not named" {
+    provide { std.sys.SystemFs } {
+        let root = "build/wave7ga-colours"
+        let made = try {
+            std.sys.Fs.make_dir_all(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        // The file keeps the names alone.
+        let back = "$PAIR OPTI SAUV 's'; SAUV L G A B; OPTI REST 's'; REST; "
+        assert stored(root, "$back X = G; $TALLY MESS (EXTR N 1);") == "1 1 1\n VERT"
+        for made in ["L", "INVE L", "L ELEM 1", "L ELEM (LECT 2)", "L ELEM SEG2", "L ELEM COMP A B", "L ELEM CONT A", "L INTE G", "L DIFF G", "(L ELEM 1) ET G", "CHAN QUAD L", "L TRAN 1 (0. 1.)", "(INVE L) ELEM 1"] {
+            assert stored(root, "$back X = $made; MESS (NBEL X);").starts_with(if made is "L" | "INVE L" | "L ELEM SEG2" | "(L ELEM 1) ET G" | "CHAN QUAD L" | "L TRAN 1 (0. 1.)" { "2" } else { "1" })
+            for asked in ["COUL", "VERT", "ROUG", "VERT 1"] { assert stored(root, "$back X = $made; Y = X ELEM $asked;").starts_with("NON SUPPORTE ") }
+            assert stored(root, "$back X = $made; Y = X ELEM NOIR;").starts_with("VALEUR ")
+            assert stored(root, "$back X = ($made) COUL NOIR; $TALLY MESS (EXTR N 1);").ends_with("NOIR")
+        }
+        // Nothing left has no colour, and passes none on.
+        assert stored(root, "$back X = L DIFF L; MESS (NBEL X) (DIME (X ELEM COUL)); X = X ET G; $TALLY") == "0 0\n 1 1 1"
+    }
+    // One face of a volume need not have all its colours.
+    let solid = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; C = 3. 0. 0.; S = ((A DROI 1 B COUL VERT) ET (B DROI 1 C COUL ROUG)) TRAN 1 (0. 1. 0.); V = S VOLU TRAN 1 (0. 0. 1.); "
+    assert play("$solid X = V; $TALLY") == "2 2 2"
+    assert kind("$solid X = FACE 3 V; N = X ELEM COUL;") == "NON SUPPORTE"
+}
+
+test "ELEM 'CONT' gives the first element of a point, or all" {
+    let grid = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; S = (A DROI 2 B) TRAN 2 (0. 2.); P = S POIN 'PROC' (1. 1.); "
+    assert play("$grid MESS (NBEL (S ELEM 'CONT' P)) (NBEL (S ELEM 'CONT' P 'TOUS')) (NBEL (S ELEM 'CONTENANT' A 'TOUS'));") == "1 4 1"
+    // A point that is no node lies on an element all the same.
+    assert gives("$grid X = S ELEM 'CONT' (1.5 0.5); $SPAN", [1.0, 1.0, 2.0], 0.0)
+    assert play("$grid MESS (NBEL (S ELEM 'CONT' (1. 0.5) 'TOUS')) (NBEL (S ELEM 'CONT' (9. 9.) 'NOVE'));") == "2 0"
+    assert kind("$grid X = S ELEM 'CONT' (9. 9.);") == "VALEUR"
+    assert kind("$grid X = S ELEM 'CONT';") == "TYPE"
+}
+
+test "ELEM 'APPU' rests on points or on whole elements" {
+    let grid = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; L = A DROI 2 B; S = L TRAN 2 (0. 2.); "
+    assert play("$grid MESS (NBEL (S ELEM 'APPU' 'LARG' L)) (NBEL (S ELEM 'APPU' 'STRI' S)) (NBEL (S ELEM 'APPU' S));") == "2 4 4"
+    // One segment is on one element, though both of its points touch two.
+    assert play("$grid MESS (NBEL (S ELEM 'APPU' 'ELEM' (L ELEM 1))) (NBEL (S ELEM 'APPU' 'LARG' (L ELEM 1)));") == "1 2"
+    assert kind("$grid X = S ELEM 'APPU' L;") == "VALEUR"
+    assert play("$grid MESS (NBEL (S ELEM 'APPU' L 'NOVERIF'));") == "0"
+    assert play("$grid X = S ELEM 'APPU' 'LARG' L COUL 'ROSE'; MESS (EXTR (X ELEM 'COUL') 1);") == "ROSE"
+    assert kind("$grid X = S ELEM 'APPU' 'LARG' 'ELEM' L;") == "VALEUR"
+}
+
+test "ELEM 'COMP' runs along a line from one point to the other" {
+    let line = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 6. 0.; L = A DROI 6 B; P = L POIN 'PROC' (1. 0.); Q = L POIN 'PROC' (4. 0.); "
+    assert gives("$line X = L ELEM 'COMP' P Q; $SPAN", [3.0, 1.0, 4.0], 1.0e-14)
+    let ends = "MESS (COOR 1 (X POIN 'INIT')) (COOR 1 (X POIN 'FINA'));"
+    assert gives("$line X = L ELEM 'COMPRIS' P Q; $ends", [1.0, 4.0], 1.0e-14)
+    assert gives("$line X = L ELEM 'COMP' Q P; $ends", [4.0, 1.0], 1.0e-14)
+    for size in ["SEG2", "SEG3"] {
+        let round = "OPTI DIME 2 ELEM $size; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; L = A DROI 2 B DROI 2 C DROI 2 D DROI 2 A; "
+        // A closed line is run its own way: from B to D by C, from D to B by A.
+        assert gives("$round X = L ELEM 'COMP' B D; MESS (NBEL X) (MINI (COOR 1 X)) (MINI (COOR 2 X)); X = L ELEM 'COMP' D B; MESS (NBEL X) (MAXI (COOR 2 X)) (MINI (COOR 1 X));", [4.0, 0.0, 0.0, 4.0, 1.0, 0.0], 0.0)
+        assert gives("$round X = L ELEM 'COMP' B D; $ends", [1.0, 0.0], 0.0)
+        // The line itself is not turned.
+        assert gives("$round X = L ELEM 'COMP' D B; M = L ELEM 'COMP' A C; MESS (NBEL M) (NBEL L);", [4.0, 8.0], 0.0)
+    }
+}
+
+test "ELEM 'COMP' refuses points and lines it cannot follow" {
+    let line = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 6. 0.; L = A DROI 6 B; Z = 3. 3.; "
+    for bad in ["A A", "A Z", "Z B"] { assert kind("$line X = L ELEM 'COMP' $bad;") == "VALEUR" }
+    assert kind("$line X = L ELEM 'COMP' A;") == "TYPE"
+    assert kind("$line X = (L ET (Z DROI 1 (4. 4.))) ELEM 'COMP' A Z;") == "VALEUR"
+    assert kind("$line OPTI ELEM QUA4; S = L TRAN 1 (0. 1.); X = S ELEM 'COMP' A B;") == "TYPE"
+}
+
+/// The piece of line L from A to B and from B to A: the count of its elements,
+/// that of the others in L, and its ends; or the errors.
+priv fn both(given: str) -> Vec<str> {
+    let ways: Vec<str> = []
+    for ends in ["A B", "B A"] { ways.push(play("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 4. 0.; Z = 9. 3.; T = 9. -3.; U = 2. 5.; $given X = L ELEM 'COMP' $ends; MESS (NBEL X) (NBEL (X DIFF L)) (COOR 1 (X POIN 'INIT')) (COOR 1 (X POIN 'FINA'));")) }
+    ways
+}
+
+/// Both ways give the four elements between A and B, out of `more` others.
+priv fn fine(given: str, more: u64) -> bool {
+    let (a, b) = ("0.00000000000000E+00", "4.00000000000000E+00")
+    both(given) == ["4 $more $a $b", "4 $more $b $a"]
+}
+
+priv fn refused(given: str) -> bool { both(given).all { w => w.starts_with("VALEUR ELEM : la ligne se ramifie") } }
+
+test "ELEM 'COMP' answers alike from either end" {
+    // Branches that leave from an end, or from both, are no other way round.
+    assert fine("L = A DROI 4 B;", 0)
+    assert fine("L = (A DROI 4 B) ET (B DROI 1 Z);", 1)
+    assert fine("L = (A DROI 4 B) ET (B DROI 1 Z) ET (B DROI 2 T);", 3)
+    assert fine("L = (A DROI 4 B) ET (B DROI 1 Z) ET (B DROI 2 T) ET (A DROI 1 (-1. 1.)) ET (A DROI 1 (-1. -1.));", 5)
+    // Even when such a branch forks further on, or loops.
+    assert fine("L = (A DROI 4 B) ET (B DROI 1 Z) ET (Z DROI 1 T) ET (Z DROI 1 U);", 3)
+    assert fine("L = (A DROI 4 B) ET (B DROI 1 Z DROI 1 T DROI 1 B);", 3)
+    // A branch between them, dead or not, and another way round.
+    let middle = "L = A DROI 4 B; M = L POIN 'PROC' (1. 0.); "
+    assert refused("$middle L = L ET (M DROI 1 U);")
+    assert refused("$middle L = L ET (M DROI 1 U DROI 1 B);")
+    assert refused("$middle N = L POIN 'PROC' (3. 0.); L = L ET (M DROI 1 U DROI 1 N);")
+    assert refused("L = (A DROI 4 B) ET (A DROI 1 U DROI 1 B) ET (B DROI 1 Z);")
+    assert refused("L = (A DROI 4 B) ET (A DROI 1 U DROI 1 B) ET (A DROI 1 T DROI 1 B);")
+    assert refused("L = (A DROI 4 B) ET (A DROI 1 U DROI 1 B) ET (U DROI 1 Z);")
+    // Two pieces that no way of running tells apart.
+    assert both("L = (A DROI 4 B) ET (A DROI 1 U DROI 1 B);").all { w => w.starts_with("VALEUR ELEM : ligne fermee sans sens") }
+    assert both("L = (A DROI 2 (1. 0.)) ET (B DROI 1 Z);").all { w => w == "VALEUR ELEM : la ligne ne relie pas les deux points" }
+}
+
+test "ELEM leaves the search in a MCHAML to come" {
+    assert kind("OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; Q = (A DROI 1 B) TRAN 1 (0. 1.); M = MODE Q MECANIQUE; E = MATE M YOUN 4. NU 0.25; X = ELEM E 'MAXI';") == "NON SUPPORTE"
+}
+
+// -------------------------------------------------------------------- MANU
+
+/// Four points of space, and what tells a component of field F on them.
+const SPOTS: str = "OPTI DIME 3; H = 3. 1. 4.; I = -2. 7. 0.; J = 0. 0. -6.; K = 5. 5. 5.; N = MANU 'POI1' H I J K; "
+
+priv fn spots(comp: str) -> str { "MESS (EXTR F '$comp' H) (EXTR F '$comp' I) (EXTR F '$comp' J) (EXTR F '$comp' K);" }
+
+test "MANU 'CHPO' reads a nature and a title wherever they stand" {
+    let given = "'ZETA' (PROG 8. -3. 0.5 6.)"
+    for made in [
+        "N $given 'NATU' 'DIFF'", "'NATURE' 'DISCRET' N $given", "'NATU' 'INDETERMINE' 'TITRE' 'releve du soir' N $given",
+        "'TITR' 'releve du soir' N 1 $given 'NATURE' 'DIFFUS'", "N 1 $given 'NATU' 'DISC' 'TITR' 'releve du soir'", "N 1 $given 'TITR' 'releve du soir' 'NATU' 'DISC'",
+    ] { assert gives("$SPOTS F = MANU 'CHPO' $made; ${spots("ZETA")}", [8.0, -3.0, 0.5, 6.0], 0.0) }
+    assert kind("$SPOTS F = MANU 'CHPO' N $given 'NATURE' 'MOLLE';") == "VALEUR"
+    assert kind("$SPOTS F = MANU 'CHPO' N 'NATURE' 'DISCRET';") == "TYPE"
+    assert kind("$SPOTS F = MANU 'CHPO' N 'ZETA' 'releve';") == "TYPE"
+}
+
+test "MANU 'CHPO' takes as many components as it says" {
+    let given = "'LUX' -40 'PH' (PROG 7. 6.5 6. 9.) 'SEL' 0.03125"
+    for count in ["", "3"] { assert gives("$SPOTS F = MANU 'CHPO' N $count $given; ${spots("LUX")} ${spots("PH")} ${spots("SEL")}", [-40.0, -40.0, -40.0, -40.0, 7.0, 6.5, 6.0, 9.0, 0.03125, 0.03125, 0.03125, 0.03125], 0.0) }
+    for count in ["0", "2", "4"] { assert kind("$SPOTS F = MANU 'CHPO' N $count $given;") == "VALEUR" }
+}
+
+test "MANU 'CHPO' takes a list of names and a list of values" {
+    let names = "(MOTS 'LUX' 'PH' 'SEL' 'BORE')"
+    assert gives("$SPOTS F = MANU 'CHPO' 'NATU' 'DIFF' N $names (PROG 90. -0.75 11. 6.E-3); ${spots("BORE")} ${spots("PH")}", [6.0e-3, 6.0e-3, 6.0e-3, 6.0e-3, -0.75, -0.75, -0.75, -0.75], 0.0)
+    // Names left over are zero, values left over are an error.
+    assert gives("$SPOTS F = MANU 'CHPO' N $names (PROG 90. -0.75); ${spots("LUX")} ${spots("SEL")} ${spots("BORE")}", [90.0, 90.0, 90.0, 90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)
+    assert kind("$SPOTS F = MANU 'CHPO' N (MOTS 'LUX' 'PH') (PROG 90. -0.75 11.);") == "VALEUR"
+    assert kind("$SPOTS F = MANU 'CHPO' N $names;") == "TYPE"
+}
+
+test "a point met again adds up when DISCRET, and must agree otherwise" {
+    // The hub K comes back between the ends of the spokes.
+    let star = "$SPOTS W = MANU 'POI1' K H K I K J K; "
+    let tells = "${spots("OHM")} MESS (NBNO (EXTR F 'MAIL'));"
+    let apart = "(PROG 0.5 -3. 0.25 70. 0.125 -9. 4.)"
+    assert gives("$star F = MANU 'CHPO' W 'OHM' $apart 'NATURE' 'DISCRET'; $tells", [-3.0, 70.0, -9.0, 4.875, 4.0], 0.0)
+    assert gives("$star F = MANU 'CHPO' W 'OHM' -1.5 'NATURE' 'DISCRET'; $tells", [-1.5, -1.5, -1.5, -6.0, 4.0], 0.0)
+    assert gives("$star F = MANU 'CHPO' W 'OHM' -1.5 'NATURE' 'DIFFUS'; $tells", [-1.5, -1.5, -1.5, -1.5, 4.0], 0.0)
+    assert gives("$star F = MANU 'CHPO' W 'OHM' (PROG 2. -3. 2. 70. 2. -9. 2.) 'NATURE' 'DIFFUS'; $tells", [-3.0, 70.0, -9.0, 2.0, 4.0], 0.0)
+    for nature in ["'NATURE' 'DIFFUS'", "'NATURE' 'INDETERMINE'", ""] { assert kind("$star F = MANU 'CHPO' W 'OHM' $apart $nature;") == "VALEUR" }
+    assert kind("$star F = MANU 'CHPO' W 'OHM' (PROG 0.5 -3. 0.25 70.) 'NATURE' 'DISCRET';") == "VALEUR"
+}
+
+test "MANU makes elements of points and meshes, in a colour" {
+    let base = "OPTI DIME 2; A = 0. 0.; B = 3. 0.; C = 3. 2.; D = 0. 2.; "
+    assert play("$base S = MANU 'QUA4' 'LAVANDE' (MANU 'POI1' A B C) D; MESS (NBEL S) (EXTR (S ELEM 'COUL') 1) (MESU S);") == "1 LAVA 6.00000000000000E+00"
+    assert play("$base S = MANU 'QUA4' A B C D D C B A; MESS (NBEL S) (EXTR (S ELEM 'COUL') 1);") == "2 DEFA"
+    assert kind("$base S = MANU 'QUA4' A B C;") == "VALEUR"
+    assert kind("$base S = MANU 'QUA4' 'NOPE' A B C D;") == "VALEUR"
+    assert kind("$base S = MANU 'QUA4' A B C D 3.;") == "TYPE"
+    assert kind("$base S = MANU 'RIGI' A B C D;") == "NON SUPPORTE"
+}
+
+// -------------------------------------------------------------------- TASS
+
+test "TASS changes no object" {
+    let base = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1. 0.; D = 2. 0.; L = (A DROI 1 B) ET (C DROI 1 D); ELIM 1.E-6 L; F = MANU 'CHPO' L 'T' (PROG 40. -7. 0.5); "
+    let plain = play("$base LIST L; LIST F; MESS (NBNO L) (B EGA C);")
+    for given in ["TASS;", "TASS L;", "TASS L 'NOOP';", "G = TASS;", "G = TASS L;", "G = TASS 'NOOP';"] { assert play("$base $given LIST L; LIST F; MESS (NBNO L) (B EGA C);") == plain }
+    // One POI1 for each point that is left.
+    assert play("$base G = TASS L; MESS (NBEL G) (TYPE G) (EXTR (G ELEM 'TYPE') 1);") == "3 MAILLAGE POI1"
+    assert warned("$base TASS;").contains("TASS")
+    for bad in ["TASS 3;", "TASS L 'NOPE';", "TASS A;"] { assert kind("$base $bad") == "TYPE" }
+    assert play("G = TASS; MESS (NBEL G);") == "0"
+}
+
+// -------------------------------------------------------------------- BRUI
+
+/// Mean and standard deviation of the list X.
+const SPREAD: str = "N = DIME X; M = (SOMM X) / N; Y = X - M; MESS M (((SOMM (Y * Y)) / N) ** 0.5);"
+
+test "BRUI draws the law it is asked for" {
+    let n: u64 = 40000
+    // Five standard errors, on a series that is the same at each run.
+    let e = 5.0 / n.to_f64().sqrt()
+    let gauss = numbers("X = BRUI 'BLAN' 'GAUS' 10. 2. $n; $SPREAD")
+    assert (gauss[0] - 10.0).abs() < 2.0 * e && (gauss[1] - 2.0).abs() < 2.0 * e
+    let even = numbers("X = BRUI 'BLAN' 'UNIF' 1. 3. $n; $SPREAD MESS (MINI X) (MAXI X);")
+    assert (even[0] - 1.0).abs() < 3.0 * e && (even[1] - 1.7320508075688772).abs() < 3.0 * e
+    assert even[2] >= -2.0 && even[2] < -1.99 && even[3] <= 4.0 && even[3] > 3.99
+    // The mean given is not used: an exponential law has the mean of its spread.
+    let falling = numbers("X = BRUI 'BLAN' 'EXPO' 77. 3. $n; $SPREAD MESS (MINI X);")
+    assert (falling[0] - 3.0).abs() < 3.0 * e && (falling[1] - 3.0).abs() < 6.0 * e && falling[2] > 0.0
+}
+
+test "BRUI 'POIS' counts, for small and large means" {
+    let n: u64 = 20000
+    for mean in [1u64, 29, 30, 200] {
+        let got = numbers("X = 1. * (BRUI 'BLAN' 'POIS' $mean $n); $SPREAD MESS (MINI X);")
+        let m = mean.to_f64()
+        let e = 5.0 * (m / n.to_f64()).sqrt()
+        assert (got[0] - m).abs() < e && (got[1] - m.sqrt()).abs() < e && got[2] >= 0.0
+    }
+    assert play("X = BRUI 'BLAN' 'POIS' 0 3; MESS (TYPE X) (EXTR X 1) (EXTR X 3);") == "LISTENTI 0 0"
+}
+
+test "BRUI is the same at each run, distinct at each call, and skips terms" {
+    let two = "X = BRUI 'BLAN' 'GAUS' 0. 1. 4; Y = BRUI 'BLAN' 'GAUS' 0. 1. 4; LIST X; LIST Y;"
+    assert play(two) == play(two)
+    assert play("X = BRUI 'BLAN' 'GAUS' 0. 1. 4; LIST X;") != play("X = BRUI 'BLAN' 'GAUS' 0. 1. 4; Y = BRUI 'BLAN' 'GAUS' 0. 1. 4; LIST Y;")
+    // Skipping four terms is having drawn four, whatever the law.
+    for law in ["'GAUS' 0. 1. 4", "'UNIF' 0. 1. 4", "'POIS' 40 4"] {
+        assert play("Y = BRUI 'BLAN' $law; X = BRUI 'BLAN' 'GAUS' 0. 1. 3; LIST X;") == play("X = BRUI 'BLAN' 'GAUS' 0. 1. 3 4; LIST X;")
+    }
+    // A refused call draws nothing.
+    assert play("OPTI ERRE IGNO; X = BRUI 'BLAN' 'GAUS' 0. -1. 4; X = BRUI 'BLAN' 'GAUS' 0. 1. 2; MESS (EXTR X 1);").ends_with(play("X = BRUI 'BLAN' 'GAUS' 0. 1. 2; MESS (EXTR X 1);"))
+}
+
+test "BRUI fills a curve or a mesh" {
+    assert play("T = PROG 0. 1. 2.; E = BRUI 'BLAN' 'UNIF' 5. 0. T 'VERT'; X = EXTR E 'ORDO'; MESS (TYPE E) (MINI X) (MAXI X);") == "EVOLUTIO 5.00000000000000E+00 5.00000000000000E+00"
+    assert gives("$FIELD F = BRUI 'BLAN' 'UNIF' 5. 0. L; ${at_all("F", "SCAL")}", [5.0, 5.0, 5.0], 0.0)
+    assert kind("T = PROG 0. 1.; E = BRUI 'BLAN' 'GAUS' 0. 1. T 'NOPE';") == "VALEUR"
+}
+
+test "BRUI refuses what no law allows" {
+    for bad in ["'GAUS' 0. -1. 3", "'UNIF' 0. -1. 3", "'GAUS' 0. 1. 0", "'GAUS' 0. 1. -3", "'GAUS' 0. 1. 3 -1", "'POIS' -1 3", "'GAUS' 1.7E308 1.7E308 100"] { assert kind("X = BRUI 'BLAN' $bad;") == "VALEUR" }
+    for bad in ["'GAUS' 0. 1. 10000001", "'POIS' 3 10000001", "'POIS' 1000000001 3"] { assert kind("X = BRUI 'BLAN' $bad;") == "LIMITE" }
+    for bad in ["'GAUS' 0.", "'GAUS' 'a' 1. 3", "'POIS' 1.5 3", "'GAUS' 0. 1. 3 'VERT'"] { assert kind("X = BRUI 'BLAN' $bad;") == "TYPE" }
+    assert kind("X = BRUI 'ROSE' 'GAUS' 0. 1. 3;") == "TYPE"
+    assert kind("X = BRUI 'BLAN' 'CAUC' 0. 1. 3;") == "NON SUPPORTE"
+}
