@@ -1,0 +1,37 @@
+* Transformations, contours, enveloppes et maillage libre d'une plaque trouee.
+* ATTENDU volumes = 24 0
+* ATTENDU peau = 52 0
+* ATTENDU cote = 4 0
+* ATTENDU tourne = 2. 1E-14
+* ATTENDU commun = 4 0
+* ATTENDU reste = 20 0
+* ATTENDU resultante = 15. 1E-12
+OPTI DIME 3 ELEM CUB8 ;
+A = 0. 0. 0. ; B = 1. 0. 0. ; C = 0. 1. 0. ;
+L = DROI 4 A B ;
+S = L TRAN 3 (0. 1. 0.) ;
+V = S VOLU 2 'TRAN' (0. 0. 1.) ;
+MESS 'volumes =' (NBEL V) ;
+E = ENVE V ; K = CONT S ;
+MESS 'peau =' (NBEL E) ;
+MESS 'cote =' (NBEL (COTE 3 S)) ;
+T = L TOUR 90. A (0. 0. 1.) ; H = T HOMO 2. A ;
+MESS 'tourne =' (MAXI (COOR 2 H)) ;
+Y = L SYME 'PLAN' A B (0. 0. 1.) ;
+ELIM 1.E-6 (Y ET L) ;
+MESS 'commun =' (NBEL (Y INTE K)) ;
+R = S ROTA 2 45. (2. 0. 0.) (2. 1. 0.) ;
+G = L REGL 2 (L PLUS (0. 0. 1.)) ;
+DEPL G 'PLUS' (0. 0. 3.) ;
+MESS 'reste =' ((NBEL (E DIFF S)) / 2) ;
+OPTI DIME 2 ELEM TRI6 ;
+A = 0. 0. ; B = 4. 0. ; C = 4. 4. ; D1 = 0. 4. ;
+P = 1. 1. ; Q = 2. 1. ; T = 2. 2. ; U = 1. 2. ;
+EXT = (DROI 6 A B) ET (DROI 6 B C) ET (DROI 6 C D1) ET (DROI 6 D1 A) ;
+TROU = (DROI 2 P Q) ET (DROI 2 Q T) ET (DROI 2 T U) ET (DROI 2 U P) ;
+PL = SURF (EXT ET TROU) 'PLANE' ;
+OPTI DIME 3 ;
+VO = PL VOLU 1 'TRAN' (0. 0. 1.) ;
+F = PRES 'MASS' (MODE VO MECANIQUE ELASTIQUE) 1. PL ;
+MESS 'resultante =' (MAXI (EXCO 'FZ' (RESU F))) ;
+FIN ;

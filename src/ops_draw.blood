@@ -1,0 +1,739 @@
+/// `DEFO`, `TRAC` and `DESS`: deformed shapes, and SVG drawings written under
+/// `--out-dir` once a script asks for them with `OPTI 'TRAC' 'SVG'`.
+namespace run
+
+/// A mesh drawn at given places: what `DEFO` builds, one layer per mesh.
+pub struct Layer {
+    pub mesh: mesh.Mesh
+    /// Its points and where each one stands.
+    pub nodes: Vec<u64>
+    pub at: Vec<mesh.Vec3>
+    pub color: str
+}
+
+/// What `VECT` builds: one arrow per point, drawn `scale` times its vector.
+pub struct Arrows {
+    pub comps: Vec<str>
+    pub nodes: Vec<u64>
+    pub values: Vec<mesh.Vec3>
+    pub scale: f64
+    pub color: str
+}
+
+/// A component name as it is compared with the field's: `'fx '` is `FX`.
+priv fn component(word: str) -> str { std.text.ascii_upper_str(word).trim().clone() }
+
+/// Names of the displacements, or forces, along each axis; in revolution the
+/// first is the radius.
+priv fn Machine.axis_names(m: Machine, forces: bool) -> [str; 3] {
+    match (m.settings.plane == .Axis, forces) {
+        (true, true) => ["FR", "FZ", ""],
+        (true, false) => ["UR", "UZ", ""],
+        (false, true) => ["FX", "FY", "FZ"],
+        (false, false) => ["UX", "UY", "UZ"],
+    }
+}
+
+/// `VECT chpoint (scale) ('FORC' | 'DEPL' | LISTMOTS | comp1 comp2 (comp3)) (colour)`.
+/// A component of `'FORC'` or `'DEPL'` the field does not hold is zero.
+pub fn Machine.vectors(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let f = a.nodal()?
+    let dim = m.dimension()?
+    let scale = a.opt_real() ?? 1.0
+    if !scale.is_finite() { fail a.error(.Value, "echelle non finie") }
+    let comps: Vec<str> = (a.opt_words() ?? []).map { w => component(w) }
+    let color = "DEFA"
+    let family = false
+    while a.opt_word() is .Some(w) {
+        let name = syntax.four(std.text.ascii_upper_str(w))
+        if name is "FORC" | "DEPL" {
+            if !comps.is_empty() { fail a.error(.Type, "composantes donnees deux fois") }
+            let all = m.axis_names(name == "FORC")
+            for k in 0..dim { comps.push(all[k].clone()) }
+            family = true
+        } else if ink(name) is .Some(_) {
+            color = name
+        } else {
+            if family { fail a.error(.Type, "composantes donnees deux fois") }
+            comps.push(component(w))
+        }
+    }
+    if comps.len() < 2 && !(family && comps.len() == 1) || comps.len() > 3 {
+        fail a.error(.Type, "'FORC', 'DEPL' ou deux a trois composantes attendus")
+    }
+    let nodes: Vec<u64> = []
+    let index: Map<u64, u64> = Map.new()
+    let values: Vec<mesh.Vec3> = []
+    let found = false
+    for k in 0..comps.len() {
+        let here = false
+        for part in f.parts {
+            if part.comp.trim() != comps[k] { continue }
+            here = true
+            for i in 0..part.nodes.len() {
+                let node = m.geo.rep(part.nodes[i])
+                if !index.contains(node) {
+                    index.insert(node, nodes.len())
+                    nodes.push(node)
+                    values.push(mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+                }
+                let v = part.values[i]
+                if !v.is_finite() { fail a.error(.Value, "valeur non finie dans le CHPOINT") }
+                let at = index.lookup(node) ?? 0
+                let old = values[at]
+                values[at] = mesh.Vec3 { x: if k == 0 { v } else { old.x }, y: if k == 1 { v } else { old.y }, z: if k == 2 { v } else { old.z } }
+            }
+        }
+        if here { found = true } else if !family { fail a.error(.Value, "composante '${comps[k]}' absente du CHPOINT") }
+    }
+    if !found { fail a.error(.Value, "aucune composante ${std.text.join(comps, ", ")} dans le CHPOINT") }
+    .Vectors([Arrows { comps, nodes, values, scale, color }])
+}
+
+/// Largest displacement over mesh size of a `DEFO` without a scale.
+const DEFORMATION: f64 = 0.1
+
+priv fn finite_point(p: mesh.Vec3) -> bool { p.x.is_finite() && p.y.is_finite() && p.z.is_finite() }
+
+/// Largest side of the box around the points.
+priv fn extent(at: Vec<mesh.Vec3>) -> f64 {
+    let size: f64 = 0.0
+    for axis in 0..3 {
+        let low = at[0].axis(axis)
+        let high = low
+        for p in at {
+            low = low.min(p.axis(axis))
+            high = high.max(p.axis(axis))
+        }
+        size = size.max(high - low)
+    }
+    size
+}
+
+/// `DEFO mesh chpoint (scale) (colour)`.
+pub fn Machine.deform(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let q = a.mesh()?
+    let u = a.nodal()?
+    let scale = a.opt_real()
+    let color = q.color.clone()
+    if a.opt_word() is .Some(w) {
+        color = syntax.four(std.text.ascii_upper_str(w))
+        if ink(color) is .None { fail a.error(.Unsupported, "couleur '$w'") }
+    }
+    let nodes = q.nodes(m.geo)
+    if nodes.is_empty() { fail a.error(.Value, "maillage vide") }
+    let dim = m.dimension()?
+    let comps = m.axis_names(false)
+    // One pass over the field: a search per node would not scale.
+    let found: Vec<Map<u64, f64>> = []
+    for k in 0..dim {
+        let values: Map<u64, f64> = Map.new()
+        for part in u.parts {
+            if part.comp == comps[k] {
+                for i in 0..part.nodes.len() { values.insert(m.geo.rep(part.nodes[i]), part.values[i]) }
+            }
+        }
+        found.push(values)
+    }
+    let base: Vec<mesh.Vec3> = []
+    let moves: Vec<mesh.Vec3> = []
+    let largest: f64 = 0.0
+    for node in nodes {
+        let d: Vec<f64> = [0.0, 0.0, 0.0]
+        for k in 0..dim {
+            let .Some(v) = found[k].lookup(node) else {
+                fail a.error(.Value, "composante de deplacement ${comps[k]} absente du CHPOINT au noeud ${node + 1}")
+            }
+            if !v.is_finite() { fail a.error(.Value, "deplacement non fini au noeud ${node + 1}") }
+            d[k] = v
+        }
+        let step = mesh.Vec3 { x: d[0], y: d[1], z: d[2] }
+        largest = largest.max(std.f64.max(d[0].abs(), std.f64.max(d[1].abs(), d[2].abs())))
+        base.push(m.geo.at(node))
+        moves.push(step)
+    }
+    let k = scale ?? automatic(extent(base), largest, moves)
+    if !k.is_finite() { fail a.error(.Value, "coefficient d'amplification non fini") }
+    let at: Vec<mesh.Vec3> = []
+    for i in 0..nodes.len() {
+        let p = base[i].plus(moves[i].times(k))
+        if !finite_point(p) { fail a.error(.Value, "deformee non finie : coefficient d'amplification $k trop grand") }
+        at.push(p)
+    }
+    .Deformed([Layer { mesh: q, nodes, at, color }])
+}
+
+/// The scale that shows the largest displacement as a tenth of the mesh.
+priv fn automatic(size: f64, largest: f64, moves: Vec<mesh.Vec3>) -> f64 {
+    if largest == 0.0 || size == 0.0 { return 1.0 }
+    // Norms in units of the largest component: their squares cannot overflow.
+    let longest: f64 = 0.0
+    for d in moves { longest = longest.max(d.times(1.0 / largest).norm()) }
+    DEFORMATION * size / (largest * longest)
+}
+
+/// The SVG colour of a Gibiane colour name.
+priv fn ink(color: str) -> Option<str> {
+    .Some(match color {
+        "DEFA" | "BLAN" | "NOIR" => "#000000",
+        "BLEU" => "#1f4fd8",
+        "ROUG" => "#d62020",
+        "ROSE" => "#d6409f",
+        "VERT" => "#188038",
+        "TURQ" => "#0b8f9c",
+        "JAUN" => "#b89000",
+        "GRIS" => "#777777",
+        "ORAN" => "#d96c00",
+        "VIOL" => "#6a2fb5",
+        _ => return .None,
+    })
+}
+
+/// Text made safe for XML: markup escaped, forbidden characters blanked.
+pub fn xml_text(text: str) -> str {
+    let plain = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if (code < 32 && code != 9) || code == 0xFFFE || code == 0xFFFF {
+            plain.push(" ")
+        } else if code == 38 {
+            plain.push("&amp;")
+        } else if code == 60 {
+            plain.push("&lt;")
+        } else if code == 62 {
+            plain.push("&gt;")
+        } else if code == 34 {
+            plain.push("&quot;")
+        } else if code == 39 {
+            plain.push("&apos;")
+        } else {
+            std.text.push_char(mut plain, c)
+        }
+    }
+    plain
+}
+
+const WIDTH: u64 = 800
+const HEIGHT: u64 = 600
+
+priv fn opening(title: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$WIDTH\" height=\"$HEIGHT\" viewBox=\"0 0 $WIDTH $HEIGHT\">\n")
+    out.push_str("<rect width=\"$WIDTH\" height=\"$HEIGHT\" fill=\"#ffffff\"/>\n")
+    if !title.is_empty() { label(mut out, 400.0, 28.0, "middle", 18, title) }
+    out
+}
+
+priv fn px(v: f64) -> str { format.fixed(v, 2) }
+
+priv fn label(mut out: std.bytes.Bytes, x: f64, y: f64, anchor: str, size: u64, text: str) {
+    out.push_str("<text x=\"${px(x)}\" y=\"${px(y)}\" text-anchor=\"$anchor\" font-family=\"sans-serif\" font-size=\"$size\">${xml_text(text)}</text>\n")
+}
+
+priv fn points_text(points: Vec<(f64, f64)>) -> str {
+    let words: Vec<str> = []
+    for (x, y) in points { words.push("${px(x)},${px(y)}") }
+    std.text.join(words, " ")
+}
+
+/// All the points stand within `least` of the first both ways: a polyline through
+/// them would not show.
+priv fn collapsed(points: Vec<(f64, f64)>, least: f64) -> bool {
+    let (x0, y0) = points[0]
+    for (x, y) in points {
+        if (x - x0).abs() >= least || (y - y0).abs() >= least { return false }
+    }
+    true
+}
+
+priv fn marker(mut out: std.bytes.Bytes, at: (f64, f64), radius: str, fill: str) {
+    let (x, y) = at
+    out.push_str("<circle cx=\"${px(x)}\" cy=\"${px(y)}\" r=\"$radius\" fill=\"$fill\"/>\n")
+}
+
+/// One thing to draw: a face, a line or a point of one layer.
+struct Piece {
+    /// 2 a face, 1 a line, 0 a point.
+    kind: u64
+    nodes: Vec<u64>
+    layer: u64
+    depth: f64
+    order: u64
+    /// The value of the element it belongs to, when elements are coloured.
+    value: Option<f64>
+}
+
+/// The faces, lines and points of a mesh, each element once. Of a volume only the
+/// outer faces are drawn: those that one element alone holds.
+priv fn pieces(g: mesh.Geometry, q: mesh.Mesh, layer: u64, shade: Option<Shade>, mut out: Vec<Piece>) {
+    let faces: Map<str, u64> = Map.new()
+    let outer: Vec<Vec<u64>> = []
+    let held: Vec<u64> = []
+    let owner: Vec<Option<f64>> = []
+    let seen: Set<str> = Set.new()
+    for p in q.parts {
+        let width = p.shape.size()
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * width, (e + 1) * width).map { id => g.rep(id) }
+            // `ELIM` may make two elements one: counted twice, its faces would cancel.
+            let element = mesh.signature(g, p.shape, ids)
+            if !seen.insert(element.clone()) { continue }
+            let value: Option<f64> = .None
+            if shade is .Some(s) && s.elements is .Some(values) { value = values.lookup(element) }
+            if p.shape.dim() == 3 {
+                for side in p.shape.sides() {
+                    let face = side.nodes.map { k => ids[k] }
+                    let key = mesh.signature(g, side.shape, face)
+                    match faces.lookup(key) {
+                        .Some(i) => held[i] += 1,
+                        .None => {
+                            faces.insert(key, outer.len())
+                            outer.push(face)
+                            held.push(1)
+                            owner.push(value)
+                        },
+                    }
+                }
+            } else {
+                // A quadratic line lists its middle between its ends already.
+                out.push(Piece { kind: p.shape.dim(), nodes: ids, layer, depth: 0.0, order: out.len(), value })
+            }
+        }
+    }
+    for i in 0..outer.len() {
+        if held[i] == 1 { out.push(Piece { kind: 2, nodes: outer[i].clone(), layer, depth: 0.0, order: out.len(), value: owner[i] }) }
+    }
+}
+
+/// Screen axes: right, up, and toward the viewer. Plane meshes are seen from
+/// above, volumes from the (1, 1, 1) corner.
+priv fn view(dim: u64, p: mesh.Vec3) -> (f64, f64, f64) {
+    if dim < 3 { return (p.x, p.y, 0.0) }
+    let right: f64 = 0.707_106_781_186_547_6
+    let up: f64 = 0.408_248_290_463_863
+    let toward: f64 = 0.577_350_269_189_625_8
+    ((p.y - p.x) * right, (2.0 * p.z - p.x - p.y) * up, (p.x + p.y + p.z) * toward)
+}
+
+/// Blue through green to red as `t` goes from 0 to 1.
+priv fn heat(t: f64) -> str {
+    let at = std.num.clamp(t, 0.0, 1.0) * 4.0
+    let step = std.num.min(at.floor().to_u64(), 3)
+    let f = at - step.to_f64()
+    let ramp: u64 = (f * 255.0).round().to_u64()
+    let (r, g, b): (u64, u64, u64) = match step {
+        0 => (0, ramp, 255),
+        1 => (0, 255, 255 - ramp),
+        2 => (ramp, 255, 0),
+        _ => (255, 255 - ramp, 0),
+    }
+    "rgb($r,$g,$b)"
+}
+
+/// The values of one component, to colour a drawing with: at points, or one per
+/// element, by its signature.
+struct Shade {
+    comp: str
+    values: Map<u64, f64>
+    elements: Option<Map<str, f64>> = .None
+    low: f64
+    high: f64
+}
+
+/// Where `value` stands between `low` and `high`, 0.5 when they are equal.
+priv fn fraction(value: f64, low: f64, high: f64) -> f64 {
+    if high > low { (value - low) / (high - low) } else { 0.5 }
+}
+
+priv fn legend(mut out: std.bytes.Bytes, shade: Shade) {
+    label(mut out, 745.0, 92.0, "middle", 14, shade.comp)
+    for i in 0..40 {
+        let y = 400.0 - 7.5 * (i + 1).to_f64()
+        out.push_str("<rect x=\"725.00\" y=\"${px(y)}\" width=\"16.00\" height=\"7.80\" fill=\"${heat((i.to_f64() + 0.5) / 40.0)}\"/>\n")
+    }
+    for i in 0..5 {
+        let t = i.to_f64() / 4.0
+        let value = shade.low * (1.0 - t) + shade.high * t
+        label(mut out, 746.0, 404.0 - 300.0 * t, "start", 10, format.exponent(value, 1, 2))
+    }
+}
+
+/// Longest head of an arrow, in pixels, and its opening as a fraction of it.
+const HEAD: f64 = 8.0
+const SPREAD: f64 = 0.4
+
+/// A shaft from `from` to `to` and its two barbs.
+priv fn arrow(mut out: std.bytes.Bytes, from: (f64, f64), to: (f64, f64), pen: str) {
+    let (x0, y0) = from
+    let (x1, y1) = to
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let length = (dx * dx + dy * dy).sqrt()
+    // Seen end on, an arrow is a dot.
+    if !(length >= 0.5) {
+        marker(mut out, from, "2.00", pen)
+        return
+    }
+    let head = std.f64.min(HEAD, 0.4 * length) / length
+    let bx = x1 - head * dx
+    let by = y1 - head * dy
+    let wx = -head * dy * SPREAD
+    let wy = head * dx * SPREAD
+    out.push_str("<path d=\"M ${px(x0)} ${px(y0)} L ${px(x1)} ${px(y1)} M ${px(bx + wx)} ${px(by + wy)} L ${px(x1)} ${px(y1)} L ${px(bx - wx)} ${px(by - wy)}\" fill=\"none\" stroke=\"$pen\" stroke-width=\"1.20\"/>\n")
+}
+
+/// The SVG of the layers, coloured by `shade` if given, with the arrows over
+/// them; `hidden` removes what stands behind.
+priv fn Machine.picture(m: Machine, layers: Vec<Layer>, arrows: Vec<Arrows>, dim: u64, title: str, hidden: bool, shade: Option<Shade>, a: Args) -> std.bytes.Bytes fails { fault.Fault } {
+    let drawn: Vec<Piece> = []
+    let screen: Vec<Map<u64, (f64, f64, f64)>> = []
+    let lowx = std.f64.MAX
+    let highx = -std.f64.MAX
+    let lowy = std.f64.MAX
+    let highy = -std.f64.MAX
+    for k in 0..layers.len() {
+        let l = layers[k].clone()
+        let places: Map<u64, (f64, f64, f64)> = Map.new()
+        for i in 0..l.nodes.len() {
+            let (x, y, z) = view(dim, l.at[i])
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() { fail a.error(.Value, "coordonnee non finie, dessin non ecrit") }
+            // `ELIM` may have merged the point since the shape was built.
+            places.insert(m.geo.rep(l.nodes[i]), (x, y, z))
+            lowx = lowx.min(x)
+            highx = highx.max(x)
+            lowy = lowy.min(y)
+            highy = highy.max(y)
+        }
+        screen.push(places)
+        pieces(m.geo, l.mesh, k, shade, mut drawn)
+    }
+    // Base and tip of each arrow, with its colour. A null vector draws none.
+    let shafts: Vec<(f64, f64, f64, f64, str)> = []
+    for set in arrows {
+        let pen: str = ink(set.color) ?? "#000000"
+        for i in 0..set.nodes.len() {
+            let v = set.values[i]
+            if v.x == 0.0 && v.y == 0.0 && v.z == 0.0 { continue }
+            let base = m.geo.at(set.nodes[i])
+            let (x0, y0, _) = view(dim, base)
+            let (x1, y1, _) = view(dim, base.plus(v.times(set.scale)))
+            if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) { fail a.error(.Value, "vecteur non fini, dessin non ecrit") }
+            lowx = lowx.min(x0).min(x1)
+            highx = highx.max(x0).max(x1)
+            lowy = lowy.min(y0).min(y1)
+            highy = highy.max(y0).max(y1)
+            shafts.push((x0, y0, x1, y1, pen.clone()))
+        }
+    }
+    if drawn.is_empty() && shafts.is_empty() { fail a.error(.Value, "maillage vide, rien a dessiner") }
+
+    // The frame leaves room for the title and, on the right, for the legend.
+    let width = highx - lowx
+    let height = highy - lowy
+    if !width.is_finite() || !height.is_finite() { fail a.error(.Value, "etendue du maillage non finie") }
+    let room: f64 = if shade is .Some(_) { 660.0 } else { 740.0 }
+    let size = std.f64.max(width / room, height / 520.0)
+    if size == 0.0 { size = 1.0 }
+    let left = 30.0 + 0.5 * (room - width / size)
+    let top = 50.0 + 0.5 * (520.0 - height / size)
+
+    if hidden || shade is .Some(_) {
+        for piece in mut drawn {
+            let sum: f64 = 0.0
+            for n in piece.nodes {
+                let (_, _, z) = screen[piece.layer].lookup(n) ?? (0.0, 0.0, 0.0)
+                sum += z / piece.nodes.len().to_f64()
+            }
+            piece.depth = sum
+        }
+        // Farthest first; lines and points lie over the faces at their depth.
+        drawn.sort_by { p, q => match p.depth.cmp(q.depth) {
+            .Equal => match q.kind.cmp(p.kind) { .Equal => p.order.cmp(q.order), other => other },
+            other => other,
+        } }
+    }
+
+    let out = opening(title)
+    for piece in drawn {
+        let places: Vec<(f64, f64)> = []
+        for n in piece.nodes {
+            let (x, y, _) = screen[piece.layer].lookup(n) ?? (lowx, lowy, 0.0)
+            places.push((left + (x - lowx) / size, top + (highy - y) / size))
+        }
+        let pen: str = ink(layers[piece.layer].color) ?? "#000000"
+        let tone: Option<str> = .None
+        if shade is .Some(s) && s.elements is .Some(_) {
+            if piece.value is .Some(v) { tone = .Some(heat(fraction(v, s.low, s.high))) }
+        } else if shade is .Some(s) {
+            let sum: f64 = 0.0
+            let known: u64 = 0
+            for n in piece.nodes {
+                if s.values.lookup(n) is .Some(v) {
+                    sum += v / piece.nodes.len().to_f64()
+                    known += 1
+                }
+            }
+            tone = .Some(if known == piece.nodes.len() { heat(fraction(sum, s.low, s.high)) } else { "#bbbbbb" })
+        }
+        match piece.kind {
+            2 => {
+                let fill: str = tone.clone() ?? (if hidden { "#ffffff" } else { "none" })
+                out.push_str("<polygon points=\"${points_text(places)}\" fill=\"$fill\" stroke=\"$pen\" stroke-width=\"0.80\" stroke-linejoin=\"round\"/>\n")
+            },
+            1 => {
+                let stroke: str = tone.clone() ?? pen.clone()
+                let weight = if tone is .Some(_) { "4.00" } else { "1.20" }
+                // Only a line of no length: a short one of a fine mesh stays a line.
+                if collapsed(places, 0.01) {
+                    marker(mut out, places[0], "3.00", stroke)
+                } else {
+                    out.push_str("<polyline points=\"${points_text(places)}\" fill=\"none\" stroke=\"$stroke\" stroke-width=\"$weight\"/>\n")
+                }
+            },
+            _ => marker(mut out, places[0], "3.00", tone.clone() ?? pen.clone()),
+        }
+    }
+    for (x0, y0, x1, y1, pen) in shafts {
+        arrow(mut out, (left + (x0 - lowx) / size, top + (highy - y0) / size), (left + (x1 - lowx) / size, top + (highy - y1) / size), pen)
+    }
+    if shade is .Some(s) { legend(mut out, s) }
+    out.push_str("</svg>\n")
+    out
+}
+
+/// The next drawing file: `<name>_001.svg`, then `_002`, and so on.
+priv fn Machine.next_drawing(mut m: Machine, document: std.bytes.Bytes) needs { std.sys.Fs } fails { fault.Fault } {
+    if !m.out_name.is_empty() && names_directory(m.out_name) { fail fault.of(.Value, "SORTIE : '${m.out_name}' ne nomme pas un fichier") }
+    let base = if m.out_name.is_empty() { "trace" } else { stem(m.out_name) }
+    let number = m.drawings + 1
+    let pad = if number < 10 { "00" } else if number < 100 { "0" } else { "" }
+    write_output(m.out_dir, "${base}_$pad$number.svg", document.view_of())?
+    m.drawings = number
+}
+
+/// Colours the elements of the layers by the mean of the one component of `f`.
+priv fn Machine.element_shade(m: Machine, f: fem.ElementField, layers: Vec<Layer>, a: Args) -> Shade fails { fault.Fault } {
+    let comps: Vec<str> = []
+    for z in f.zones { for c in z.comps { if !comps.contains(c) { comps.push(c.clone()) } } }
+    if comps.len() != 1 {
+        fail a.error(.Value, "MCHAML a ${comps.len()} composantes (${std.text.join(comps, ", ")}) : en extraire une seule avec EXCO")
+    }
+    let values: Map<str, f64> = Map.new()
+    for z in f.zones {
+        if z.comps.len() != 1 { fail a.error(.Value, "MCHAML : composante '${comps[0]}' en double") }
+        let width = z.part.shape.size()
+        for e in 0..z.part.count() {
+            let first = z.value(e, 0, 0)
+            let mean = 0.0
+            let flat = true
+            for p in 0..z.points {
+                let v = z.value(e, p, 0)
+                if !v.is_finite() { fail a.error(.Value, "valeur non finie dans le MCHAML") }
+                mean += v / z.points.to_f64()
+                if v != first { flat = false }
+            }
+            // A uniform element keeps its value: rounding the mean would colour noise.
+            if flat { mean = first }
+            let key = mesh.signature(m.geo, z.part.shape, z.part.conn.slice(e * width, (e + 1) * width).map { id => id })
+            if values.lookup(key) is .Some(other) && other != mean { fail a.error(.Value, "MCHAML : deux valeurs sur un meme element") }
+            values.insert(key, mean)
+        }
+    }
+    let low = std.f64.MAX
+    let high = -std.f64.MAX
+    for l in layers {
+        for p in l.mesh.parts {
+            let width = p.shape.size()
+            for e in 0..p.count() {
+                let key = mesh.signature(m.geo, p.shape, p.conn.slice(e * width, (e + 1) * width).map { id => id })
+                if values.lookup(key) is .Some(v) {
+                    low = low.min(v)
+                    high = high.max(v)
+                }
+            }
+        }
+    }
+    if low > high { fail a.error(.Value, "le MCHAML n'a aucun element du maillage dessine") }
+    if !(high - low).is_finite() { fail a.error(.Value, "etendue des valeurs non finie") }
+    Shade { comp: comps[0].clone(), values: Map.new(), elements: .Some(values), low, high }
+}
+
+/// `TRAC (eye) ('CACH' | 'FACE') mesh | deformed | vectors ... (chpoint | mchaml model)
+/// ('SECT' p1 p2 p3) ('TITR' title)`: one drawing, or one per component of the
+/// CHPOINT. An MCHAML of one component colours each element of its model, on the
+/// deformed shape when one is given. The eye and the section are not applied.
+pub fn Machine.draw_mesh(mut m: Machine, mut a: Args) needs { std.sys.Stdio, std.sys.Fs } fails { fault.Fault } {
+    let title = m.title.clone()
+    let hidden = false
+    let layers: Vec<Layer> = []
+    let fields: Vec<fem.NodalField> = []
+    let arrows: Vec<Arrows> = []
+    let element: Option<fem.ElementField> = .None
+    let model: Option<fem.Model> = .None
+    let deformed = false
+    while !a.items.is_empty() {
+        match a.any()? {
+            .Mesh(q) => {
+                let nodes = q.nodes(m.geo)
+                let at = nodes.map { n => m.geo.at(n) }
+                let color = q.color.clone()
+                layers.push(Layer { mesh: q, nodes, at, color })
+            },
+            .Deformed(more) => {
+                deformed = true
+                for l in more { layers.push(l.clone()) }
+            },
+            .Element(f) => {
+                if element is .Some(_) { fail a.error(.Unsupported, "plusieurs MCHAML dans un meme TRAC") }
+                element = .Some(f)
+            },
+            .Model(q) => {
+                if model is .Some(_) { fail a.error(.Unsupported, "plusieurs MMODEL dans un meme TRAC") }
+                model = .Some(q)
+            },
+            .Nodal(f) => fields.push(f),
+            .Vectors(sets) => { for s in sets { arrows.push(s.clone()) } },
+            .Point(_) => std.sys.Stdio.eprintln("note : TRAC, point de vue ignore (vue isometrique fixe)"),
+            .Word(w) => match syntax.four(std.text.ascii_upper_str(w).trim().clone()) {
+                "CACH" | "FACE" => hidden = true,
+                "SECT" => {
+                    for _ in 0..3 { let _ = a.point()? }
+                    std.sys.Stdio.eprintln("note : TRAC, coupe 'SECT' non appliquee (maillage entier dessine)")
+                },
+                "TITR" => title = a.any()?.brief(),
+                _ => fail a.error(.Unsupported, "option '$w'"),
+            },
+            v => fail a.error(.Unsupported, "dessin d'un ${v.type_name()}"),
+        }
+    }
+    let painted: Option<fem.ElementField> = .None
+    if element is .Some(f) {
+        let .Some(q) = model else { fail a.error(.Type, "MMODEL attendu avec le MCHAML") }
+        if !fields.is_empty() { fail a.error(.Unsupported, "CHPOINT et MCHAML dans un meme TRAC") }
+        let parts = q.zones.map { z => z.part.clone() }
+        let on = f.restricted(m.geo, parts)?
+        if on.zones.is_empty() { fail a.error(.Value, "le MCHAML n'a aucun element du MMODEL") }
+        painted = .Some(on)
+        // Without a deformed shape the model is drawn where it stands, under the meshes.
+        if !deformed {
+            let whole = mesh.empty("DEFA")
+            whole.parts = parts
+            let nodes = whole.nodes(m.geo)
+            let at = nodes.map { n => m.geo.at(n) }
+            let under: Vec<Layer> = [Layer { mesh: whole, nodes, at, color: "DEFA" }]
+            for l in layers { under.push(l.clone()) }
+            layers = under
+        }
+    } else if model is .Some(_) { fail a.error(.Unsupported, "dessin d'un MMODEL sans MCHAML") }
+    if layers.is_empty() && arrows.is_empty() { fail a.error(.Type, "MAILLAGE, deformee ou VECTEUR attendu") }
+    if fields.len() > 1 { fail a.error(.Unsupported, "plusieurs CHPOINT dans un meme TRAC") }
+    let dim = m.dimension()?
+    let documents: Vec<std.bytes.Bytes> = []
+    if painted is .Some(f) {
+        let shade = m.element_shade(f, layers, a)?
+        documents.push(m.picture(layers, arrows, dim, title, hidden, .Some(shade), a)?)
+    } else if fields.is_empty() {
+        documents.push(m.picture(layers, arrows, dim, title, hidden, .None, a)?)
+    } else {
+        for part in fields[0].parts {
+            let values: Map<u64, f64> = Map.new()
+            for i in 0..part.nodes.len() { values.insert(m.geo.rep(part.nodes[i]), part.values[i]) }
+            let low = std.f64.MAX
+            let high = -std.f64.MAX
+            for l in layers {
+                for n in l.nodes {
+                    if values.lookup(m.geo.rep(n)) is .Some(v) {
+                        if !v.is_finite() { fail a.error(.Value, "valeur non finie dans le CHPOINT") }
+                        low = low.min(v)
+                        high = high.max(v)
+                    }
+                }
+            }
+            if low > high { fail a.error(.Value, "le CHPOINT n'a aucun noeud du maillage") }
+            if !(high - low).is_finite() { fail a.error(.Value, "etendue des valeurs non finie") }
+            let shade = Shade { comp: part.comp.clone(), values, low, high }
+            documents.push(m.picture(layers, arrows, dim, title, hidden, .Some(shade), a)?)
+        }
+        if documents.is_empty() { fail a.error(.Value, "CHPOINT vide") }
+    }
+    for d in documents { m.next_drawing(d)? }
+}
+
+/// The range of one axis, widened around a single value.
+priv fn range(values: Vec<f64>, a: Args) -> (f64, f64) fails { fault.Fault } {
+    let low = values[0]
+    let high = low
+    for v in values {
+        if !v.is_finite() { fail a.error(.Value, "valeur non finie, dessin non ecrit") }
+        low = low.min(v)
+        high = high.max(v)
+    }
+    if low == high {
+        let half = if low == 0.0 { 1.0 } else { 0.5 * low.abs() }
+        low -= half
+        high += half
+    }
+    if !(high - low).is_finite() { fail a.error(.Value, "etendue des valeurs non finie") }
+    (low, high)
+}
+
+/// `DESS evolution ... ('TITR' title) ('TITX' label) ('TITY' label)`.
+pub fn Machine.draw_curves(mut m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let title = m.title.clone()
+    let xlabel: Option<str> = .None
+    let ylabel: Option<str> = .None
+    let curves: Vec<curve.Curve> = []
+    while !a.items.is_empty() {
+        match a.any()? {
+            .Evolution(e) => { for c in e.curves { curves.push(c.clone()) } },
+            .Word(w) => match syntax.four(std.text.ascii_upper_str(w).trim().clone()) {
+                "TITR" => title = a.any()?.brief(),
+                "TITX" => xlabel = .Some(a.any()?.brief()),
+                "TITY" => ylabel = .Some(a.any()?.brief()),
+                _ => fail a.error(.Unsupported, "option '$w'"),
+            },
+            v => fail a.error(.Unsupported, "dessin d'un ${v.type_name()}"),
+        }
+    }
+    let all_x: Vec<f64> = []
+    let all_y: Vec<f64> = []
+    for c in curves {
+        all_x.append_copy(c.xs.values)
+        all_y.append_copy(c.ys.values)
+    }
+    if all_x.is_empty() || all_y.is_empty() { fail a.error(.Type, "EVOLUTIO non vide attendue") }
+    let (lowx, highx) = range(all_x, a)?
+    let (lowy, highy) = range(all_y, a)?
+
+    let out = opening(title)
+    out.push_str("<path d=\"M 100.00 50.00 L 100.00 520.00 L 760.00 520.00\" fill=\"none\" stroke=\"#000000\" stroke-width=\"1.00\"/>\n")
+    for i in 0..5 {
+        let t = i.to_f64() / 4.0
+        let x = 100.0 + 660.0 * t
+        let y = 520.0 - 470.0 * t
+        out.push_str("<path d=\"M ${px(x)} 520.00 L ${px(x)} 526.00 M 94.00 ${px(y)} L 100.00 ${px(y)}\" stroke=\"#000000\" stroke-width=\"1.00\"/>\n")
+        label(mut out, x, 542.0, "middle", 11, format.exponent(lowx * (1.0 - t) + highx * t, 1, 3))
+        label(mut out, 90.0, y + 4.0, "end", 11, format.exponent(lowy * (1.0 - t) + highy * t, 1, 3))
+    }
+    for c in curves {
+        let places: Vec<(f64, f64)> = []
+        for i in 0..c.xs.len() {
+            places.push((100.0 + 660.0 * fraction(c.xs.values[i], lowx, highx), 520.0 - 470.0 * fraction(c.ys.values[i], lowy, highy)))
+        }
+        let pen: str = ink(c.color) ?? "#000000"
+        // One point, or all within a pixel: a marker, since no line would show.
+        if !places.is_empty() && collapsed(places, 1.0) {
+            marker(mut out, places[0], "3.50", pen)
+        } else {
+            out.push_str("<polyline points=\"${points_text(places)}\" fill=\"none\" stroke=\"$pen\" stroke-width=\"1.50\"/>\n")
+        }
+    }
+    let xname = xlabel ?? curves[0].x_name.clone()
+    let yname = ylabel ?? curves[0].y_name.clone()
+    if !xname.is_empty() { label(mut out, 430.0, 575.0, "middle", 13, xname) }
+    if !yname.is_empty() {
+        out.push_str("<text x=\"22.00\" y=\"285.00\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" transform=\"rotate(-90 22 285)\">${xml_text(yname)}</text>\n")
+    }
+    out.push_str("</svg>\n")
+    m.next_drawing(out)?
+}

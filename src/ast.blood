@@ -1,0 +1,60 @@
+/// Syntax tree of a Gibiane script.
+namespace syntax
+
+pub enum Expr {
+    Int(i64)
+    Real(algebra.Number)
+    Text(str)
+    Name(str)
+    /// `T . key`
+    Index { table: Box<Expr>, key: Box<Expr> }
+    Binary { op: Infix, left: Box<Expr>, right: Box<Expr> }
+    Negate(Box<Expr>)
+    /// A sequence of operands: an operator call, a procedure call, or point coordinates.
+    Sequence(Vec<Expr>)
+}
+
+pub enum Target {
+    Variable(str)
+    Entry { table: Expr, key: Expr }
+}
+
+/// One `NAME*TYPE` (mandatory) or `NAME/TYPE` (optional) procedure argument.
+pub struct Param {
+    pub name: str
+    pub type_name: Option<str>
+    pub optional: bool
+}
+
+pub enum Stmt {
+    Assign { targets: Vec<Target>, value: Expr }
+    Run(Expr)
+    If { cond: Expr, then: Vec<Line>, orelse: Vec<Line> }
+    Repeat { label: str, count: Option<Expr>, body: Vec<Line> }
+    /// Leaves the labelled loop, or the procedure of that name.
+    Quit(Option<str>)
+    Iterate(Option<str>)
+    /// `ARGU`: binds pending procedure arguments.
+    Bind(Vec<Param>)
+    /// `RESPRO`: adds procedure results without returning.
+    Yield(Vec<Expr>)
+    /// `DEBPROC`: makes `Program.procs[index]` callable.
+    Define(u64)
+    End
+}
+
+pub struct Line {
+    pub line: u64
+    pub stmt: Stmt
+}
+
+/// The formal parameters and the `FINPROC` results are the first and last lines of `body`.
+pub struct Procedure {
+    pub name: str
+    pub body: Vec<Line>
+}
+
+pub struct Program {
+    pub main: Vec<Line>
+    pub procs: Vec<Procedure>
+}

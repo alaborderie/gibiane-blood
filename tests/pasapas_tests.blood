@@ -1,0 +1,490 @@
+/// `PASAPAS`: transient conduction and elastoplastic histories.
+namespace pasapas_tests
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+/// The kind of error that stops a script, or nothing.
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        let scale = if want[i] == 0.0 { largest } else { want[i].abs() }
+        if !((got[i] - want[i]).abs() <= tol * scale) { return false }
+    }
+    true
+}
+
+/// One very conductive cell cooled through its end: a single time constant 2.
+const CELL: str = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; M = MODE L THERMIQUE; W = MODE (MANU POI1 B) THERMIQUE CONVECTION; TAB = TABL; TAB . MODELE = M ET W; TAB . CARACTERISTIQUES = (MATE M K 1.E9 RHO 2. C 3.) ET (MATE W H 3.); ONE = EVOL MANU T (PROG 0. 100.) F (PROG 1. 1.); TE = MANU CHPO B 1 T 10.; TAB . CHARGEMENT = CHAR TECO TE ONE; TAB . TEMPERATURES = TABL; TAB . TEMPERATURES . 0 = MANU CHPO L 1 T 50.; "
+
+test "cooling: the theta scheme step by step" {
+    // Each step of 0.5 multiplies the gap of 40 by (1 - (1 - theta) / 4) / (1 + theta / 4).
+    let schemes: Vec<(str, f64)> = [("", 0.875 / 1.125), ("TAB . RELAXATION_THETA = 1.;", 0.8), ("TAB . RELAXATION_THETA = 0.75;", 0.9375 / 1.1875)]
+    for (word, factor) in schemes {
+        let got = numbers("$CELL $word TAB . TEMPS_CALCULES = PROG 0. PAS 0.5 2.; PASAPAS TAB; T = TAB . TEMPERATURES; MESS (EXTR (T . 1) 'T' A) (EXTR (T . 4) 'T' A) (EXTR (T . 0) 'T' A) (TAB . TEMPS . 4) (DIME T);")
+        assert agree(got, [10.0 + 40.0 * factor, 10.0 + 40.0 * factor.pow(4.0), 50.0, 2.0, 5.0], 1.0e-7)
+    }
+    // Steps of different lengths, and a wall that warms with time.
+    let got = numbers("$CELL TAB . TEMPS_CALCULES = PROG 0. 0.5 1.5; PASAPAS TAB; MESS (EXTR (TAB . TEMPERATURES . 2) T B);")
+    assert agree(got, [10.0 + 40.0 * (0.875 / 1.125) * (0.75 / 1.25)], 1.0e-7)
+    let ramp = numbers("$CELL TAB . CHARGEMENT = CHAR TECO TE (EVOL MANU T (PROG 0. 1.) F (PROG 1. 2.)); TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; MESS (EXTR (TAB . TEMPERATURES . 1) T B);")
+    // 6 (T1 - 50) + 3 (T1 + 50) / 2 = 3 * 15
+    assert agree(ramp, [(300.0 - 75.0 + 45.0) / 7.5], 1.0e-7)
+}
+
+test "heat loads and imposed temperatures vary with time" {
+    // Insulated and heated: 6 dT/dt = 12 t, exact for a linear load.
+    let closed = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; V = 0. 1.; S = (DROI 2 A B) TRAN 2 V; M = MODE S THERMIQUE; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M K 5. RHO 2. C 3.; TAB . TEMPERATURES = TABL; TAB . TEMPERATURES . 0 = MANU CHPO S 1 T 7.; UP = EVOL MANU T (PROG 0. 10.) F (PROG 0. 10.); "
+    assert agree(numbers("$closed TAB . CHARGEMENT = CHAR Q (SOUR M 12. S) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.5 3.; PASAPAS TAB; MESS (MAXI (TAB . TEMPERATURES . 6)) (MINI (TAB . TEMPERATURES . 6));"), [16.0, 16.0], 1.0e-11)
+    // Both ends follow t * 4 for a long time: a steady lag q x (1 - x) / (2 k), q = 24.
+    let held = numbers("$closed SA = S POIN DROI A V; SB = S POIN DROI B (1. 1.); BA = BLOQ T SA; BB = BLOQ T SB; TAB . BLOCAGES_THERMIQUES = BA ET BB; TAB . TEMPERATURES . 0 = MANU CHPO S 1 T 0.; TAB . CHARGEMENT = (CHAR TIMP (DEPI BA 4.) UP) ET (CHAR TIMP (DEPI BB 4.) UP); TAB . TEMPS_CALCULES = PROG 0. PAS 0.25 10.; PASAPAS TAB; T = TAB . TEMPERATURES . 40; MESS (EXTR T 'T' A) (EXTR T 'T' (S POIN PROC (0.5 0.)));")
+    assert agree(held, [40.0, 40.0 - 24.0 / 40.0], 1.0e-6)
+    // One side drops to 0 at once: 4 / pi exp(-(pi / 2)^2 t) at the other.
+    let sudden = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 40 A B; TAB = TABL; TAB . MODELE = MODE L THERMIQUE; TAB . CARACTERISTIQUES = MATE (TAB . MODELE) K 1. RHO 1. 'C' 1.; TAB . BLOCAGES_THERMIQUES = BLOQ T A; TAB . TEMPERATURES = TABL; TAB . TEMPERATURES . 0 = MANU CHPO L 1 T 1.; TAB . TEMPS_CALCULES = PROG 0. PAS 0.005 1.; PASAPAS TAB; MESS (EXTR (TAB . TEMPERATURES . 200) T B);")
+    assert agree(sudden, [4.0 / std.f64.PI * std.f64.exp(-std.f64.PI * std.f64.PI / 4.0)], 1.0e-3)
+    // Without loading nor support, nothing changes.
+    assert agree(numbers("$closed TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; MESS (MAXI (TAB . TEMPERATURES . 1));"), [7.0], 1.0e-12)
+}
+
+test "PASAPAS refuses incomplete or contradictory tables" {
+    let run = "TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB;"
+    assert failure("$CELL $run") == ""
+    for (change, kind) in [
+        ("OUBL TAB MODELE;", "VALEUR"), ("OUBL TAB CARACTERISTIQUES;", "VALEUR"), ("OUBL TAB CHARGEMENT;", "VALEUR"), ("OUBL TAB TEMPERATURES;", "VALEUR"),
+        ("OUBL (TAB . TEMPERATURES) 0;", "VALEUR"), ("TAB . MODELE = 3;", "TYPE"), ("TAB . CHARGEMENT = 3;", "TYPE"), ("TAB . RELAXATION_THETA = 0.2;", "VALEUR"),
+        ("TAB . GRANDS_DEPLACEMENTS = VRAI;", "NON SUPPORTE"), ("TAB . TEMPERATURES . 0 = MANU CHPO A 1 T 1.;", "VALEUR"), ("TAB . CHARGEMENT = CHAR MECA (FORC FX 1. B) ONE;", "TYPE"),
+        ("TAB . CARACTERISTIQUES = MATE M K 1. RHO 1. C 1.;", "VALEUR"), ("TAB . MODELE = M ET (MODE L MECANIQUE BARR);", "NON SUPPORTE"),
+        ("TAB . CARACTERISTIQUES = (MATE M K 1. RHO 0. C 1.) ET (MATE W H 1.);", "VALEUR"),
+    ] { assert failure("$CELL $change $run") == kind }
+    for (times, kind) in [("PROG 0. 0.", "VALEUR"), ("PROG 1. 0.", "VALEUR"), ("PROG", "VALEUR"), ("PROG 0. PAS 1. 200000.", "LIMITE"), ("LECT 0 1", "TYPE")] {
+        assert failure("$CELL TAB . TEMPS_CALCULES = $times; PASAPAS TAB;") == kind
+    }
+    assert failure("PASAPAS 3;") == "TYPE"
+    for bad in ["CHAR TECO ONE", "CHAR TECO TE", "CHAR ZZZ TE ONE", "CHAR TIMP TE ONE", "CHAR TECO TE (EVOL MANU T (PROG 0. 2. 1.) F (PROG 1. 1. 1.))"] { assert failure("$CELL X = $bad;") != "" }
+}
+
+/// Hardening: yield at 200 for a strain of 0.002, 300 at 0.012, 350 at 0.052.
+const CURVE: str = "TR = EVOL MANU EPS (PROG 0. 0.002 0.012 0.052) SIG (PROG 0. 200. 300. 350.); "
+const RAMP: str = "UP = EVOL MANU T (PROG 0. 1. 2. 3.) F (PROG 0. 1. 0. -1.); "
+
+/// A unit square or cube pulled along x, free to shrink sideways, as `TAB`.
+priv fn sample(options: str, law: str, material: str) -> str {
+    let space = options.contains("DIME 3")
+    let shape = if space { "OPTI $options; O = 0. 0. 0.; B = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 2 O B) TRAN 1 Y) TRAN 1 Z; G = V POIN PLAN O Y Z; H = V POIN PLAN B (B PLUS Y) (B PLUS Z); BY = (V POIN PLAN O B Z); BZ = (V POIN PLAN O B Y); K0 = (BLOQ UX G) ET (BLOQ UY BY) ET (BLOQ UZ BZ);" } else { "OPTI $options; O = 0. 0.; B = 1. 0.; Y = 0. 1.; V = (DROI 2 O B) TRAN 2 Y; G = V POIN DROI O Y; H = V POIN DROI B (1. 1.); K0 = (BLOQ UX G) ET (BLOQ UY (V POIN DROI O B));" }
+    "$shape BH = BLOQ UX H; $CURVE $RAMP M = MODE V MECANIQUE ELASTIQUE $law; C = MATE M YOUN 1.E5 $material; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = K0 ET BH; "
+}
+
+test "pulled solids follow the tension curve, unload and yield again" {
+    for options in ["DIME 3 ELEM QUA4", "DIME 3 ELEM QUA8", "DIME 3 ELEM TRI3", "DIME 2 ELEM QUA4 MODE PLAN CONT", "DIME 2 ELEM TRI6 MODE PLAN CONT", "DIME 2 ELEM QUA8 MODE PLAN CONT"] {
+        let pull = "${sample(options, "PLASTIQUE ISOTROPE", "NU 0.3 TRAC TR")} TAB . CHARGEMENT = CHAR DIMP (DEPI BH 0.032) UP; "
+        // Strain 0.032: stress 325, plastic strain 0.032 - 0.00325.
+        let got = numbers("$pull TAB . TEMPS_CALCULES = PROG 0. PAS 0.25 1.; PASAPAS TAB; S = TAB . CONTRAINTES . 4; MESS (MINI (EXCO S SMXX)) (MAXI (EXCO S SMXX)) (MAXI (EXCO (TAB . VARIABLES_INTERNES . 4) EPSE)) (MAXI (EXCO (TAB . DEFORMATIONS_INELASTIQUES . 4) EPYY)) (MAXI S ABS AVEC (MOTS SMYY SMZZ SMXY)); R = TAB . REACTIONS . 4; X = 0.; REPE I (NBNO H); X = X + (EXTR R FX (H POIN &I)); FIN I; MESS X;")
+        let plastic = 0.032 - 0.00325
+        assert got.len() == 6 && agree([got[0], got[1], got[2], got[3], got[5]], [325.0, 325.0, plastic, -0.5 * plastic, 325.0], 1.0e-7) && got[4] < 1.0e-5
+        // The same in one step. Then back to zero: 650 / E of elastic range is
+        // passed, so it yields in compression.
+        let back = numbers("$pull TAB . TEMPS_CALCULES = PROG 0. 1. 2.; PASAPAS TAB; MESS (MAXI (EXCO (TAB . CONTRAINTES . 1) SMXX)) (MAXI (EXCO (TAB . CONTRAINTES . 2) SMXX)) (MAXI (EXCO (TAB . VARIABLES_INTERNES . 2) EPSE));")
+        // dp satisfies 325 + E dp - E 0.032 = -(325 + H dp) on the slope 50 / 0.0395.
+        let slope = 50.0 / 0.0395
+        let dp = (3200.0 - 650.0) / (1.0e5 + slope)
+        assert plastic + dp > 0.0485 && agree(back, [325.0, -350.0, plastic + (3200.0 - 325.0 - 350.0) / 1.0e5], 1.0e-7)
+    }
+}
+
+test "plane strain is a slab held between two faces" {
+    let read = "TAB . CHARGEMENT = CHAR DIMP (DEPI BH 0.03) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.2 1.; PASAPAS TAB; S = TAB . CONTRAINTES . 5; MESS (MAXI (EXCO S SMXX)) (MAXI (EXCO S SMZZ)) (MAXI (EXCO (TAB . VARIABLES_INTERNES . 5) EPSE)) (MINI (TAB . DEPLACEMENTS . 5) AVEC UY);"
+    let flat = numbers("${sample("DIME 2 ELEM QUA4 MODE PLAN DEFO", "PLASTIQUE ISOTROPE", "NU 0.3 TRAC TR")} $read")
+    let slab = numbers("${sample("DIME 3 ELEM QUA4", "PLASTIQUE ISOTROPE", "NU 0.3 TRAC TR")} TAB . BLOCAGES_MECANIQUES = (BLOQ UX G) ET (BLOQ UY BY) ET (BLOQ UZ V) ET BH; $read")
+    assert flat.len() == 4 && agree(flat, slab, 1.0e-8)
+    // Nearly incompressible flow: the stress tends to 2 / sqrt(3) of the yield stress.
+    assert flat[0] > 1.14 * 300.0 && flat[1] > 0.45 * flat[0]
+}
+
+const BAR: str = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 4 A B; "
+
+test "bars: load control, reversal, collapse" {
+    let bar = "$BAR $CURVE $RAMP M = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; C = MATE M YOUN 1.E5 SECT 2. TRAC TR; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; "
+    let got = numbers("$bar TAB . CHARGEMENT = CHAR MECA (FORC FX 600. B) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.5 3.; PASAPAS TAB; REPE I 6; MESS (EXTR (TAB . DEPLACEMENTS . &I) UX B) (MAXI (TAB . VARIABLES_INTERNES . &I)) (EXTR (TAB . REACTIONS . &I) FX A); FIN I;")
+    // 150 elastic; 300 at strain 0.012; unloaded with 0.009 left; -300 just reaches yield.
+    assert agree(got, [0.003, 0.0, -300.0, 0.024, 0.009, -600.0, 0.021, 0.009, -300.0, 0.018, 0.009, 0.0, 0.015, 0.009, 300.0, 0.012, 0.009, 600.0], 1.0e-9)
+    // Beyond the last point of the curve, no equilibrium.
+    assert failure("$bar TAB . CHARGEMENT = CHAR MECA (FORC FX 720. B) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.5 1.; PASAPAS TAB;") is "VALEUR" | "MATRICE SINGULIERE"
+    // Nothing is written by a failed run.
+    assert numbers("$bar OPTI ERRE IGNO; TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . CHARGEMENT = CHAR MECA (FORC FX 1.E9 B) UP; X = 1; MESS (DIME TAB);") == [5.0]
+    // Imposed on a perfectly plastic bar, the end still finds its place.
+    let ideal = "TR = EVOL MANU (PROG 0. 0.002) (PROG 0. 200.); C = MATE M YOUN 1.E5 SECT 2. TRAC TR; TAB . CARACTERISTIQUES = C; BB = BLOQ UX B; TAB . BLOCAGES_MECANIQUES = (BLOQ UX A) ET BB; TAB . CHARGEMENT = CHAR DIMP (DEPI BB 0.1) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.1 1.;"
+    assert agree(numbers("$bar $ideal PASAPAS TAB; MESS (MINI (TAB . CONTRAINTES . 10)) (MINI (TAB . VARIABLES_INTERNES . 10));"), [400.0, 0.048], 1.0e-9)
+}
+
+test "heated between two walls, a bar yields in compression" {
+    let bar = "$BAR $CURVE UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); M = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; C = MATE M YOUN 1.E5 SECT 2. ALPH 1.E-4 TRAC TR; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = BLOQ UX (A ET B); TAB . CHARGEMENT = CHAR THER (MANU CHPO L 1 T 120.) UP; TAB . TEMPS_CALCULES = PROG 0. 0.1 1.; PASAPAS TAB;"
+    // Strains -0.0012 (elastic) and -0.012 (on the curve).
+    assert agree(numbers("$bar MESS (MAXI (TAB . CONTRAINTES . 1)) (MAXI (TAB . CONTRAINTES . 2)) (EXTR (TAB . REACTIONS . 2) FX A);"), [-240.0, -600.0, 600.0], 1.0e-9)
+}
+
+test "elastic models give the answer of RESO" {
+    let beam = "OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 1. 2. 2.; L = DROI 6 A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 2.E11 NU 0.25 SECT 1.E-2 INRY 2.E-6 INRZ 3.E-6 TORS 4.E-6; K0 = BLOQ DEPL ROTA A; F = FORC FX 900. B; U = RESO ((RIGI M C) ET K0) F; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = K0; TAB . CHARGEMENT = CHAR MECA F (EVOL MANU (PROG 0. 1.) (PROG 0. 2.)); TAB . TEMPS_CALCULES = PROG 0. 0.5 1.; PASAPAS TAB; W = TAB . DEPLACEMENTS . 2; S = SIGM M C U; Q = TAB . CONTRAINTES . 2;"
+    let got = numbers("$beam MESS (EXTR U UX B) (EXTR W UX B) (EXTR S MOMY 1 1 1) (EXTR Q MOMY 1 1 1) (EXTR S EFFZ 1 6 2) (EXTR Q EFFZ 1 6 2) (EXTR (TAB . REACTIONS . 2) FX A);")
+    assert got.len() == 7 && agree([got[1], got[3], got[5], got[6]], [2.0 * got[0], 2.0 * got[2], 2.0 * got[4], -1800.0], 1.0e-6)
+    let solid = numbers("${sample("DIME 2 ELEM QUA8 MODE PLAN DEFO", "", "NU 0.3")} TAB . BLOCAGES_MECANIQUES = BLOQ DEPL G; F = FORC FY 9. B; U = RESO ((RIGI M C) ET (BLOQ DEPL G)) F; TAB . CHARGEMENT = CHAR MECA F UP; TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; MESS (EXTR U UY B) (EXTR (TAB . DEPLACEMENTS . 1) UY B);")
+    assert solid.len() == 2 && agree([solid[1]], [solid[0]], 1.0e-10)
+}
+
+test "a bent plate spreads its plastic zone and stays balanced" {
+    for plane in ["CONT", "DEFO"] {
+        // A cantilever 10 x 1: first yield at F = 200 / 60, collapse near 1.5 times more for no hardening.
+        let got = numbers("OPTI DIME 2 ELEM QUA8 MODE PLAN $plane; A = 0. 0.; B = 10. 0.; Y = 0. 1.; V = (DROI 20 A B) TRAN 4 Y; G = V POIN DROI A Y; $CURVE UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); M = MODE V MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 NU 0.3 TRAC TR; TAB . BLOCAGES_MECANIQUES = BLOQ DEPL G; TAB . CHARGEMENT = CHAR MECA (FORC FY -5. (V POIN DROI B (10. 1.))) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.25 1.; PASAPAS TAB; R = RESU (TAB . REACTIONS . 4); MESS (MAXI R AVEC FY) (MAXI (TAB . VARIABLES_INTERNES . 1)) (MAXI (TAB . VARIABLES_INTERNES . 4)) (MINI (TAB . DEPLACEMENTS . 4) AVEC UY) (MINI (TAB . DEPLACEMENTS . 1) AVEC UY);")
+        assert got.len() == 5 && agree([got[0]], [5.0], 1.0e-7) && got[1] == 0.0 && got[2] > 5.0e-4
+        assert got[3] < 4.02 * got[4]
+    }
+}
+
+test "tension curves and plastic models are checked" {
+    let model = "$BAR M = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; "
+    for (xs, ys) in [("0.", "0."), ("0. 0.002", "1. 200."), ("0.001 0.002", "0. 200."), ("0. 0.002 0.002", "0. 200. 300."), ("0. 0.002 0.01", "0. 200. 100."), ("0. 0.002", "0. 0."), ("0. 0.003", "0. 200."), ("0. 0.002 0.003", "0. 200. 301."), ("0. -0.002", "0. -200.")] {
+        assert failure("$model C = MATE M YOUN 1.E5 TRAC (EVOL MANU (PROG $xs) (PROG $ys));") == "VALEUR"
+    }
+    assert failure("$model $CURVE C = MATE M YOUN 1.E5 TRAC TR TRAC TR;") == "VALEUR"
+    assert failure("$model C = MATE M YOUN 1.E5 TRAC 3.;") == "TYPE"
+    assert failure("$BAR $CURVE M = MODE L MECANIQUE BARR; C = MATE M YOUN 1.E5 TRAC TR;") == "TYPE"
+    assert failure("$BAR M = MODE L MECANIQUE PLASTIQUE BARR;") == "NON SUPPORTE"
+    assert failure("OPTI DIME 2; L = DROI 1 (0. 0.) (1. 0.); M = MODE L MECANIQUE PLASTIQUE ISOTROPE POUT;") == "NON SUPPORTE"
+    let table = "TAB = TABL; TAB . MODELE = M; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    assert failure("$model $table TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 SECT 1.; PASAPAS TAB;") == "VALEUR"
+    // A bar nobody holds or pulls stays still; pulled, it flies away.
+    assert failure("$BAR M = MODE L MECANIQUE BARR; $table OUBL TAB BLOCAGES_MECANIQUES; TAB . CARACTERISTIQUES = MATE M YOUN 1. SECT 1.; TAB . CHARGEMENT = CHAR MECA (FORC FX 1. B) (EVOL MANU (PROG 0. 1.) (PROG 0. 1.)); PASAPAS TAB;") == "MATRICE SINGULIERE"
+}
+
+test "a load on a support does not hide the forces out of balance" {
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; M = MODE L MECANIQUE BARR; TAB = TABL; TAB . MODELE = M; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; UP = EVOL MANU (PROG 0. 1. 2. 3.) (PROG 0. 1. 0. 0.); TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . CARACTERISTIQUES = MATE M YOUN 1. SECT 1.;"
+    let read = "PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . REACTIONS . 1) FX A);"
+    assert agree(numbers("$bar TAB . CHARGEMENT = CHAR MECA ((FORC FX 1. B) ET (FORC FX 1.E10 A)) UP; $read"), [1.0, -1.0e10 - 1.0], 1.0e-15)
+    // The same bar in extreme units.
+    for unit in ["1.E200", "1.E-200", "1.E300", "1.E-300"] {
+        let force = std.num.parse_f64(unit) catch { _ => 0.0 }
+        assert agree(numbers("$bar TAB . CARACTERISTIQUES = MATE M YOUN $unit SECT 1.; TAB . CHARGEMENT = CHAR MECA (FORC FX $unit B) UP; $read"), [1.0, -force], 1.0e-12)
+    }
+    // A small load after a large one, on the same node.
+    let late = "LATE = EVOL MANU (PROG 0. 2. 3.) (PROG 0. 0. 1.); TAB . TEMPS_CALCULES = PROG 0. 1. 2. 3.; TAB . CHARGEMENT = (CHAR MECA (FORC FX 1.E10 B) UP) ET (CHAR MECA (FORC FX 1. B) LATE); PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 3) UX B);"
+    assert agree(numbers("$bar $late"), [1.0], 1.0e-9)
+}
+
+test "plastic solids do not depend on the unit of stress" {
+    for options in ["DIME 3 ELEM QUA4", "DIME 2 ELEM QUA4 MODE PLAN CONT", "DIME 2 ELEM QUA4 MODE PLAN DEFO"] {
+        let base = "${sample(options, "PLASTIQUE ISOTROPE", "NU 0.3 TRAC TR")} TAB . CHARGEMENT = CHAR DIMP (DEPI BH 0.032) UP; TAB . TEMPS_CALCULES = PROG 0. 0.5 1.;"
+        let read = "PASAPAS TAB; MESS (MAXI (EXCO (TAB . VARIABLES_INTERNES . 2) EPSE)) (MINI (TAB . DEPLACEMENTS . 2) AVEC UY);"
+        let want = numbers("$base $read")
+        assert want.len() == 2 && want[0] > 0.02
+        for power in ["200", "-200"] {
+            let change = "TR = EVOL MANU (PROG 0. 0.002 0.012 0.052) (PROG 0. 200.E$power 300.E$power 350.E$power); TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 NU 0.3; TAB . CARACTERISTIQUES = MATE M YOUN (1.E5 * 1.E$power) NU 0.3 TRAC TR;"
+            assert agree(numbers("$base $change $read"), want, 1.0e-7)
+        }
+    }
+}
+
+test "two tension curves on one element are refused in either order" {
+    let bar = "$BAR $CURVE $RAMP M = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; TR2 = EVOL MANU (PROG 0. 0.002 0.052) (PROG 0. 200. 700.); E1 = MATE M YOUN 1.E5 SECT 1. TRAC TR; E2 = MATE M YOUN 1.E5 SECT 1. TRAC TR2; BB = BLOQ UX B; TAB = TABL; TAB . MODELE = M; TAB . BLOCAGES_MECANIQUES = (BLOQ UX A) ET BB; TAB . CHARGEMENT = CHAR DIMP (DEPI BB 0.05) UP; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    for (both, kind) in [("E1", ""), ("E2", ""), ("E1 ET E2", "VALEUR"), ("E2 ET E1", "VALEUR"), ("E1 + E2", "VALEUR")] {
+        assert failure("$bar TAB . CARACTERISTIQUES = $both; PASAPAS TAB;") == kind
+    }
+    // A second curve on part of the elements only.
+    let some = "$bar PM = MODE (L ELEM 1) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; E3 = MATE PM YOUN 1.E5 TRAC TR2;"
+    for both in ["E1 ET E3", "E3 ET E1"] { assert failure("$some TAB . CARACTERISTIQUES = $both; PASAPAS TAB;") == "VALEUR" }
+    // One curve per part of the model is fine, as is a separate section.
+    let parts = "$BAR $CURVE $RAMP P = POIN 4.; L2 = DROI 1 B P; M1 = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M2 = MODE L2 MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; TR2 = EVOL MANU (PROG 0. 0.002 0.052) (PROG 0. 200. 700.); TAB = TABL; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = (MATE M1 YOUN 1.E5 TRAC TR) ET (MATE M2 YOUN 1.E5 TRAC TR2) ET (CARA (M1 ET M2) SECT 1.); TAB . BLOCAGES_MECANIQUES = BLOQ UX A; TAB . CHARGEMENT = CHAR MECA (FORC FX 300. P) UP; TAB . TEMPS_CALCULES = PROG 0. 1.; PASAPAS TAB; U = TAB . DEPLACEMENTS . 1;"
+    assert agree(numbers("$parts MESS (EXTR U UX B) ((EXTR U UX P) - (EXTR U UX B));"), [0.024, 0.024], 1.0e-9)
+}
+
+test "a shorter thermal rerun leaves no time of the first run" {
+    let twice = "$CELL TAB . TEMPS_CALCULES = PROG 0. 0.5 1.; PASAPAS TAB; HELD = TAB . TEMPERATURES; TAB . TEMPS_CALCULES = PROG 0. 0.5; PASAPAS TAB; T = TAB . TEMPERATURES; "
+    assert agree(numbers("$twice MESS (DIME (TAB . TEMPS)) (DIME T) (DIME HELD) (EXTR (T . 0) 'T' A) (EXTR (T . 1) 'T' A);"), [2.0, 2.0, 2.0, 50.0, 10.0 + 40.0 * 0.875 / 1.125], 1.0e-7)
+    for key in ["3", "(3.5)", "VRAI"] { assert failure("$CELL TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . $key = 1; PASAPAS TAB;") == "NON SUPPORTE" }
+}
+
+test "no other part of the model excuses a bar loaded beyond its limit" {
+    // Perfect plasticity: 200 at most, 300 applied.
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 5.; D0 = POIN 6.; L1 = DROI 1 A B; M1 = MODE L1 MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; TR = EVOL MANU (PROG 0. 0.002) (PROG 0. 200.); E1 = MATE M1 YOUN 1.E5 SECT 1. TRAC TR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); BD = BLOQ UX D0; TAB = TABL; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    let apart = "$bar L2 = DROI 1 C D0; M2 = MODE L2 MECANIQUE ELASTIQUE BARR; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = E1 ET (MATE M2 YOUN 1.E16 SECT 1.); "
+    let read = "PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B);"
+    // A stiff bar between two supports, then one with a large load on a free end.
+    let held = "$apart TAB . BLOCAGES_MECANIQUES = (BLOQ UX (A ET C)) ET BD; TAB . CHARGEMENT = (CHAR DIMP (DEPI BD 1.) UP) ET "
+    let loaded = "$apart TAB . BLOCAGES_MECANIQUES = BLOQ UX (A ET C); TAB . CHARGEMENT = (CHAR MECA (FORC FX 1.E16 D0) UP) ET "
+    for model in [held, loaded] {
+        assert failure("$model (CHAR MECA (FORC FX 300. B) UP); $read") == "VALEUR"
+        assert agree(numbers("$model (CHAR MECA (FORC FX 150. B) UP); $read"), [0.0015], 1.0e-9)
+    }
+    // A stiff bar hanging from the loaded node, pulled at either of its ends.
+    let hung = "$bar L2 = DROI 1 B C; M2 = MODE L2 MECANIQUE ELASTIQUE BARR; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = E1 ET (MATE M2 YOUN 1.E17 SECT 1.); TAB . BLOCAGES_MECANIQUES = BLOQ UX A; "
+    for end in ["B", "C"] { assert failure("$hung TAB . CHARGEMENT = CHAR MECA (FORC FX 300. $end) UP; $read") != "" }
+}
+
+test "forces that are only rounding do not stop a history" {
+    // One block pulled, then pushed back: nothing acts on its free sides.
+    let block = "OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; B = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 1 O B) TRAN 1 Y) TRAN 1 Z; G = V POIN PLAN O Y Z; H = V POIN PLAN B (B PLUS Y) (B PLUS Z); BH = BLOQ UX H; $CURVE UP = EVOL MANU (PROG 0. 1. 2. 3.) (PROG 0. 1. 0. 0.); TAB = TABL; K0 = (BLOQ UX G) ET (BLOQ UY (V POIN PLAN O B Z)) ET (BLOQ UZ (V POIN PLAN O B Y)); "
+    let plastic = "M = MODE V MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 NU 0.3 ALPH 1.E-5 TRAC TR; "
+    let elastic = "M = MODE V MECANIQUE ELASTIQUE; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 NU 0.3 ALPH 1.E-5; "
+    let pull = "TAB . BLOCAGES_MECANIQUES = K0 ET BH; TAB . CHARGEMENT = CHAR DIMP (DEPI BH 0.032) UP; TAB . TEMPS_CALCULES = PROG 0. PAS 0.1 3.; PASAPAS TAB; MESS (MAXI (EXCO (TAB . CONTRAINTES . 10) SMXX)) (MAXI (EXCO (TAB . CONTRAINTES . 30) SMXX));"
+    assert agree(numbers("$block $plastic $pull"), [325.0, -350.0], 1.0e-7)
+    assert agree(numbers("$block $elastic $pull"), [3200.0, 0.0], 1.0e-9)
+    for law in [plastic, elastic] {
+        // Pulled by a force, freed, left alone.
+        let freed = numbers("$block $law TAB . BLOCAGES_MECANIQUES = K0; TAB . CHARGEMENT = CHAR MECA (FORC FX 100. H) UP; TAB . TEMPS_CALCULES = PROG 0. 1. 2. 2.5 3.; PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . DEPLACEMENTS . 4) UX B);")
+        assert agree(freed, [0.001, 0.0], 1.0e-9)
+        // Free expansion, and a block carried along by one face.
+        let warm = numbers("$block $law TAB . BLOCAGES_MECANIQUES = K0; TAB . CHARGEMENT = CHAR THER (MANU CHPO V 1 T 100.) UP; TAB . TEMPS_CALCULES = PROG 0. 1. 2.; PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . DEPLACEMENTS . 2) UX B);")
+        assert agree(warm, [0.001, 0.0], 1.0e-9)
+        let carried = numbers("$block $law BG = BLOQ UX G; TAB . BLOCAGES_MECANIQUES = BG ET (BLOQ UY (V POIN PLAN O B Z)) ET (BLOQ UZ (V POIN PLAN O B Y)); TAB . CHARGEMENT = CHAR DIMP (DEPI BG 1000.) UP; TAB . TEMPS_CALCULES = PROG 0. 1. 2.; PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . DEPLACEMENTS . 2) UX B);")
+        assert agree(carried, [1000.0, 0.0], 1.0e-9)
+    }
+}
+
+test "a slender skew beam bends, comes back and rests" {
+    let beam = numbers("OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 1. 2. 2.; L = DROI 60 A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 2.E11 NU 0.25 SECT 1.E-4 INRY 1.E-10 INRZ 2.E-10 TORS 3.E-10; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = C; TAB . BLOCAGES_MECANIQUES = BLOQ DEPL ROTA A; F = FORC (0.1 0.2 -0.3) B; U = RESO ((RIGI M C) ET (BLOQ DEPL ROTA A)) F; TAB . CHARGEMENT = CHAR MECA F (EVOL MANU (PROG 0. 1. 2. 3.) (PROG 0. 1. 0. 0.)); TAB . TEMPS_CALCULES = PROG 0. 1. 2. 3.; PASAPAS TAB; MESS (EXTR U UZ B) (EXTR (TAB . DEPLACEMENTS . 1) UZ B) (EXTR (TAB . DEPLACEMENTS . 3) UZ B);")
+    assert beam.len() == 3 && agree([beam[1], beam[2]], [beam[0], 0.0], 1.0e-6)
+}
+
+test "the unused strength of a hanging plastic bar excuses nothing" {
+    // The first bar carries 200 at most. The others hang from it, far stronger.
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 5.; D0 = POIN 6.; TR = EVOL MANU (PROG 0. 0.002) (PROG 0. 200.); UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; E1 = MATE M1 YOUN 1.E5 SECT 1. TRAC TR; TAB = TABL; TAB . BLOCAGES_MECANIQUES = BLOQ UX A; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    let read = "PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . DEPLACEMENTS . 1) UX D0) (EXTR (TAB . REACTIONS . 1) FX A);"
+    for young in ["1.E8", "1.E14", "1.E17", "1.E19", "1.E21"] {
+        let strong = "MATE M2 YOUN $young SECT 1. TRAC (EVOL MANU (PROG 0. 0.01) (PROG 0. (0.01 * $young)))"
+        for (law, material) in [("ELASTIQUE PLASTIQUE ISOTROPE", strong), ("ELASTIQUE", "MATE M2 YOUN $young SECT 1.")] {
+            let hung = "$bar M2 = MODE ((DROI 1 B C) ET (DROI 1 C D0)) MECANIQUE $law BARR; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = E1 ET ($material); "
+            for end in ["B", "C", "D0"] {
+                assert failure("$hung TAB . CHARGEMENT = CHAR MECA (FORC FX 300. $end) UP; $read") != ""
+                if young == "1.E8" {
+                    let got = numbers("$hung TAB . CHARGEMENT = CHAR MECA (FORC FX 150. $end) UP; $read")
+                    assert got.len() == 3 && agree(got, [0.0015, 0.0015, -150.0], 1.0e-2) && agree([got[0], got[2]], [0.0015, -150.0], 1.0e-9)
+                }
+            }
+        }
+    }
+    // The valid load again, on the strong bar of the review.
+    let review = "$bar M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = E1 ET (MATE M2 YOUN 1.E14 SECT 1. TRAC (EVOL MANU (PROG 0. 0.01) (PROG 0. 1.E12))); "
+    let end = "PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR (TAB . REACTIONS . 1) FX A);"
+    assert agree(numbers("$review TAB . CHARGEMENT = CHAR MECA (FORC FX 150. B) UP; $end"), [0.0015, -150.0], 1.0e-9)
+    assert failure("$review TAB . CHARGEMENT = CHAR MECA (FORC FX 300. B) UP; $end") == "VALEUR"
+}
+
+test "a stiff bar hanging from a soft one keeps its balance" {
+    // The soft bar takes the load at a strain of 0.0015, whatever hangs from it
+    // and wherever its support has moved.
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 5.; M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); E1 = MATE M1 YOUN 1.E5 SECT 1. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.)); BA = BLOQ UX A; TAB = TABL; TAB . BLOCAGES_MECANIQUES = BA; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    let read = "PASAPAS TAB; U = TAB . DEPLACEMENTS . 1; MESS (EXTR U UX B) (EXTR U UX C) (EXTR (TAB . REACTIONS . 1) FX A);"
+    for (young, moves) in [("1.E14", "0."), ("1.E10", "10."), ("1.E10", "1000."), ("1.E17", "10.")] {
+        let e = std.num.parse_f64(young) catch { _ => 0.0 }
+        let by = std.num.parse_f64(moves) catch { _ => 0.0 }
+        for (law, curve) in [("ELASTIQUE PLASTIQUE ISOTROPE", "TRAC (EVOL MANU (PROG 0. 0.01) (PROG 0. (0.01 * $young)))"), ("ELASTIQUE", "")] {
+            let model = "$bar M2 = MODE (DROI 1 B C) MECANIQUE $law BARR; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = E1 ET (MATE M2 YOUN $young SECT 1. $curve); "
+            let pulled = "$model TAB . CHARGEMENT = (CHAR DIMP (DEPI BA $moves) UP) ET "
+            assert agree(numbers("$pulled (CHAR MECA (FORC FX 150. C) UP); $read"), [by + 0.0015, by + 0.0015 + 600.0 / e, -150.0], 1.0e-9)
+            assert failure("$pulled (CHAR MECA (FORC FX 300. C) UP); $read") != ""
+        }
+    }
+}
+
+test "a stiff skew bar that swings keeps its balance" {
+    // The soft bars hold B along x and y. The stiff one goes on to C at 45 degrees.
+    let frame = "OPTI DIME 2 ELEM SEG2; B = 0. 0.; A1 = -1. 0.; A2 = 0. -1.; C = 1. 1.; L1 = (DROI 1 A1 B) ET (DROI 1 A2 B); L2 = DROI 1 B C; M1 = MODE L1 MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M2 = MODE L2 MECANIQUE ELASTIQUE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); TAB = TABL; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = (MATE M1 YOUN 1.E5 SECT 1. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.))) ET (MATE M2 YOUN 1.E13 SECT 1.); BC = BLOQ UX C; TAB . BLOCAGES_MECANIQUES = (BLOQ UX UY (A1 ET A2)) ET BC; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+    // C is held along x and pushed along y: the stiff bar carries 100 sqrt(2).
+    let read = "PASAPAS TAB; U = TAB . DEPLACEMENTS . 1; R = TAB . REACTIONS . 1; MESS (EXTR U UX B) (EXTR U UY B) (EXTR R FX C) (EXTR R FX A1) (EXTR R FY A2);"
+    assert agree(numbers("$frame TAB . CHARGEMENT = CHAR MECA (FORC FY 100. C) UP; $read"), [0.001, 0.001, 100.0, -100.0, -100.0], 1.0e-8)
+    assert failure("$frame TAB . CHARGEMENT = CHAR MECA (FORC FY 300. C) UP; $read") != ""
+}
+
+test "a stiff block carried by a soft one keeps its balance" {
+    // Two squares side by side: the left one takes all the strain.
+    // Overloads need QUA8 in plane strain: QUA4 locks there and has no limit load.
+    for (plane, shape, limited) in [("CONT", "QUA4", true), ("CONT", "QUA8", true), ("DEFO", "QUA4", false), ("DEFO", "QUA8", true)] {
+        let pair = "OPTI DIME 2 ELEM $shape MODE PLAN $plane; A = 0. 0.; B = 1. 0.; C = 2. 0.; Y = 0. 1.; S1 = (DROI 2 A B) TRAN 2 Y; S2 = (DROI 2 B C) TRAN 2 Y; ELIM (S1 ET S2) 1.E-6; M1 = MODE S1 MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; M2 = MODE S2 MECANIQUE ELASTIQUE; UP = EVOL MANU (PROG 0. 1. 2.) (PROG 0. 1. 0.); G = S1 POIN DROI A Y; H = S2 POIN DROI C (2. 1.); BG = BLOQ UX G; TAB = TABL; TAB . MODELE = M1 ET M2; TAB . CARACTERISTIQUES = (MATE M1 YOUN 1.E5 NU 0. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.))) ET (MATE M2 YOUN 1.E13 NU 0.); TAB . BLOCAGES_MECANIQUES = BG ET (BLOQ UY A); TAB . TEMPS_CALCULES = PROG 0. 1. 2.; "
+        let read = "PASAPAS TAB; R = TAB . REACTIONS . 1; X = 0.; REPE I (NBNO G); X = X + (EXTR R FX (G POIN &I)); FIN I; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) X;"
+        let ends = "TAB . CHARGEMENT = (CHAR DIMP (DEPI BG 10.) UP) ET "
+        assert agree(numbers("$pair $ends (CHAR MECA (FORC FX 100. H) UP); $read"), [10.001, -100.0], 1.0e-9)
+        if !limited { continue }
+        assert failure("$pair $ends (CHAR MECA (FORC FX 300. H) UP); $read") != ""
+        // The same load on a corner bends the soft square beyond its limit.
+        assert failure("$pair $ends (CHAR MECA (FORC FX 100. C) UP); $read") != ""
+    }
+}
+
+test "a dot product keeps the digits one real would lose" {
+    let far = algebra.Twin.of(10.0).plus(algebra.Twin.of(1.0e-20))
+    for unit in [1.0f64, 1.0e200, 1.0e-200] {
+        let got = algebra.dot_less([-unit, unit], 0, [algebra.Twin.of(10.0), far], 0.0)
+        // Ten holds 32 digits: 1e-31 is the last one.
+        assert (got / unit - 1.0e-20).abs() <= 1.0e-30
+    }
+    // In reals 0.1 * 3 - 0.3 leaves something: the product is exact here.
+    assert (algebra.dot_less([0.1], 0, [algebra.Twin.of(3.0)], 0.3) - 2.775_557_561_562_891_4e-17).abs() <= 1.0e-30
+}
+
+test "a finely meshed beam keeps its digits and comes back to rest" {
+    let beam = numbers("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; L = DROI 500 A B; M = MODE L MECANIQUE POUT; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M YOUN 2.E11 SECT 1.E-2 INRZ 8.E-6; TAB . BLOCAGES_MECANIQUES = BLOQ DEPL ROTA A; TAB . CHARGEMENT = CHAR MECA (FORC FY 1000. B) (EVOL MANU (PROG 0. 1. 2.) (PROG 0. 1. 0.)); TAB . TEMPS_CALCULES = PROG 0. 1. 2.; PASAPAS TAB; MESS (EXTR (TAB . DEPLACEMENTS . 1) UY B) (EXTR (TAB . DEPLACEMENTS . 2) UY B);")
+    assert agree(beam, [1000.0 * 8.0 / (3.0 * 2.0e11 * 8.0e-6), 0.0], 1.0e-10)
+}
+
+/// A soft plastic bar from A to B, 200 at most, and a stiff one from B to C.
+const CARRIED: str = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 5.; M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); E1 = MATE M1 YOUN 1.E5 SECT 1. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.)); BA = BLOQ UX A; TAB = TABL; TAB . MODELE = M1 ET M2; TAB . BLOCAGES_MECANIQUES = BA; TAB . TEMPS_CALCULES = PROG 0. 1.; "
+
+test "a rigid translation changes nothing, whatever its size" {
+    // The reaction, then the forces the stresses put on each free node.
+    let read = "PASAPAS TAB; F = BSIG (M1 ET M2) (TAB . CARACTERISTIQUES) (TAB . CONTRAINTES . 1); MESS (EXTR (TAB . REACTIONS . 1) FX A) (EXTR F FX B) (EXTR F FX C);"
+    for young in ["1.E8", "1.E14", "1.E17"] {
+        let model = "$CARRIED TAB . CARACTERISTIQUES = E1 ET (MATE M2 YOUN $young SECT 1. TRAC (EVOL MANU (PROG 0. 0.01) (PROG 0. (0.01 * $young)))); "
+        for moves in ["0.", "1.", "-7.3", "1.E3", "1.E8", "1.E16", "-1.E24", "1.E100", "1.E250"] {
+            let carried = "$model TAB . CHARGEMENT = (CHAR DIMP (DEPI BA $moves) UP) ET "
+            assert agree(numbers("$carried (CHAR MECA (FORC FX 150. B) UP); $read"), [-150.0, 150.0, 0.0], 1.0e-9)
+            assert agree(numbers("$carried (CHAR MECA (FORC FX 150. C) UP); $read"), [-150.0, 0.0, 150.0], 1.0e-9)
+            for end in ["B", "C"] { assert failure("$carried (CHAR MECA (FORC FX 300. $end) UP); $read") == "VALEUR" }
+        }
+    }
+}
+
+test "a translated solid keeps its stresses" {
+    for plane in ["CONT", "DEFO"] {
+        let solid = "OPTI DIME 2 ELEM QUA8 MODE PLAN $plane; A = 0. 0.; B = 2. 0.; Y = 0. 1.; S = (DROI 3 A B) TRAN 2 Y; G = S POIN DROI A Y; H = S POIN DROI B (2. 1.); M = MODE S MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; $CURVE UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); BX = BLOQ UX G; BY = BLOQ UY G; TAB = TABL; TAB . MODELE = M; TAB . CARACTERISTIQUES = MATE M YOUN 1.E5 NU 0.3 TRAC TR; TAB . BLOCAGES_MECANIQUES = BX ET BY; TAB . TEMPS_CALCULES = PROG 0. 0.5 1.; "
+        let read = "PASAPAS TAB; S = TAB . CONTRAINTES . 2; MESS (MAXI (EXCO S SMXX)) (MINI (EXCO S SMYY)) (MAXI (TAB . VARIABLES_INTERNES . 2)) (MAXI (RESU (TAB . REACTIONS . 2)) AVEC FY);"
+        let load = "(CHAR MECA (FORC FY -40. H) UP)"
+        let want = numbers("$solid TAB . CHARGEMENT = $load; $read")
+        assert want.len() == 4 && want[2] > 1.0e-4 && agree([want[3]], [40.0], 1.0e-8)
+        for (x, y) in [("1.E3", "-5."), ("1.E12", "1.E16"), ("-1.E30", "3.")] {
+            assert agree(numbers("$solid TAB . CHARGEMENT = $load ET (CHAR DIMP (DEPI BX $x) UP) ET (CHAR DIMP (DEPI BY $y) UP); $read"), want, 1.0e-12)
+        }
+    }
+}
+
+test "supports that disagree never excuse an overload" {
+    // A soft spring from Z, held in place, pulls B back by 20 at most: 120 or
+    // 280 is left for the bar, in either order of the data.
+    for (points, model) in [("A = POIN 0.; B = POIN 1.; C = POIN 5.; Z = POIN -1.;", "M1 ET M2 ET M3"), ("Z = POIN -1.; B = POIN 1.; C = POIN 5.; A = POIN 0.;", "M3 ET M2 ET M1")] {
+        for (moves, spring) in [("1.E8", "4.E-7"), ("1.E16", "4.E-15"), ("1.E24", "4.E-23")] {
+            let text = "OPTI DIME 1 ELEM SEG2; $points M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE BARR; M3 = MODE (DROI 1 Z B) MECANIQUE ELASTIQUE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); BA = BLOQ UX A; TAB = TABL; TAB . MODELE = $model; TAB . CARACTERISTIQUES = (MATE M1 YOUN 1.E5 SECT 1. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.))) ET (MATE M2 YOUN 1.E14 SECT 1.) ET (MATE M3 YOUN $spring SECT 1.); TAB . BLOCAGES_MECANIQUES = BA ET (BLOQ UX Z); TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . CHARGEMENT = (CHAR DIMP (DEPI BA $moves) UP) ET "
+            let read = "PASAPAS TAB; MESS (EXTR (TAB . REACTIONS . 1) FX A) (EXTR (TAB . REACTIONS . 1) FX Z);"
+            assert agree(numbers("$text (CHAR MECA (FORC FX 140. C) UP); $read"), [-120.0, -20.0], 1.0e-9)
+            assert failure("$text (CHAR MECA (FORC FX 300. C) UP); $read") != ""
+        }
+    }
+}
+
+/// W - Z - A held, A - B - C free: `first` from A to B, a very stiff bar on to C.
+priv fn three_supports(model: str, first: str, points: str, moves: (str, str), load: str) -> str {
+    let (z, w) = moves
+    let read = "PASAPAS TAB; F = BSIG (TAB . MODELE) (TAB . CARACTERISTIQUES) (TAB . CONTRAINTES . 1); R = TAB . REACTIONS . 1; MESS (EXTR (TAB . DEPLACEMENTS . 1) UX B) (EXTR F FX B) (EXTR F FX C) (EXTR (TAB . DEPLACEMENTS . 1) UX C);"
+    "OPTI DIME 1 ELEM SEG2; $points $first M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M3 = MODE ((DROI 1 W Z) ET (DROI 1 Z A)) MECANIQUE ELASTIQUE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); BZ = BLOQ UX Z; BW = BLOQ UX W; TAB = TABL; TAB . MODELE = $model; TAB . CARACTERISTIQUES = (MATE M3 YOUN 1.E6 SECT 1.) ET E1 ET (MATE M2 YOUN 1.E17 SECT 1. TRAC (EVOL MANU (PROG 0. 0.01) (PROG 0. 1.E15))); TAB . BLOCAGES_MECANIQUES = (BLOQ UX A) ET BZ ET BW; TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . CHARGEMENT = (CHAR DIMP (DEPI BZ $z) UP) ET (CHAR DIMP (DEPI BW $w) UP) ET (CHAR MECA (FORC FX $load C) UP); $read"
+}
+
+test "forces between supports never balance a free node" {
+    let elastic = "M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE BARR; E1 = MATE M1 YOUN 1.E5 SECT 1.;"
+    let plastic = "M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; E1 = MATE M1 YOUN 1.E5 SECT 1. TRAC (EVOL MANU (PROG 0. 0.002) (PROG 0. 200.));"
+    let one_way = "A = POIN 0.; B = POIN 1.; C = POIN 5.; Z = POIN -1.; W = POIN -2.;"
+    let other_way = "W = POIN -2.; C = POIN 5.; Z = POIN -1.; B = POIN 1.; A = POIN 0.;"
+    for points in [one_way, other_way] {
+        for model in ["M1 ET M2 ET M3", "M3 ET M2 ET M1", "M2 ET M3 ET M1"] {
+            for moves in [("-1.E16", "-1.E16"), ("1.E16", "-1.E16"), ("1.E8", "3."), ("-1.E100", "1.E90")] {
+                assert agree(numbers(three_supports(model, elastic, points, moves, "150.")), [0.0015, 0.0, 150.0, 0.0015], 1.0e-9)
+                assert agree(numbers(three_supports(model, elastic, points, moves, "300.")), [0.003, 0.0, 300.0, 0.003], 1.0e-9)
+                assert agree(numbers(three_supports(model, plastic, points, moves, "150.")), [0.0015, 0.0, 150.0, 0.0015], 1.0e-9)
+                assert failure(three_supports(model, plastic, points, moves, "300.")) == "VALEUR"
+            }
+        }
+    }
+}
+
+test "a load lost among the forces of its supports is refused" {
+    // B between two supports: 1000 against bars that carry `pull` each.
+    for (pull, exact) in [("1.E3", true), ("1.E24", false)] {
+        for model in ["M1 ET M2", "M2 ET M1"] {
+            let text = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.; M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE BARR; M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE BARR; UP = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); BA = BLOQ UX A; BC = BLOQ UX C; TAB = TABL; TAB . MODELE = $model; TAB . CARACTERISTIQUES = MATE (M1 ET M2) YOUN 1.E5 SECT 1.; TAB . BLOCAGES_MECANIQUES = BA ET BC; TAB . TEMPS_CALCULES = PROG 0. 1.; TAB . CHARGEMENT = (CHAR DIMP (DEPI BC $pull) UP) ET (CHAR MECA (FORC FX 1000. B) UP); PASAPAS TAB; F = BSIG (M1 ET M2) (TAB . CARACTERISTIQUES) (TAB . CONTRAINTES . 1); MESS (EXTR F FX B);"
+            if exact { assert agree(numbers(text), [1000.0], 1.0e-7) } else { assert failure(text) == "VALEUR" }
+        }
+    }
+}
+
+test "an unloaded limb neither blocks a load nor a return to rest" {
+    // D hangs from B and carries nothing. The support moves, then the load goes.
+    for model in ["M1 ET M2 ET M3", "M3 ET M2 ET M1"] {
+        let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.; D = POIN 3.; M1 = MODE (DROI 1 A B) MECANIQUE ELASTIQUE BARR; M2 = MODE (DROI 1 B C) MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE BARR; M3 = MODE (DROI 1 B D) MECANIQUE ELASTIQUE BARR; BA = BLOQ UX A; TAB = TABL; TAB . MODELE = $model; TAB . CARACTERISTIQUES = (MATE M1 YOUN 1.E11 SECT 1.) ET (MATE M2 YOUN 2.E8 SECT 1. TRAC (EVOL MANU (PROG 0. 5.E-6) (PROG 0. 1000.))) ET (MATE M3 YOUN 1.E5 SECT 1.); TAB . BLOCAGES_MECANIQUES = BA; TAB . TEMPS_CALCULES = PROG 0. 1. 2.; TAB . CHARGEMENT = (CHAR DIMP (DEPI BA 1.) (EVOL MANU (PROG 0. 1. 2.) (PROG 0. 1.E16 -2.5))) ET (CHAR MECA (FORC FX 1. C) (EVOL MANU (PROG 0. 1. 2.) (PROG 0. 300. 0.))) ET (CHAR MECA (FORC FX 1. B) (EVOL MANU (PROG 0. 1. 2.) (PROG 0. 0.001 0.))); PASAPAS TAB; U = TAB . DEPLACEMENTS . 2; MESS (EXTR (TAB . REACTIONS . 1) FX A) (EXTR U UX A) (EXTR U UX B) (EXTR U UX C) (EXTR U UX D) (EXTR (TAB . REACTIONS . 2) FX A);")
+        assert agree(got, [-300.001, -2.5, -2.5, -2.5, -2.5, 0.0], 1.0e-9)
+    }
+}
+
+/// The same beam by `RESO` then by `PASAPAS`: what `shown` reads in U and R.
+priv fn both_ways(mesh_text: str, supports: str, moves: Vec<str>, load: str, shown: str) -> (Vec<f64>, Vec<f64>) {
+    let in_time = if load == "" { "" } else { " ET (CHAR MECA ($load) UP)" }
+    let all = ""
+    let history = ""
+    for m in moves {
+        all = if all == "" { "(DEPI $m)" } else { "$all ET (DEPI $m)" }
+        history = if history == "" { "(CHAR DIMP (DEPI $m) UP)" } else { "$history ET (CHAR DIMP (DEPI $m) UP)" }
+    }
+    if load != "" { all = "$all ET ($load)" }
+    let start = "$mesh_text MO = MODE L1 MECANIQUE ELASTIQUE ISOTROPE POUT; MA = MATE MO YOUN 210.E9 NU 0.3 SECT 0.01 INRY 8.E-6 INRZ 5.E-6 TORS 1.6E-5; $supports UP = EVOL MANU (PROG 0. 1. 2.) (PROG 0. 0.5 1.); "
+    let direct = numbers("$start K = (RIGI MO MA) ET CL; U = RESO K ($all); R = REAC K U; $shown")
+    let steps = numbers("$start TAB = TABL; TAB . MODELE = MO; TAB . CARACTERISTIQUES = MA; TAB . BLOCAGES_MECANIQUES = CL; TAB . TEMPS_CALCULES = PROG 0. 1. 2.; TAB . CHARGEMENT = $history$in_time; PASAPAS TAB; U = TAB . DEPLACEMENTS . 2; R = TAB . REACTIONS . 2; $shown")
+    (direct, steps)
+}
+
+test "imposed rotations act on a beam, alone or with its translations" {
+    let flat = "OPTI DIME 2 ELEM SEG2; P1 = 0. 0.; P2 = 2. 0.; L1 = DROI 1 P1 P2;"
+    let shown = "MESS (EXTR U UY P2) (EXTR U RZ P1) (EXTR U RZ P2) (EXTR R FY P1) (EXTR R MZ P1) (EXTR R MZ P2);"
+    let ei = 210.0e9 * 5.0e-6
+    // Same rotation at both ends: the free end follows, without any force.
+    let (a, b) = both_ways(flat, "BR = BLOQ RZ (P1 ET P2); CL = (BLOQ DEPL P1) ET BR;", ["BR 0.001"], "", shown)
+    assert agree(a.slice(0, 3), [0.002, 0.001, 0.001], 1.0e-9) && agree(b.slice(0, 3), [0.002, 0.001, 0.001], 1.0e-9)
+    for f in b.slice(3, 6) { assert f.abs() <= 1.0e-9 * ei * 0.001 }
+    // Ends held: 12 EI t / L2 and 6 EI t / L.
+    let (c, d) = both_ways(flat, "BR = BLOQ RZ (P1 ET P2); CL = (BLOQ DEPL (P1 ET P2)) ET BR;", ["BR 0.001"], "", shown)
+    let want: Vec<f64> = [0.0, 0.001, 0.001, 3.0 * ei * 0.001, 3.0 * ei * 0.001, 3.0 * ei * 0.001]
+    assert agree(c, want, 1.0e-9) && agree(d, want, 1.0e-9)
+    // The supports also move together, however far: the rotation still counts.
+    for far in ["1.", "-1.E8", "1.E16"] {
+        let (_, e) = both_ways(flat, "BR = BLOQ RZ (P1 ET P2); BD = BLOQ DEPL (P1 ET P2); CL = BD ET BR;", ["BR 0.001", "BD $far"], "", "MESS (EXTR R FY P1) (EXTR R FY P2) (EXTR R MZ P1) (EXTR R MZ P2);")
+        assert agree(e, [3.0 * ei * 0.001, -3.0 * ei * 0.001, 3.0 * ei * 0.001, 3.0 * ei * 0.001], 1.0e-9)
+    }
+}
+
+test "imposed rotations in space match RESO under mixed supports" {
+    let space = "OPTI DIME 3 ELEM SEG2; P1 = 0. 0. 0.; P2 = 1. 2. 2.; P3 = 3. 1. 4.; L1 = (DROI 1 P1 P2) ET (DROI 1 P2 P3);"
+    let shown = "MESS (EXTR U UX P2) (EXTR U UY P2) (EXTR U UZ P2) (EXTR U RX P2) (EXTR U RY P2) (EXTR U RZ P2) (EXTR U UX P3) (EXTR U UY P3) (EXTR U UZ P3) (EXTR U RX P3); MESS (EXTR R FX P1) (EXTR R FY P1) (EXTR R FZ P1) (EXTR R MX P1) (EXTR R MY P1) (EXTR R MZ P1);"
+    let turned = "BX = BLOQ RX (P1 ET P2 ET P3); BY = BLOQ RY (P1 ET P2 ET P3); BZ = BLOQ RZ (P1 ET P2 ET P3);"
+    let cases: Vec<(str, Vec<str>, str)> = [
+        ("$turned CL = (BLOQ DEPL P1) ET BX ET BY ET BZ;", ["BX 0.001", "BY -0.002", "BZ 0.003"], ""),
+        ("$turned CL = (BLOQ DEPL (P1 ET P2 ET P3)) ET BZ ET BY ET BX;", ["BX 0.001", "BY -0.002", "BZ 0.003"], ""),
+        ("BX = BLOQ RX (P1 ET P2); BD = BLOQ UY (P1 ET P3); CL = BD ET BX ET (BLOQ UX UZ P1) ET (BLOQ RY RZ P1);", ["BX 0.001", "BD 0.5"], "FORC FZ 100. P3"),
+        ("BX = BLOQ RX P2; BY = BLOQ RY (P1 ET P3); CL = (BLOQ DEPL P1) ET (BLOQ RX RZ P1) ET (BLOQ UX P2) ET BY ET BX;", ["BX 0.001", "BY 0.002"], "MOME MZ 50. P2"),
+    ]
+    for (supports, moves, load) in cases {
+        let (direct, steps) = both_ways(space, supports, moves, load, shown)
+        assert direct.len() == 16 && steps.len() == 16
+        // Displacements and forces each have their own scale, 0.001 and EI 0.001
+        // at least: a frame free to follow carries only rounding.
+        for (from, to, least) in [(0u64, 10u64, 0.001f64), (10u64, 16u64, 1050.0f64)] {
+            let largest = least
+            for x in direct.slice(from, to) { largest = std.f64.max(largest, x.abs()) }
+            for i in from..to { assert (steps[i] - direct[i]).abs() <= 1.0e-8 * largest }
+        }
+    }
+}

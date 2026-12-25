@@ -1,0 +1,540 @@
+/// Operators on curves, lists, fields and vectors.
+namespace run
+
+const EX: mesh.Vec3 = mesh.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+const EY: mesh.Vec3 = mesh.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const EZ: mesh.Vec3 = mesh.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+/// `EGA`, `NEG`, `ET` and `OU` written before their operands. `EGA` and `NEG`
+/// take a tolerance for reals and points.
+pub fn Machine.compare(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    let x = a.any()?
+    let y = a.any()?
+    if op is .Ega | .Neg {
+        if a.opt_real() is .Some(tol) {
+            let far: Option<f64> = match (x.clone(), y.clone()) {
+                (.Point(p), .Point(q)) => .Some(m.geo.at(p).minus(m.geo.at(q)).norm()),
+                _ => match (x.number(), y.number()) { (.Some(u), .Some(v)) => .Some((u - v).abs()), _ => .None },
+            }
+            let .Some(d) = far else { fail a.error(.Type, "une tolerance demande deux nombres ou deux POINT") }
+            return .Bool((d <= tol) == (op == .Ega))
+        }
+    }
+    combine(mut m.geo, match op { .Ega => .Eq, .Neg => .Ne, .Et => .And, _ => .Or }, x, y)?
+}
+
+fn check_curve(xs: algebra.Reals, ys: algebra.Reals, a: Args) fails { fault.Fault } {
+    curve.check(xs.values, ys.values) catch {
+        curve.BadCurve.Empty => fail a.error(.Value, "listes vides"),
+        curve.BadCurve.Unequal => fail a.error(.Value, "listes de longueurs differentes (${xs.len()} et ${ys.len()})"),
+        curve.BadCurve.Unsorted => fail a.error(.Value, "les abscisses ne sont pas ordonnees"),
+    }
+}
+
+pub fn function_of(op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    match op {
+        .Evol => .Evolution(by_lists(mut a)?),
+        .Ipol => interpolated(mut a)?,
+        _ => {
+            let .Some(e) = a.opt_evolution() else { fail a.error(.Type, "EVOLUTIO attendu") }
+            let areas = algebra.Reals.new()
+            for c in e.curves { areas.push(c.integral()) }
+            if areas.len() == 1 { .Real(areas.at(0)) } else { .Reals(areas) }
+        },
+    }
+}
+
+/// `EVOL (colour) 'MANU' ('TYPE' word) (name) xs (name) ys`
+priv fn by_lists(mut a: Args) -> curve.Evolution fails { fault.Fault } {
+    let color = "DEFA"
+    loop {
+        let .Some(word) = a.opt_word() else { fail a.error(.Type, "mot-cle MANU attendu") }
+        let kind = syntax.four(std.text.ascii_upper_str(word))
+        if kind == "MANU" { break }
+        if kind is "CHPO" | "TEMP" | "COMP" | "SOLU" | "RECO" { fail a.error(.Unsupported, "option '$word' (disponible : MANU)") }
+        color = kind
+    }
+    if a.next_flag("TYPE") { let _ = a.word()? }
+    if a.next_flag("TITR") { let _ = a.word()? }
+    let names: Vec<str> = []
+    let lists: Vec<algebra.Reals> = []
+    for _ in 0..2 {
+        let v = a.any()?
+        let name = ""
+        if v is .Word(w) {
+            name = w.clone()
+            v = a.any()?
+        }
+        let .Reals(xs) = v.clone() else { fail a.error(.Type, "LISTREEL attendu, pas ${v.type_name()}") }
+        names.push(name)
+        lists.push(xs)
+    }
+    if lists[0].len() != lists[1].len() { fail a.error(.Value, "listes de longueurs differentes (${lists[0].len()} et ${lists[1].len()})") }
+    if a.flag("TITR") { let _ = a.word()? }
+    curve.Evolution { curves: [curve.Curve { color, x_name: names[0].clone(), y_name: names[1].clone(), xs: lists[0].clone(), ys: lists[1].clone() }] }
+}
+
+/// `IPOL` of a number, a list or a field by a function given as a curve or two lists.
+priv fn interpolated(mut a: Args) -> Value fails { fault.Fault } {
+    let xs = algebra.Reals.new()
+    let ys = algebra.Reals.new()
+    let source: Option<algebra.Reals> = .None
+    if a.opt_evolution() is .Some(e) {
+        if e.curves.len() != 1 { fail a.error(.Value, "EVOLUTIO a une seule courbe attendue") }
+        xs = e.curves[0].xs.clone()
+        ys = e.curves[0].ys.clone()
+        source = a.opt_reals()
+    } else {
+        xs = a.reals()?
+        ys = a.reals()?
+        if a.opt_reals() is .Some(third) {
+            source = .Some(xs)
+            xs = ys
+            ys = third
+        }
+    }
+    check_curve(xs, ys, a)?
+    if source is .Some(points) {
+        let out = algebra.Reals.new()
+        for i in 0..points.len() { out.push(curve.between(points.at(i), xs, ys)) }
+        return .Reals(out)
+    }
+    match a.any()? {
+        .Nodal(f) => {
+            let scale = 0.0
+            for y in ys.values { scale = std.f64.max(scale, 4.0 * y.abs()) }
+            let (us, vs) = (xs.values.clone(), ys.values.clone())
+            for p in mut f.parts { p.map(scale, { x => curve.between(algebra.Number.within(x, 0.0), xs, ys).gap() }, { x => .Some(curve.interpolate(x, us, vs)) }) }
+            .Nodal(f)
+        },
+        .Element(f) => {
+            for z in mut f.zones {
+                let offs: Vec<f64> = Vec.filled(z.comps.len(), 0.0)
+                for i in 0..z.data.len() {
+                    let c = i % offs.len()
+                    let y = curve.between(algebra.Number.within(z.data[i], z.off(c)), xs, ys)
+                    z.data[i] = y.x
+                    offs[c] = std.f64.max(offs[c], y.gap())
+                }
+                z.offs = offs
+            }
+            .Element(f)
+        },
+        v => {
+            let .Some(x) = v.known() else { fail a.error(.Type, "FLOTTANT, LISTREEL, CHPOINT ou MCHAML attendu, pas ${v.type_name()}") }
+            .Real(curve.between(x, xs, ys))
+        },
+    }
+}
+
+/// Refuses a component named twice: readers would disagree on which one counts.
+fn Args.distinct(a: Args, names: Vec<str>) fails { fault.Fault } {
+    for i in 0..names.len() {
+        for j in 0..i { if names[i] == names[j] { fail a.error(.Value, "composante '${names[i]}' en double") } }
+    }
+}
+
+/// A new name for each component, given as one word or as two lists.
+priv fn Args.renamed(mut a: Args, comps: Vec<str>, old: Option<Vec<str>>, new: Vec<str>) -> Vec<str> fails { fault.Fault } {
+    let out: Vec<str> = []
+    match old {
+        .None => {
+            if comps.len() != 1 { fail a.error(.Type, "ce champ a ${comps.len()} composantes : donner deux LISTMOTS") }
+            out.push(new[0].clone())
+        },
+        .Some(names) => {
+            if names.len() != new.len() { fail a.error(.Value, "listes de noms de longueurs differentes") }
+            for n in names { if !comps.contains(n) { fail a.error(.Value, "composante '$n' absente du champ") } }
+            a.distinct(names)?
+            for c in comps {
+                let name = c.clone()
+                for i in 0..names.len() { if names[i] == c { name = new[i].clone() } }
+                out.push(name)
+            }
+        },
+    }
+    a.distinct(out)?
+    out
+}
+
+priv fn Args.rename(mut a: Args) -> Value fails { fault.Fault } {
+    let old = a.opt_words()
+    let new: Vec<str> = if old is .Some(_) { a.words()? } else { [a.word()?] }
+    // The nature of a CHPOINT is not kept.
+    if a.flag("NATU") { let _ = a.word()? }
+    match a.any()? {
+        .Nodal(f) => {
+            let names = a.renamed(f.parts.map { p => p.comp.clone() }, old, new)?
+            for i in 0..names.len() { f.parts[i].comp = names[i].clone() }
+            .Nodal(f)
+        },
+        .Element(f) => {
+            for z in mut f.zones { z.comps = a.renamed(z.comps, old, new)? }
+            .Element(f)
+        },
+        v => fail a.error(.Type, "CHPOINT ou MCHAML attendu, pas ${v.type_name()}"),
+    }
+}
+
+/// Sum over component pairs `left[i] * right[i]` at each point holding both.
+priv fn paired(g: mesh.Geometry, f: fem.NodalField, h: fem.NodalField, left: Vec<str>, right: Vec<str>, a: Args) -> fem.NodalField fails { fault.Fault } {
+    if left.len() != right.len() || left.is_empty() { fail a.error(.Value, "listes de composantes vides ou de longueurs differentes") }
+    let out = fem.NodalField { parts: [] }
+    for i in 0..left.len() {
+        let known: Map<u64, fem.Fine> = Map.new()
+        let fine = f.parts.any { p => !p.fine.is_empty() } || h.parts.any { p => !p.fine.is_empty() }
+        for p in h.parts {
+            if p.comp == right[i] { for k in 0..p.nodes.len() { known.insert(g.rep(p.nodes[k]), p.known(k)) } }
+        }
+        for p in f.parts {
+            if p.comp != left[i] { continue }
+            let part = fem.NodalPart { comp: "SCAL", nodes: if fine { [] } else { p.nodes.clone() }, values: [] }
+            for k in 0..p.nodes.len() {
+                let other = known.lookup(g.rep(p.nodes[k])) ?? fem.Fine.given(0.0)
+                if fine { part.push(p.nodes[k], p.known(k).times(other))? } else {
+                    let (x, y) = (p.values[k], other.real())
+                    part.values.push(x * y)
+                    let (dx, dy) = (p.off(k), algebra.Exact.of(-y).plus(other.x).round().abs() + other.unsure())
+                    part.slipped(k, dx * y.abs() + dy * x.abs() + dx * dy + algebra.product_error(x, y))
+                }
+            }
+            out = out.plus(1.0, fem.NodalField { parts: [part] }, g)?
+        }
+    }
+    out
+}
+
+/// Position of a 1-based index in a list of `count` places.
+priv fn Args.place(mut a: Args, count: u64) -> u64 fails { fault.Fault } {
+    let i = a.positive()?
+    if i > count { fail a.error(.Value, "position $i hors limites (1 a $count)") }
+    i - 1
+}
+
+priv fn Args.source(mut a: Args) -> Value fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        if a.items[i] is .Reals(_) | .Ints(_) | .Words(_) | .Nodal(_) | .Table(_) {
+            if a.items.try_remove(i) is .Some(v) { return v }
+        }
+    }
+    fail a.error(.Type, "LISTREEL, LISTENTI, LISTMOTS, CHPOINT ou TABLE attendu")
+}
+
+pub fn Machine.compose(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    match op {
+        .Inse => match a.source()? {
+            .Reals(xs) => {
+                check_room(xs.len(), 1)?
+                let at = a.place(xs.len() + 1)?
+                xs.insert(at, a.number()?)
+                .Reals(xs)
+            },
+            .Ints(xs) => {
+                check_room(xs.len(), 1)?
+                let at = a.place(xs.len() + 1)?
+                let x = a.int()?
+                xs.insert(at, x) catch { _ => fail a.error(.Value, "rang hors de la liste") }
+                .Ints(xs)
+            },
+            .Words(xs) => {
+                check_room(xs.len(), 1)?
+                let at = a.place(xs.len() + 1)?
+                let x = a.word()?
+                xs.insert(at, x) catch { _ => fail a.error(.Value, "rang hors de la liste") }
+                .Words(xs)
+            },
+            v => fail a.error(.Type, "liste attendue, pas ${v.type_name()}"),
+        },
+        .Enle => m.without(mut a)?,
+        .Nomc => a.rename()?,
+        .Coli => m.combination(mut a)?,
+        .Psca => {
+            if a.opt_nodal() is .Some(f) {
+                let h = a.nodal()?
+                let left = a.words()?
+                return .Nodal(paired(m.geo, f, h, left, a.words()?, a)?)
+            }
+            let (p, q) = (a.point()?, a.point()?)
+            let (u, v) = (m.geo.at(p), m.geo.at(q))
+            let (by, off) = (m.geo.blur(p), m.geo.blur(q))
+            .Real(algebra.Number.within(u.dot(v), 16.0 * std.f64.EPSILON * u.norm() * v.norm() + by.dot(v.abs()) + off.dot(u.abs()) + by.dot(off)))
+        },
+        .Pvec => m.cross(mut a)?,
+        .Norm => {
+            if a.opt_nodal() is .Some(f) {
+                let comps = a.opt_words() ?? f.parts.map { p => p.comp.clone() }
+                let out = paired(m.geo, f, f, comps, comps, a)?
+                for p in mut out.parts { p.map(0.0, { _ => 0.0 }, { x => .Some(std.f64.max(x, 0.0).sqrt()) }) }
+                return .Nodal(out)
+            }
+            let p = a.point()?
+            let size = m.geo.at(p).norm()
+            .Real(algebra.Number.within(size, 8.0 * std.f64.EPSILON * size + m.geo.blur(p).norm()))
+        },
+        .Resu => match a.any()? {
+            .Reals(xs) => {
+                .Real(summed(xs))
+            },
+            .Ints(xs) => {
+                let sum = Value.Int(0)
+                for x in xs { sum = combine(mut m.geo, .Add, sum, .Int(x))? }
+                sum
+            },
+            .Nodal(f) => {
+                let at = m.geo.add(mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0)
+                for p in mut f.parts {
+                    p = p.total(at)?
+                }
+                .Nodal(f)
+            },
+            v => fail a.error(.Type, "CHPOINT, LISTREEL ou LISTENTI attendu, pas ${v.type_name()}"),
+        },
+        _ => {
+            let f = a.nodal()?
+            let h = a.nodal()?
+            let left = a.words()?
+            let parts = paired(m.geo, f, h, left, a.words()?, a)?.parts
+            let sums = algebra.Reals.new()
+            for p in parts { sums.push(p.total(0)?.number(0)) }
+            .Real(summed(sums))
+        },
+    }
+}
+
+/// `ENLE`: a copy without one item.
+priv fn Machine.without(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    match a.source()? {
+        .Reals(xs) => {
+            xs.remove(a.place(xs.len())?)
+            .Reals(xs)
+        },
+        .Ints(xs) => {
+            let _ = xs.try_remove(a.place(xs.len())?)
+            .Ints(xs)
+        },
+        .Words(xs) => {
+            let _ = xs.try_remove(a.place(xs.len())?)
+            .Words(xs)
+        },
+        .Nodal(f) => {
+            let names: Vec<str> = if a.opt_words() is .Some(list) { list } else { [a.word()?] }
+            for n in names {
+                let before = f.parts.len()
+                f.parts.retain { p => p.comp != n }
+                if f.parts.len() == before { fail a.error(.Value, "composante '$n' absente du CHPOINT") }
+            }
+            .Nodal(f)
+        },
+        .Table(t) => {
+            let key = a.any()?
+            let content = m.tables[t].clone()
+            if content.shift_remove(key_of(key)?) is .None { fail a.error(.Value, "indice ${key.brief()} absent de la table") }
+            m.tables.push(content)
+            .Table(m.tables.len() - 1)
+        },
+        v => fail a.error(.Type, "suppression impossible dans un ${v.type_name()}"),
+    }
+}
+
+/// `COLI`: fields and weights in turn, or a table of fields and a LISTREEL.
+priv fn Machine.combination(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let fields: Vec<Value> = []
+    let weights = algebra.Reals.new()
+    if a.opt_reals() is .Some(list) {
+        let t = a.table()?
+        weights = list
+        for i in 1..=weights.len() {
+            let .Some(v) = m.tables[t].lookup(.Int(i.to_i64())) else { fail a.error(.Value, "indice $i absent de la table") }
+            fields.push(v)
+        }
+    } else {
+        while !a.items.is_empty() {
+            let v = a.any()?
+            if v.known() is .Some(x) { weights.push(x) } else { fields.push(v) }
+        }
+    }
+    if fields.len() != weights.len() || fields.is_empty() { fail a.error(.Type, "autant de champs que de coefficients attendus") }
+    let sum: Option<Value> = .None
+    for i in 0..fields.len() {
+        if !(fields[i] is .Nodal(_) | .Element(_)) { fail a.error(.Type, "CHPOINT ou MCHAML attendu, pas ${fields[i].type_name()}") }
+        let term = combine(mut m.geo, .Mul, fields[i].clone(), .Real(weights.at(i)))?
+        sum = .Some(match sum { .Some(s) => combine(mut m.geo, .Add, s, term)?, .None => term })
+    }
+    let .Some(total) = sum else { fail a.error(.Type, "champ attendu") }
+    total
+}
+
+/// `PVEC`: in the plane, the vector turned by 90 degrees.
+priv fn Machine.cross(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let dim = m.dimension()?
+    if dim == 1 { fail a.error(.Value, "pas de produit vectoriel en dimension 1") }
+    if a.opt_nodal() is .Some(f) {
+        let second = if dim == 3 { a.nodal()? } else { f.clone() }
+        let names: Vec<Vec<str>> = [a.words()?]
+        names.push(if dim == 3 { a.words()? } else { names[0].clone() })
+        names.push(a.words()?)
+        for list in names { if list.len() != dim { fail a.error(.Value, "listes de $dim composantes attendues") } }
+        let nodes = support_of(f, m.geo)
+        let fine = f.is_marked() || second.is_marked()
+        let out = fem.NodalField { parts: names[2].map { c => fem.NodalPart { comp: c.clone(), nodes: if fine { [] } else { nodes.clone() }, values: [] } } }
+        for id in nodes {
+            if fine {
+                let v = names[0].map { c => fine_at(f, m.geo, c, id) }
+                let w = if dim == 3 { names[1].map { c => fine_at(second, m.geo, c, id) } } else { [] }
+                for i in 0..dim {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3)
+                    let turned = if dim == 3 { v[j].times(w[k]).plus(v[k].times(w[j]).by(-1.0)) } else { v[1 - i].by(if i == 0 { -1.0 } else { 1.0 }) }
+                    out.parts[i].push(id, turned)?
+                }
+                continue
+            }
+            let v = vector_at(f, m.geo, names[0], id)
+            let r = if dim == 3 { v.cross(vector_at(second, m.geo, names[1], id)) } else { AXIS_Z.cross(v) }
+            for i in 0..dim {
+                out.parts[i].values.push(r.axis(i))
+                out.parts[i].slipped(out.parts[i].values.len() - 1, if dim == 3 { 4.0 * std.f64.EPSILON * v.norm() * vector_at(second, m.geo, names[1], id).norm() } else { 0.0 })
+            }
+        }
+        return .Nodal(out)
+    }
+    let p = a.point()?
+    let v = m.geo.at(p)
+    if dim != 3 {
+        let made = m.geo.add_blurred(AXIS_Z.cross(v), m.geo.size_at(p), AXIS_Z.cross(m.geo.blur(p)).abs())
+        m.geo.set_origin(made, m.geo.origin(p).mapped([AXIS_Z.cross(EX), AXIS_Z.cross(EY), AXIS_Z.cross(EZ)]))
+        return .Point(made)
+    }
+    let q = a.point()?
+    let w = m.geo.at(q)
+    let made = m.geo.add_blurred(v.cross(w), m.geo.size_at(p), v.cross_gap(m.geo.blur(p), w, m.geo.blur(q)))
+    let turned = m.geo.origin(p).mapped([EX.cross(w), EY.cross(w), EZ.cross(w)])
+    m.geo.set_origin(made, mesh.Origin.sum([(turned, 1.0), (m.geo.origin(q).mapped([v.cross(EX), v.cross(EY), v.cross(EZ)]), 1.0)]))
+    .Point(made)
+}
+
+priv fn support_of(f: fem.NodalField, g: mesh.Geometry) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for p in f.parts { all.append_copy(p.nodes) }
+    mesh.of_part(.Poi1, move all).nodes(g)
+}
+
+priv fn fine_at(f: fem.NodalField, g: mesh.Geometry, comp: str, id: u64) -> fem.Fine {
+    for p in f.parts {
+        if p.comp != comp { continue }
+        for i in 0..p.nodes.len() { if g.rep(p.nodes[i]) == g.rep(id) { return p.known(i) } }
+    }
+    fem.Fine.given(0.0)
+}
+
+priv fn vector_at(f: fem.NodalField, g: mesh.Geometry, comps: Vec<str>, id: u64) -> mesh.Vec3 {
+    let v: Vec<f64> = comps.map { c => f.value(g, c, id) ?? 0.0 }
+    mesh.Vec3 { x: v[0], y: if v.len() > 1 { v[1] } else { 0.0 }, z: if v.len() > 2 { v[2] } else { 0.0 } }
+}
+
+/// The part of the element fields given that lies on the model.
+priv fn on_model(model: fem.Model, f: fem.ElementField, a: Args) -> fem.ElementField fails { fault.Fault } {
+    let zones: Vec<fem.FieldZone> = []
+    for z in f.zones {
+        let kept = false
+        for q in model.zones { if q.part == z.part { kept = true } }
+        if kept { zones.push(z.clone()) }
+    }
+    if zones.is_empty() { fail a.error(.Type, "MCHAML defini sur les elements du modele attendu") }
+    fem.ElementField { zones }
+}
+
+/// `REDU field support`: a CHPOINT on the points of a mesh, point or model, or an
+/// MCHAML on the elements of a mesh or model. Nothing in common gives an empty field.
+pub fn Machine.reduce(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let at: Option<u64> = .None
+    for i in 0..a.items.len() { if at is .None && a.items[i] is .Nodal(_) | .Element(_) { at = .Some(i) } }
+    let .Some(i) = at else { fail a.error(.Type, "CHPOINT ou MCHAML attendu") }
+    let field = a.items.try_remove(i)
+    let parts: Vec<mesh.Part> = []
+    let modelled = false
+    for v in a.items { if v is .Model(_) { modelled = true } }
+    if modelled {
+        for z in a.model()?.zones { parts.push(z.part.clone()) }
+    } else if field is .Some(.Element(_)) {
+        for p in a.mesh()?.parts { parts.push(p.clone()) }
+    } else {
+        for p in a.support()?.parts { parts.push(p.clone()) }
+    }
+    match field {
+        .Some(.Nodal(f)) => {
+            let wanted: Set<u64> = Set.new()
+            for p in parts { for id in p.conn { let _ = wanted.insert(m.geo.rep(id)) } }
+            .Nodal(f.restricted(m.geo, wanted, "REDU")?)
+        },
+        .Some(.Element(f)) => .Element(f.restricted(m.geo, parts)?),
+        _ => fail a.error(.Type, "CHPOINT ou MCHAML attendu"),
+    }
+}
+
+/// `INT_COMP geo1 chpoint geo2`: the CHPOINT of `geo1` on the nodes of `geo2`.
+pub fn Machine.interpolate_field(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let field = a.nodal()?
+    let source = a.mesh()?
+    let target = a.support()?
+    .Nodal(fem.int_comp(m.geo, m.dimension()?, source, field, target)?)
+}
+
+pub fn Machine.change(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    match syntax.four(std.text.ascii_upper_str(word)) {
+        "POI1" => .Mesh(mesh.of_part(.Poi1, a.mesh()?.nodes(m.geo))),
+        "TRI3" => {
+            let q = a.mesh()?
+            for p in q.parts { if p.shape.is_quadratic() { fail a.error(.Unsupported, "decoupage d'elements ${p.shape.name()} en TRI3 (passer d'abord par LINEAIRE)") } }
+            .Mesh(mesh.split_quads(q))
+        },
+        "QUAD" => .Mesh(mesh.enrich(mut m.geo, a.mesh()?, mut mesh.Middles.new())),
+        "LINE" => .Mesh(mesh.linearised(a.mesh()?)),
+        "NOEU" => {
+            let model = a.model()?
+            .Element(fem.at_nodes(on_model(model, a.element_fields(), a)?)?)
+        },
+        "CHPO" => {
+            let model = a.model()?
+            let sum = a.flag("SOMM")
+            let _ = a.flag("MOYE")
+            .Nodal(fem.averaged(m.geo, on_model(model, a.element_fields(), a)?, sum)?)
+        },
+        "COMP" => a.rename()?,
+        _ => fail a.error(.Unsupported, "option '$word' (disponibles : POI1, TRI3, QUAD, LINE, NOEUD, CHPO, COMP)"),
+    }
+}
+
+pub fn Machine.invariants(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    let model = a.model()?
+    fem.invariants(model, a.element_fields())?.map { f => Value.Element(f.clone()) }
+}
+
+/// `VMIS`, `PRIN` and `PRES`.
+fn Machine.derived(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    let model = a.model()?
+    match op {
+        .Vmis => .Element(fem.von_mises(model, a.element_fields())?),
+        .Prin => {
+            let sorted = a.flag("TRID")
+            .Element(fem.principal(model, a.element_fields(), sorted)?)
+        },
+        _ => {
+            if !a.flag("MASS") { fail a.error(.Unsupported, "seule l'option MASS est disponible") }
+            let field = a.opt_nodal()
+            let on = a.opt_mesh()
+            let p: fem.Intensity = match field { .Some(f) => .ByPoint(f.clone()), .None => .Uniform(a.number()?) }
+            let place: mesh.Mesh = match (on, field.clone()) {
+                (.Some(q), _) => q,
+                (.None, .Some(f)) => {
+                    // The sides of the model whose points all carry a pressure.
+                    let whole = mesh.empty("DEFA")
+                    for z in model.zones { whole.parts.push(z.part.clone()) }
+                    mesh.touching(m.geo, mesh.boundary(m.geo, whole, m.dimension()?), support_of(f, m.geo), true)
+                },
+                _ => fail a.error(.Type, "MAILLAGE sur lequel la pression agit attendu"),
+            }
+            .Nodal(fem.pressure(m.geo, model, p, place)?)
+        },
+    }
+}

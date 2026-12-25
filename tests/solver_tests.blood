@@ -1,0 +1,756 @@
+/// The fronts of large systems against the band of small ones, on the
+/// same assembled matrices, then through whole scripts.
+namespace solver_tests
+
+/// A script's stiffness `K`, load `F`, and all that a solution needs of them.
+struct Problem { geo: mesh.Geometry, n: fem.Numbering, k: fem.Stiffness, load: Vec<f64>, fixed: Vec<Option<fem.Fixed>>, free: Vec<u64>, rank: Vec<Option<u64>>, places: Vec<Vec<u64>> }
+
+priv fn problem(src: str) -> Problem fails { fault.Fault } {
+    let m = run.Machine.new()
+    let program = syntax.parse(src)?
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } { m.run(program)? }
+    let .Some(.Stiffness(k)) = m.frames[0].vars.lookup("K") else { fail fault.of(.Value, "K") }
+    let .Some(.Nodal(f)) = m.frames[0].vars.lookup("F") else { fail fault.of(.Value, "F") }
+    let n = fem.Numbering.new()
+    n.cover(m.geo, k.blocks)
+    n.cover_held(m.geo, k.constraints)
+    let load: Vec<f64> = Vec.filled(n.len(), 0.0)
+    n.add_load(m.geo, f, 1.0, "RESO", mut load)?
+    let fixed = n.held(m.geo, k, Map.new(), "RESO")?
+    let free: Vec<u64> = []
+    let rank: Vec<Option<u64>> = Vec.filled(n.len(), .None)
+    for i in 0..n.len() {
+        if fixed[i] is .None {
+            rank[i] = .Some(free.len())
+            free.push(i)
+        }
+    }
+    let places = k.blocks.map { b => n.places(m.geo, b) }
+    Problem { geo: m.geo.clone(), n, k, load, fixed, free, rank, places }
+}
+
+/// The fronts of a matrix, on one thread.
+priv fn fronts(move m: algebra.Sparse, spots: Vec<[f64; 3]>) -> algebra.Fronts fails { algebra.Unfit } { provide { std.tasks.Tasks.Deterministic } { algebra.Fronts.of(move m, spots)? } }
+
+/// Which way the fronts end: `ok`, or why they refuse.
+priv fn verdict(p: Problem) -> str {
+    if p.n.sparse(p.geo, p.k.blocks, p.free, p.rank, p.places) is .Some((m, spots)) {
+        try {
+            let _ = fronts(m.clone(), spots)?
+            "ok"
+        } catch {
+            algebra.Unfit.Singular { .. } => "singular",
+            algebra.Unfit.NotPositive => "not positive",
+            algebra.Unfit.TooLarge => "too large",
+            algebra.Unfit.Inexact => "inexact",
+        }
+    } else { "no fronts" }
+}
+
+/// A clamped block pulled askew, `CUB8` or `CU20`.
+priv fn block(shape: str, a: u64, b: u64, c: u64, held: str) -> str {
+    "OPTI DIME 3 ELEM $shape; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI $a A B; S = L TRAN $b (0. 0.7 0.); V = S VOLU TRAN $c (0.1 0.2 3.); H = POIN V PLAN (0.1 0.2 3.) (1.1 0.2 3.) (0.1 0.9 3.) 1.E-6; M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 210.E9 NU 0.3; K = (RIGI M C) $held; F = (FORC (1.E3 -2.E3 5.E3) H);"
+}
+
+const CLAMPED: str = "ET (BLOQ DEPL S)"
+
+/// Displacements and reactions of both solvers agree, and the reactions balance the loads.
+priv fn agree(src: str) -> bool fails { fault.Fault } {
+    let p = problem(src)?
+    let reduced = provide { std.tasks.Tasks.Deterministic } { p.n.reduced(p.geo, p.k.blocks, p.fixed, [], false, "RESO")? }
+    assert reduced.solver is .Band(_)
+    let direct = reduced.solve(p.k.blocks, p.fixed, p.load, [], algebra.RESIDUAL, "RESO")?
+    let .Some((m, spots)) = p.n.sparse(p.geo, p.k.blocks, p.free, p.rank, p.places) else { return false }
+    reduced.solver = .Fronts(fronts(m.clone(), spots) catch { _ => return false })
+    let other = reduced.solve(p.k.blocks, p.fixed, p.load, [], algebra.RESIDUAL, "RESO")?
+    let gap = Vec.from_fn(direct.u.len()) { i => other.u[i] - direct.u[i] }
+    if !(algebra.norm(gap) < 1.0e-9 * algebra.norm(direct.u)) { return false }
+    // `f - K u`: nothing where free, and what supports give, turned over, where held.
+    let left = p.load.clone()
+    p.n.multiply(p.geo, p.k.blocks, -1.0, other.u, mut left)
+    if !(algebra.norm(p.free.map { i => left[i] }) <= algebra.RESIDUAL * algebra.norm(p.load)) { return false }
+    for (d, force) in [(fem.Dof.Ux, 1.0e3f64), (fem.Dof.Uy, -2.0e3), (fem.Dof.Uz, 5.0e3)] {
+        let sum = 0.0
+        for i in 0..p.fixed.len() { if p.fixed[i] is .Some(_) && p.n.keys[i] % fem.DOF_KINDS == d.code() { sum += other.residual[i] } }
+        if !((sum + force).abs() <= 1.0e-9 * 5.0e3) { return false }
+    }
+    true
+}
+
+test "fronts give the displacements and reactions of the band on CUB8" {
+    assert agree(block("CUB8", 6, 5, 14, CLAMPED))?
+}
+
+test "fronts give the displacements and reactions of the band on CU20" {
+    assert agree(block("CU20", 4, 3, 9, CLAMPED))?
+}
+
+test "fronts give the displacements and reactions of the band on PRI6 and TET4" {
+    let held = "M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 210.E9 NU 0.3; K = (RIGI M C) ET (BLOQ DEPL S); F = FORC (1.E3 -2.E3 5.E3) H;"
+    assert agree("OPTI DIME 3; A = 0. 0. 0.; B = 1. 0. 0.; D = 0. 1. 0.; S = MANU TRI3 A B D; V = S VOLU TRAN 6 (0. 0. 1.); H = V POIN PROC (0. 0. 1.); $held")?
+    assert agree("OPTI DIME 3; A = 0. 0. 0.; B = 1. 0. 0.; D = 0. 1. 0.; S = MANU TRI3 A B D; H = 0. 0. 1.; V = MANU TET4 A B D H; $held")?
+}
+
+/// A clamped block under one a million times softer, 11 x 11 x 12 CUB8.
+const TWO: str = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI 11 A B; S = L TRAN 11 (0. 1. 0.); V = S VOLU TRAN 6 (0. 0. 0.5); T = POIN V PLAN (0. 0. .5) (1. 0. .5) (0. 1. .5) 1.E-6; E = ENVE V; F2 = E ELEM APPU STRI T; W = F2 VOLU TRAN 6 (0. 0. 0.5); TT = POIN W PLAN (0. 0. 1.) (1. 0. 1.) (0. 1. 1.) 1.E-6; M = MODE V MECANIQUE ELASTIQUE; N = MODE W MECANIQUE ELASTIQUE; C = (MATE M YOUN 210.E9 NU 0.3) ET (MATE N YOUN 210.E3 NU 0.49); B1 = BLOQ DEPL S;"
+
+test "a solution leaves a true residual under what is asked, on stiff and soft parts alike" {
+    for src in [block("CUB8", 6, 5, 14, CLAMPED), block("CU20", 4, 3, 9, CLAMPED), "$TWO K = (RIGI (M ET N) C) ET B1; F = FORC (1.E3 -2.E3 5.E3) TT;"] {
+        let p = problem(src)?
+        let .Some((m, spots)) = p.n.sparse(p.geo, p.k.blocks, p.free, p.rank, p.places) else { fail fault.of(.Value, "K") }
+        let reduced = fem.Reduced { places: p.places.clone(), free: p.free.clone(), rank: p.rank.clone(), sizes: [], solver: .Fronts(fronts(m.clone(), spots)?) }
+        let got = reduced.solve(p.k.blocks, p.fixed, p.load, [], algebra.RESIDUAL, "RESO")?
+        let left = p.load.clone()
+        p.n.multiply(p.geo, p.k.blocks, -1.0, got.u, mut left)
+        assert algebra.norm(p.free.map { i => left[i] }) <= algebra.RESIDUAL * algebra.norm(p.load)
+    }
+}
+
+test "small loads beside an imposed place are solved as the band does" {
+    // The band's answers at 15082ae.
+    for (load, want) in [("1.", [6.65657221553901e-3f64, 6.65657220477323e-3, 0.0, -1.0e-2, 5.83964168258236e3, -5.83964168258201e3]), ("1.E-9", [6.65657220455772e-3f64, 6.65657220455747e-3, 0.0, -1.0e-2, 5.83964168258236e3, -5.83964168258201e3])] {
+        let got = numbers("$TWO B2 = BLOQ UZ TT; K = (RIGI (M ET N) C) ET B1 ET B2; U = RESO K ((DEPI B2 -0.01) ET (FORC ($load 0. 0.) T)); MESS (MAXI (EXCO UX U)) (MAXI (EXCO UY U)) (MAXI (EXCO UZ U)) (MINI (EXCO UZ U)) (MAXI (EXCO FZ (RESU (REAC B1 U)))) (MAXI (EXCO FZ (RESU (REAC B2 U))));")
+        assert got.len() == want.len()
+        for i in 0..want.len() { assert (got[i] - want[i]).abs() <= 1.0e-11 * want[i].abs() }
+    }
+}
+
+test "fronts refuse a block that floats or turns" {
+    assert verdict(problem(block("CU20", 3, 3, 4, CLAMPED))?) == "ok"
+    assert verdict(problem(block("CU20", 3, 3, 4, ""))?) == "singular"
+    assert verdict(problem(block("CUB8", 4, 4, 5, "ET (BLOQ DEPL L)"))?) == "singular"
+}
+
+test "fronts refuse a matrix that is not positive definite" {
+    let p = problem(block("CUB8", 4, 4, 6, CLAMPED))?
+    let size = p.k.blocks[0].nodes.len() * 3
+    // Weaker diagonals leave a symmetric matrix, with eigenvalues under zero.
+    let weak = p.clone()
+    for b in mut weak.k.blocks { for i in 0..size { b.k[i * size + i] *= 0.7 } }
+    assert verdict(weak) == "not positive"
+    let turned = p.clone()
+    for b in mut turned.k.blocks { for x in mut b.k { x = -x } }
+    assert verdict(turned) == "no fronts"
+    let skew = p.clone()
+    skew.k.blocks[0].k[1] *= 1.5
+    assert verdict(skew) == "no fronts"
+}
+
+/// What a script prints, or the kind of its error.
+priv fn printed(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            fault.Fault { kind, .. } => kind.label(),
+            _ => "unreadable",
+        }
+    }
+}
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in printed(src).replace("\n", " ").split(" ") {
+        if !w.is_empty() { out.push(std.num.parse_f64(w) catch { _ => std.f64.NAN }) }
+    }
+    out
+}
+
+/// 9 x 9 x 9 CU20: a band of 200 MB and more, which is left to the fronts.
+const LARGE: str = "OPTI DIME 3 ELEM CU20; A = 0. 0. 0.; B = 2. 0. 0.; L = DROI 9 A B; S = L TRAN 9 (0. 2. 0.); V = S VOLU TRAN 9 (0. 0. 2.); T = POIN V PLAN (0. 0. 2.) (1. 0. 2.) (0. 1. 2.) 1.E-6; E = ENVE V; TOP = E ELEM APPU STRI T; "
+
+test "a large block in tension follows the closed form and balances its load" {
+    // Free to shrink sideways: uniaxial stress 3 MPa everywhere.
+    let src = "$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; X = POIN V PLAN A (0. 1. 0.) (0. 0. 1.) 1.E-6; Y = POIN V PLAN A (1. 0. 0.) (0. 0. 1.) 1.E-6; K = (RIGI M C) ET (BLOQ UZ S) ET (BLOQ UX X) ET (BLOQ UY Y); F = PRES MASS M -3.E6 TOP; U = RESO K F; Q = 2. 2. 2.; Q = V POIN PROC Q; R = RESU (REAC K U); G = SIGM M C U; MESS (EXTR U UZ Q) (EXTR U UX Q) (EXTR U UY Q) (MAXI (EXCO FZ (RESU F))) (MAXI (EXCO FZ R)) (MAXI G) (MINI G);"
+    let got = numbers(src)
+    let want: Vec<f64> = [3.0e-5, -7.5e-6, -7.5e-6, 1.2e7, -1.2e7, 3.0e6]
+    assert got.len() == 7
+    for i in 0..want.len() { assert (got[i] - want[i]).abs() <= 1.0e-9 * want[i].abs() }
+    assert got[6].abs() <= 1.0e-9 * 3.0e6
+}
+
+test "sums of the reactions of a large clamped block are known where they cancel" {
+    let got = numbers("$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; K = (RIGI M C) ET (BLOQ DEPL S); F = PRES MASS M 0.75E6 TOP; R = RESU (REAC K (RESO K F)); MESS (MAXI (EXCO FX R)) (MAXI (EXCO FY R)) (MAXI (EXCO FZ R));")
+    assert got.len() == 3
+    assert got[0].abs() <= 1.0e-3 && got[1].abs() <= 1.0e-3 && (got[2] - 3.0e6).abs() <= 1.0e-3
+}
+
+test "so are they under a pressure that the script computes" {
+    let got = numbers("$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; K = (RIGI M C) ET (BLOQ DEPL S); F = PRES MASS M (3.E6 / (MESU TOP)) TOP; R = RESU (REAC K (RESO K F)); MESS (MAXI (EXCO FX R)) (MAXI (EXCO FY R)) (MAXI (EXCO FZ R));")
+    assert got.len() == 3
+    assert got[0].abs() <= 1.0e-3 && got[1].abs() <= 1.0e-3 && (got[2] - 3.0e6).abs() <= 1.0e-3
+}
+
+test "a large block that floats is refused" {
+    assert printed("$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; F = FORC (0. 0. 1.) T; U = RESO (RIGI M C) F;") == fault.Kind.Singular.label()
+}
+
+/// Whether a problem is left to the fronts.
+priv fn is_left(p: Problem) -> bool { provide { std.tasks.Tasks.Deterministic } { (p.n.fronts(p.geo, p.k.blocks, p.free, p.rank, p.places, "RESO") catch { _ => return false }) is .Some(_) } }
+
+test "only what is too wide for the band goes to the fronts, thin shells too" {
+    let loaded = "$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; K = (RIGI M C) ET (BLOQ DEPL S); F = FORC (0. 0. 1.) T;"
+    assert is_left(problem(loaded)?)
+    assert !is_left(problem(block("CU20", 4, 3, 9, CLAMPED))?)
+    assert is_left(problem("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 10. 0. 0.; L = DROI 50 A B; S = L TRAN 50 (0. 10. 0.5); Z = S POIN PROC (10. 10. .5); M = MODE S MECANIQUE ELASTIQUE COQ4; C = MATE M YOUN 210.E9 NU 0.3 EPAI 0.05; K = (RIGI M C) ET (BLOQ DEPL ROTA L); F = FORC (1. 2. -30.) Z;")?)
+}
+
+/// `n` unknowns on a line, a unit diagonal and these links.
+priv fn chain(n: u64, links: Vec<(u64, u64, f64)>) -> algebra.Sparse {
+    let starts: Vec<u64> = [0]
+    let (cols, values): (Vec<u32>, Vec<f64>) = ([], [])
+    for row in 0..n {
+        for (i, j, value) in links {
+            if std.num.min(i, j) != row { continue }
+            cols.push(std.num.max(i, j).to_u32())
+            for k in 0..(algebra.TEAM * algebra.TEAM) { values.push(if k == 0 { value } else { 0.0 }) }
+        }
+        starts.push(cols.len())
+    }
+    algebra.Sparse { order: Vec.from_fn(n) { k => k }, teams: Vec.from_fn(n + 1) { k => k }, inside: Vec.filled(n, [0.0, 0.0, 0.0]), starts, cols, values, scale: Vec.filled(n, 1.0) }
+}
+
+/// The error told for that matrix, 1 when it is refused, and the solution for `rhs`.
+priv fn outcome(n: u64, links: Vec<(u64, u64, f64)>, rhs: Vec<f64>) -> (f64, Vec<f64>) {
+    try {
+        let g = fronts(chain(n, links), Vec.from_fn(n) { k => [0.1 * k.to_f64(), 0.0, 0.0] })?
+        (g.error, g.solve(rhs, algebra.RESIDUAL)?)
+    } catch { _ => (1.0, []) }
+}
+
+/// The error of the matrix with one link, whose softest motion is that of `i` and `j` alone.
+priv fn linked(n: u64, i: u64, j: u64, link: f64, rhs: Vec<f64>) -> f64 { outcome(n, [(i, j, link)], rhs).0 }
+
+test "no place nor symmetry hides a motion without stiffness, or with too little or less than none" {
+    let n: u64 = 9
+    for j in 1..n {
+        for i in 0..j {
+            for sign in [1.0f64, -1.0] {
+                // A load that does not see the motion.
+                let rhs = Vec.from_fn(n) { k => if k == j { sign } else { 1.0 } }
+                assert linked(n, i, j, sign, rhs) == 1.0
+                assert linked(n, i, j, 2.0 * sign, rhs) == 1.0
+                assert linked(n, i, j, 0.999999999999 * sign, rhs) >= 1.0e-4
+                assert linked(n, i, j, 0.5 * sign, rhs) <= 1.0e-13
+            }
+        }
+    }
+}
+
+test "the same holds for two unknowns of one point" {
+    for (link, x) in [(1.0f64, 0.0f64), (1.0, 1.0), (2.0, 0.0), (2.0, 1.0), (0.999999999999, 0.0), (0.999999999999, 1.0)] {
+        let m = algebra.Sparse { order: [0, 1], teams: [0, 2], inside: [[link, 0.0, 0.0]], starts: [0, 0], cols: [], values: [], scale: [1.0, 1.0] }
+        let error = try { fronts(move m, [[0.0, 0.0, 0.0], [x, 0.0, 0.0]])?.error } catch { _ => 1.0 }
+        assert error >= if link < 1.0 { 1.0e-4 } else { 1.0 }
+    }
+}
+
+/// The pair 29 and 117 of 120, which both fixed trials of `ac1007d` missed.
+priv fn adversary(link: f64) -> f64 { linked(120, 29, 117, link, Vec.filled(120, 1.0)) }
+
+test "adversary 1.0" { assert adversary(1.0) == 1.0 }
+
+test "adversary 1.000000000001" { assert adversary(1.000000000001) == 1.0 }
+
+test "adversary 0.999999999999" { assert adversary(0.999999999999) >= 1.0e-4 }
+
+test "adversary solution" {
+    let n: u64 = 120
+    let link: f64 = 0.999999999999
+    let rhs: Vec<f64> = Vec.filled(n, 1.0)
+    rhs[29] += 1.0e-11
+    let (error, x) = outcome(n, [(29, 117, link)], rhs)
+    assert error < 1.0
+    assert ((x[29] - x[117]) - (rhs[29] - rhs[117]) / (1.0 - link)).abs() < 1.0e-9
+}
+
+/// The next of a fixed sequence of numbers that look random (Lehmer's).
+priv fn follower(mut seed: u64) -> u64 {
+    seed = seed * 48271 % 2147483647
+    seed
+}
+
+/// Links between these unknowns, in a ring. The softest eigenvalue is `1 - c`, for the motion
+/// where all move together, but for their `signs`. Nothing else tells that motion.
+priv fn ring(at: Vec<u64>, signs: Vec<f64>, c: f64) -> Vec<(u64, u64, f64)> {
+    let size = at.len()
+    if size == 2 { return [(at[0], at[1], -c * signs[0] * signs[1])] }
+    Vec.from_fn(size) { k => (at[k], at[(k + 1) % size], -0.5 * c * signs[k] * signs[(k + 1) % size]) }
+}
+
+/// Rings of `size` unknowns, wherever they are among up to 200, `turns` times.
+priv fn none_hides(size: u64, turns: u64, start: u64) {
+    let seed = start
+    for _ in 0..turns {
+        let n = 20 + follower(mut seed) % 180
+        let at: Vec<u64> = []
+        while at.len() < size {
+            let k = follower(mut seed) % n
+            if !at.contains(k) { at.push(k) }
+        }
+        let signs: Vec<f64> = at.map { _ => if follower(mut seed) % 2 == 0 { 1.0 } else { -1.0 } }
+        let rhs: Vec<f64> = Vec.filled(n, 1.0)
+        for k in 0..size { rhs[at[k]] = signs[k] }
+        assert outcome(n, ring(at, signs, 1.0), rhs).0 == 1.0
+        assert outcome(n, ring(at, signs, 1.000000000001), rhs).0 == 1.0
+        assert outcome(n, ring(at, signs, 1.5), rhs).0 == 1.0
+        assert outcome(n, ring(at, signs, 0.5), rhs).0 <= 1.0e-13
+        let soft: f64 = 0.999999999999
+        let (error, x) = outcome(n, ring(at, signs, soft), rhs)
+        assert error >= 1.0e-4 && error < 1.0
+        for k in 0..size { assert (x[at[k]] * signs[k] * (1.0 - soft) - 1.0).abs() <= 1.0e-12 }
+    }
+}
+
+test "no pair hides" { none_hides(2, 8, 14) }
+
+test "no motion of three unknowns hides" { none_hides(3, 4, 21) }
+
+test "no other motion of three unknowns hides" { none_hides(3, 4, 77) }
+
+test "no motion of four unknowns hides" { none_hides(4, 8, 28) }
+
+test "no motion of seven unknowns hides" { none_hides(7, 4, 49) }
+
+test "no motion of twenty unknowns hides" { none_hides(20, 3, 140) }
+
+test "the inverse is measured for each unknown, also where no pivot shows how soft it is" {
+    // A chain held at both ends: every pivot is above a half. Unknown `k` gives
+    // `2 k (n + 1 - k) / (n + 1)`, and the smallest eigenvalue is `1 - cos(pi / (n + 1))`.
+    for n in [10u64, 100, 1000] {
+        let g = fronts(chain(n, Vec.from_fn(n - 1) { k => (k, k + 1, -0.5) }), Vec.from_fn(n) { k => [k.to_f64(), 0.0, 0.0] })?
+        let give = g.inverse_diagonal()
+        for k in 1..=n {
+            let want = 2.0 * k.to_f64() * (n + 1 - k).to_f64() / (n + 1).to_f64()
+            assert (give[k - 1] - want).abs() <= 1.0e-4 * want
+        }
+        let half = 0.5 * std.f64.PI / (n + 1).to_f64()
+        let inverse = 0.5 / (std.f64.sin(half) * std.f64.sin(half))
+        // Never under what the softest motion does, nor far above.
+        assert g.error >= std.f64.EPSILON * inverse && g.error <= 2.0 * std.f64.EPSILON * inverse
+    }
+}
+
+test "the inverse of a block is that of the band" {
+    for shape in ["CUB8", "CU20"] {
+        let p = problem(block(shape, 3, 3, 5, CLAMPED))?
+        let .Some((m, spots)) = p.n.sparse(p.geo, p.k.blocks, p.free, p.rank, p.places) else { fail fault.of(.Value, "K") }
+        let entries: Vec<algebra.Entry> = []
+        for b in 0..p.places.len() {
+            let at = p.places[b].clone()
+            for i in 0..at.len() { for j in 0..at.len() {
+                if p.rank[at[i]] is .Some(row) && p.rank[at[j]] is .Some(col) { entries.push(algebra.Entry { row, col, value: p.k.blocks[b].k[i * at.len() + j] }) }
+            } }
+        }
+        let want = algebra.inverse_diagonal(p.free.len(), entries) ?? []
+        let got = fronts(m.clone(), spots)?.inverse_diagonal()
+        assert want.len() == got.len() && !got.is_empty()
+        for i in 0..got.len() { assert (got[i] - want[i]).abs() <= 1.0e-4 * want[i] }
+    }
+}
+
+/// Four unknowns far apart among 98, that nearly move as one in pairs: the terms of the inverse
+/// cancel by nearly all their digits. The exact error is 0.0194 for `k = 111`, over the 0.01
+/// that is refused.
+priv fn cancelling(k: u64) -> algebra.Sparse {
+    let c: f64 = 5.0e-6
+    chain(98, [(0, 1, 0.9999999999), (1, 96, c), (1, 97, c + 1.0e-14 * k.to_f64()), (96, 97, 0.999999999999985)])
+}
+
+test "an inverse whose terms cancel is never told under zero, nor under the error that is refused" {
+    // Told with -0.74 at 111 by an inverse in short reals. The least of the exact ones is 0.0148.
+    provide { std.tasks.PoolTasks } { for k in 0..200u64 { assert (try { algebra.Fronts.of(cancelling(k), Vec.filled(98, [0.0, 0.0, 0.0]))?.error } catch { _ => 1.0 }) == 1.0 } }
+}
+
+test "the bound on an inverse whose terms cancel is above the exact one" {
+    // The same with 1 - 1e-12 for the last link; exact inverses from rational numbers.
+    let m = chain(98, [(0, 1, 0.9999999999), (1, 96, 5.0e-6), (1, 97, 5.0e-6 + 1.0e-13), (96, 97, 0.999999999999)])
+    let g = fronts(move m, Vec.filled(98, [0.0, 0.0, 0.0]))?
+    let give = g.inverse_diagonal()
+    for (at, want) in [(0u64, 5714448464.003911f64), (1, 5714448464.146801), (96, 500025346429.6245), (97, 500025349286.912)] { assert give[at] >= want * (1.0 - 1.0e-9) && give[at] <= want * 1.1 }
+    assert g.error >= 2.2459358655939e-4 && g.error <= 2.27e-4
+}
+
+/// Why a matrix without links, all of whose rows stand on one point, is not taken: one front.
+priv fn heaped(n: u64) -> str needs { std.tasks.Tasks } {
+    try {
+        let _ = algebra.Fronts.of(chain(n, []), Vec.filled(n, [0.0, 0.0, 0.0]))?
+        "ok"
+    } catch {
+        algebra.Unfit.TooLarge => "too large",
+        _ => "other",
+    }
+}
+
+test "what does not fit in memory is refused before anything is reserved" {
+    // 40000 rows need 13 GB for their front, 35000 need 10. At 20000 the front fits, not its inverse beside it.
+    provide { std.tasks.PoolTasks } {
+        for n in [40000u64, 37500, 35000, 30000, 25000, 20000] { assert heaped(n) == "too large" }
+        assert heaped(500) == "ok"
+    }
+}
+
+/// The solution of up to three unknowns in a line with links of 0.5 and 0.25 and these scales.
+priv fn stretched(scale: Vec<f64>, rhs: Vec<f64>) -> Vec<f64> fails { algebra.Unfit } {
+    let n = scale.len()
+    let links: Vec<(u64, u64, f64)> = [(0, 1, 0.5), (1, 2, 0.25)]
+    let m = chain(n, links[0..(n - 1)].to_vec())
+    m.scale = scale.clone()
+    fronts(move m, Vec.filled(n, [0.0, 0.0, 0.0]))?.solve(rhs, algebra.RESIDUAL)?
+}
+
+test "an unknown that only its scale makes large is solved for too" {
+    // Exact solutions from rational numbers. The first unknown is nothing but what rounds off
+    // in the numbers given: a real loses it in the scaled right-hand side.
+    let cases: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = [
+        ([1.0e5, 1.0], [0.5 / 1.0e5, 1.0], [5.453536927602087e-12, 1.0]),
+        ([1.0e50, 1.0], [0.5 / 1.0e50, 1.0], [-2.3187116470197522e33, 1.0]),
+        ([1.0e-50, 1.0], [0.5 / 1.0e-50, 1.0], [5.594261474446747e-67, 1.0]),
+        ([1.0e120, 1.0], [0.5 / 1.0e120, 1.0], [-2.7593078866988262e103, 1.0]),
+        ([1.0e100, 1.0e50, 1.0], [0.5 / 1.0e100, 1.0 / 1.0e50, 0.25], [4.976875722591739e83, 1.0e50, 1.5910680884867992e-17]),
+        ([1.0, 1.0e40, 1.0e-30], [0.5, 1.0 / 1.0e40, 0.25 / 1.0e-30], [2.7624538236801175e-17, 1.0e40, 4.4331583911290814e-48]),
+        ([1.0e60, 1.0e30, 1.0e-10], [0.5 / 1.0e60, 1.0 / 1.0e30, 0.25 / 1.0e-10], [9.35219018273205e43, 9.999999999999999e29, 4.136917621960484e-27]),
+    ]
+    for (scale, rhs, want) in cases {
+        let x = stretched(scale, rhs)?
+        for k in 0..x.len() { assert (x[k] - want[k]).abs() <= 1.0e-12 * want[k].abs() }
+    }
+}
+
+test "a stiffness assembled from elements keeps what its scales round off" {
+    let p = problem(block("CUB8", 3, 3, 4, CLAMPED))?
+    let .Some((m, _)) = p.n.sparse(p.geo, p.k.blocks, p.free, p.rank, p.places) else { fail fault.of(.Value, "K") }
+    let whole: Vec<algebra.Exact> = Vec.filled(m.scale.len(), algebra.Exact.of(0.0))
+    for b in 0..p.places.len() {
+        let size = p.places[b].len()
+        for i in 0..size { if p.rank[p.places[b][i]] is .Some(k) { whole[k] = whole[k].plus(algebra.Exact.of(p.k.blocks[b].k[i * size + i])) } }
+    }
+    let rounded: u64 = 0
+    for r in 0..m.scale.len() {
+        let gap = whole[m.order[r]].by(m.scale[r]).by(m.scale[r]).plus(algebra.Exact.of(-1.0)).plus(algebra.Exact.of(-m.slips.own[r])).round()
+        assert gap.abs() <= 1.0e-31
+        if m.slips.own[r] != 0.0 { rounded += 1 }
+    }
+    assert rounded > 0
+}
+
+test "a nearly incompressible block is not taken for a singular one" {
+    let src = block("CUB8", 5, 5, 6, CLAMPED).replace("NU 0.3", "NU 0.499999")
+    assert src.contains("0.499999") && verdict(problem(src)?) == "ok"
+}
+
+/// The error told for two links to one unknown, whose pivot `1 - a^2 - b^2` keeps few digits,
+/// and the exact one.
+priv fn worn(b: f64) -> (f64, f64) {
+    let a: f64 = 0.5611
+    let one = algebra.Exact.of(1.0)
+    let pivot = one.plus(algebra.Exact.of(-a).by(a)).plus(algebra.Exact.of(-b).by(b)).round()
+    let told = try { fronts(chain(10, [(0, 2, a), (1, 2, b)]), Vec.filled(10, [0.0, 0.0, 0.0]))?.error } catch { _ => 1.0 }
+    // Seven terms of 1, and `1 + a^2 / p`, `1 + b^2 / p` and `1 / p`, where `a^2 + b^2 = 1 - p`.
+    (told, std.f64.EPSILON * (8.0 + 2.0 / pivot))
+}
+
+test "what the pivots round off counts in the error told" {
+    // Told with 0.009975 from the pivot as rounded; the exact error is 0.010004.
+    let (told, exact) = worn(0.8277480232534268)
+    assert exact > 0.01 && told == 1.0
+    let (taken, refused) = (0u64, 0u64)
+    for k in 0..400u64 {
+        let (told, exact) = worn(0.8277480232534268 - 1.0e-15 * k.to_f64())
+        assert told >= exact
+        if told < 1.0 {
+            // What the inverse itself rounds may double it.
+            assert told <= 2.2 * exact
+            taken += 1
+        } else { refused += 1 }
+    }
+    assert taken > 300 && refused > 0
+}
+
+/// How `stretched` ends: with finite numbers, or refused.
+priv fn stretches(scale: Vec<f64>, rhs: Vec<f64>) -> str {
+    let x = stretched(scale, rhs) catch { _ => return "refused" }
+    if x.all({ v => v.is_finite() }) { "finite" } else { "not finite" }
+}
+
+test "a solution that its nearest reals do not hold is refused" {
+    // The first row asks for `1e24 x0 + 5e11 x1 = 0`: the nearest reals leave 7e-5.
+    for s in [1.0e-12f64, 1.0e-100, 1.0e-150] { assert stretches([s, 1.0], [0.0, 1.0]) == "refused" }
+    // 1e310, then 1e-330.
+    assert stretches([1.0e150], [1.0e10]) == "refused"
+    assert stretches([1.0e-150], [1.0e-30]) == "refused"
+    // A scaled right-hand side of 1e310, one of 1e-350, and a residual of which nothing would be seen.
+    assert stretches([1.0e150, 1.0], [1.0e160, 1.0]) == "refused"
+    assert stretches([1.0e-150], [1.0e-200]) == "refused"
+    assert stretches([1.0, 1.0], [5.0e-324, 0.0]) == "refused"
+    // An inverse of 1e310, a stiffness of 1e310, and scales that are none.
+    for s in [1.0e155f64, 1.0e-155, 0.0, std.f64.INFINITY, std.f64.NAN] {
+        assert stretches([s], [0.0]) == "refused"
+        assert stretches([s, 1.0], [0.0, 1.0]) == "refused"
+    }
+}
+
+test "extreme scales are taken where reals hold the solution" {
+    let cases: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = [
+        ([1.0e12, 1.0], [0.0, 1.0], [-2.0e12 / 3.0, 4.0 / 3.0]),
+        ([1.0e-12, 1.0], [1.0e12, 0.0], [4.0e-12 / 3.0, -2.0 / 3.0]),
+        ([1.0e150], [1.0e-10], [1.0e290]),
+        ([1.0e-150], [1.0e30], [1.0e-270]),
+        ([1.0e-150], [0.0], [0.0]),
+        ([1.0e150, 1.0], [0.0, 0.0], [0.0, 0.0]),
+    ]
+    for (scale, rhs, want) in cases {
+        let x = stretched(scale, rhs)?
+        for k in 0..x.len() { assert (x[k] - want[k]).abs() <= 1.0e-12 * want[k].abs() }
+    }
+}
+
+test "the reals given back leave the residual asked, whatever the scales" {
+    // `s^2` and `s` times what the two rows leave takes no division: rational but for the end.
+    let (taken, refused) = (0u64, 0u64)
+    let scale: f64 = 1.1
+    for _ in 0..60u64 {
+        for up in [true, false] {
+            let s = if up { scale } else { 1.0 / scale }
+            for rhs in [[0.0f64, 1.0], [1.0, 0.0], [0.3, 0.7], [1.0e-6, 1.0e3]] {
+                let x = stretched([s, 1.0], rhs.to_vec()) catch { _ => {
+                    refused += 1
+                    continue
+                } }
+                let (e, f) = (algebra.Exact.of(-x[0]), algebra.Exact.of(-x[1]))
+                let first = algebra.Exact.of(rhs[0]).by(s).by(s).plus(e).plus(f.by(0.5).by(s)).round() / s / s
+                let second = algebra.Exact.of(rhs[1]).by(s).plus(e.by(0.5)).plus(f.by(s)).round() / s
+                assert algebra.norm([first, second]) <= algebra.RESIDUAL * algebra.norm(rhs.to_vec())
+                taken += 1
+            }
+        }
+        scale *= 2.0
+    }
+    assert taken > 200 && refused > 0
+}
+
+/// Links of five unknowns to a sixth that cancel but for the third, which twice the digits of
+/// a real lose beside the first.
+const CANCELLING: [f64; 5] = [0.25, 1.0e-20, 1.0e-40, -1.0e-20, -0.25]
+
+/// Whether the reals `x` leave `share` of the loads of the star, all of them 1 but the last one:
+/// `s^2` times its residuals takes no division.
+priv fn star_holds(x: Vec<f64>, s: f64, share: f64) -> bool {
+    let own = algebra.Exact.of(-x[5])
+    let last = own.clone()
+    let left: Vec<f64> = []
+    for i in 0..5u64 {
+        left.push(algebra.Exact.of(1.0).minus(algebra.Exact.of(x[i])).by(s).plus(own.by(CANCELLING[i])).round() / s)
+        last = last.minus(algebra.Exact.of(x[i]).by(CANCELLING[i]).by(s))
+    }
+    left.push(last.round() / s / s)
+    algebra.norm(left) <= share * 5.0f64.sqrt()
+}
+
+test "terms that cancel beyond twice the digits of a real are not lost" {
+    let links: Vec<(u64, u64, f64)> = Vec.from_fn(5) { i => (i, 5u64, CANCELLING[i]) }
+    let (taken, refused) = (0u64, 0u64)
+    let s: f64 = 1.0
+    for _ in 0..51u64 {
+        let m = chain(6, links)
+        m.scale[5] = s
+        let g = fronts(move m, Vec.filled(6, [0.0, 0.0, 0.0]))?
+        for share in [algebra.RESIDUAL, algebra.CORRECTION] {
+            let x = g.solve([1.0, 1.0, 1.0, 1.0, 1.0, 0.0], share) catch { _ => {
+                // The reals nearest to the solution leave 1.4e-41 / s on the last row.
+                assert 1.4e-41 / s > share
+                refused += 1
+                continue
+            } }
+            assert star_holds(x, s, share)
+            taken += 1
+        }
+        s *= 0.01
+    }
+    assert taken == 35 && refused == 67
+}
+
+/// A model of `n` points along a line, each held by a stiffness of 1 but the last, which has `last`
+/// and the links `pulls` to the first ones, as elements of their own.
+priv fn spokes(n: u64, last: f64, pulls: Vec<(u64, f64)>) -> (mesh.Geometry, Vec<fem.Block>) {
+    let g = mesh.Geometry.new()
+    let nodes: Vec<u64> = Vec.from_fn(n) { i => g.add(mesh.Vec3 { x: i.to_f64(), y: 0.0, z: 0.0 }, 1.0) }
+    let blocks: Vec<fem.Block> = []
+    for i in 0..n { blocks.push(fem.Block { nodes: [nodes[i]], dofs: [.Ux], k: [if i == n - 1 { last } else { 1.0 }] }) }
+    // Zeros make the matrix too wide for the band.
+    for i in 0..(n - 1) { blocks.push(fem.Block { nodes: [nodes[i], nodes[n - 1]], dofs: [.Ux], k: [0.0, 0.0, 0.0, 0.0] }) }
+    for (i, c) in pulls { blocks.push(fem.Block { nodes: [nodes[i], nodes[n - 1]], dofs: [.Ux], k: [0.0, c, c, 0.0] }) }
+    (g, blocks)
+}
+
+/// `|f - K u| / |f|` from the elements, without rounding but for the norm.
+priv fn true_residual(g: mesh.Geometry, blocks: Vec<fem.Block>, load: Vec<f64>, u: Vec<algebra.Exact>) -> f64 {
+    let n = fem.Numbering.new()
+    n.cover(g, blocks)
+    let left = load.map { x => algebra.Exact.of(x) }
+    for b in blocks {
+        let at = n.places(g, b)
+        for i in 0..at.len() { for j in 0..at.len() { if b.k[i * at.len() + j] != 0.0 { left[at[i]] = left[at[i]].minus(u[at[j]].by(b.k[i * at.len() + j])) } } }
+    }
+    algebra.norm(left.map { x => x.round() }) / algebra.norm(load)
+}
+
+test "RESO balances forces that cancel beyond twice the digits of a real, or refuses" {
+    provide { std.tasks.PoolTasks } {
+        let n: u64 = 1500
+        let load = Vec.from_fn(n) { i => if i < 5 { 1.0f64 } else { 0.0 } }
+        let verdicts: Vec<bool> = []
+        for big in [1.0f64, 1.0e10, 1.0e25, 1.0e35, 1.0e45, 1.0e60, 2.037035976334486e90] {
+            let (g, blocks) = spokes(n, big * big, Vec.from_fn(5) { i => (i, CANCELLING[i] * big) })
+            let f = fem.NodalField { parts: [fem.NodalPart { comp: "FX", nodes: Vec.from_fn(5) { i => blocks[i].nodes[0] }, values: Vec.filled(5, 1.0) }] }
+            let a = fem.equilibrium(g, fem.Stiffness { blocks: blocks.clone(), constraints: [] }, f) catch { _ => {
+                verdicts.push(false)
+                continue
+            } }
+            assert true_residual(g, blocks, load, a.u.parts[0].fine.map { x => x.x.clone() }) <= algebra.RESIDUAL
+            verdicts.push(true)
+        }
+        assert verdicts == [true, true, true, true, true, false, false]
+    }
+}
+
+test "elements that cancel in a term of the matrix are not taken for less than they are" {
+    provide { std.tasks.PoolTasks } {
+        let n: u64 = 1500
+        let load = Vec.from_fn(n) { i => if i == 0 { 1.0f64 } else { 0.0 } }
+        let free: Vec<Option<fem.Fixed>> = Vec.filled(n, .None)
+        for big in [1.0f64, 1.0e15, 1.0e60, 1.0e90] {
+            let (g, blocks) = spokes(n, big * big, [(0, 0.25 * big), (0, 1.0e-20 * big), (0, 1.0e-40 * big), (0, -1.0e-20 * big), (0, -0.25 * big)])
+            let numbers = fem.Numbering.new()
+            numbers.cover(g, blocks)
+            let got = numbers.solve(g, blocks, free, load, [], "PASAPAS") catch { _ => {
+                assert big > 1.0e20
+                continue
+            } }
+            assert true_residual(g, blocks, load, got.u.map { x => algebra.Exact.of(x) }) <= algebra.RESIDUAL
+            assert big < 1.0e20
+        }
+    }
+}
+
+test "a quotient in digits is as near as it is told" {
+    for (x, k) in [(1.0f64, 3.0f64), (-0.7, 1.1e-100), (2.5e-120, 7.0e60), (5.0e-324, 3.0e-150), (1.0e200, 3.0e-50), (0.0, 3.0), (6.0, 2.0)] {
+        for least in [0.0f64, 1.0e-40, 1.0e300] {
+            let q = algebra.Exact.divided_out(x, k, least)
+            let gap = algebra.Exact.of(x).minus(q.by(k))
+            assert gap.round().abs() <= 1.000001 * (q.lost * k + gap.lost)
+        }
+    }
+}
+
+/// The answer of `RESO` for the element `k` between the first two of 1,500 points, the others being held by
+/// stiffnesses of 1; the first five bear `loads`. Zeros make the matrix too wide for the band.
+priv fn paired(k: [f64; 4], loads: [f64; 5]) -> Vec<f64> needs { std.tasks.Tasks } fails { fault.Fault } {
+    let n: u64 = 1500
+    let g = mesh.Geometry.new()
+    let nodes: Vec<u64> = Vec.from_fn(n) { i => g.add(mesh.Vec3 { x: i.to_f64(), y: 0.0, z: 0.0 }, 1.0) }
+    let blocks: Vec<fem.Block> = [fem.Block { nodes: [nodes[0], nodes[1]], dofs: [.Ux], k: k.to_vec() }]
+    for i in 2..n { blocks.push(fem.Block { nodes: [nodes[i]], dofs: [.Ux], k: [1.0] }) }
+    for i in 1..n { blocks.push(fem.Block { nodes: [nodes[0], nodes[i]], dofs: [.Ux], k: [0.0, 0.0, 0.0, 0.0] }) }
+    let f = fem.NodalField { parts: [fem.NodalPart { comp: "FX", nodes: Vec.from_fn(5) { i => nodes[i] }, values: loads.to_vec() }] }
+    let a = fem.equilibrium(g, fem.Stiffness { blocks: blocks.clone(), constraints: [] }, f)?
+    let load = Vec.from_fn(n) { i => if i < 5 { loads[i] } else { 0.0 } }
+    assert true_residual(g, blocks, load, a.u.parts[0].fine.map { x => x.x.clone() }) <= algebra.RESIDUAL
+    a.u.parts[0].values.clone()
+}
+
+test "RESO sees the force of a small stiffness on a large motion, beside a large stiffness" {
+    provide { std.tasks.PoolTasks } {
+        // 2^340 and 2^-540: the displacements are 0 and 2^540.
+        let soft: f64 = 2.778448436856347e-163
+        let u = paired([2.2397447421778042e102, soft, soft, soft], [1.0, 1.0, 1.0, 1.0, 1.0])?
+        assert u[0] == 0.0 && u[1] == 1.0 / soft && u[2] == 1.0
+    }
+}
+
+test "RESO takes stiffnesses and forces whose sizes add up to more than the largest real" {
+    provide { std.tasks.PoolTasks } {
+        for first in [0.0f64, 1.0e308] {
+            let u = paired([1.0e308, 0.0, 0.0, 1.0], [first, 1.0, 1.0, 1.0, 1.0])?
+            assert u[0] == first / 1.0e308 && u[1] == 1.0 && u[4] == 1.0
+        }
+    }
+}
+
+test "the fronts take right-hand sides whose sizes add up to more than the largest real" {
+    // Rows of 1 and 0.5: 2/3 of each side less a third of the other.
+    let g = fronts(chain(2, [(0, 1, 0.5)]), Vec.filled(2, [0.0, 0.0, 0.0]))?
+    for big in [1.0f64, 1.0e308] {
+        let x = g.solve([big, big], algebra.RESIDUAL)?
+        for v in x { assert (v / big - 2.0 / 3.0).abs() <= 1.0e-15 }
+    }
+    let sizes = algebra.faint(1.0e308) + algebra.faint(-1.0e308) + algebra.faint(1.7e308)
+    assert algebra.sum_blur(100.0, sizes) < 1.0e280 && algebra.sum_blur(100.0, sizes) > 1.0e278
+}
+
+test "a sum of products loses no term for its size" {
+    let cases: [([f64; 3], [f64; 3], f64); 6] = [
+        // Small factors beside large ones, on large motions.
+        ([1.0e102, 3.0e-163, -1.0e102], [1.0, 5.0e162, 1.0], 0.0),
+        ([1.0e300, 7.0e-300, 5.0e-324], [0.0, 3.0e299, 1.0e300], 2.0),
+        // Small factors alone.
+        ([1.0e-200, 3.0e-300, 5.0e-324], [1.0e-10, 1.0e290, 1.0e300], 1.0e-9),
+        ([1.0e-150, -1.0e-150, 1.0e-160], [1.0, 1.0, 1.0e-20], 0.0),
+        // Sums that no real holds on the way.
+        ([1.0e308, 1.0e308, -1.0e308], [1.5, 1.5, 1.5], 0.0),
+        ([1.5, 1.5, -1.5], [1.0e308, 1.0e308, 1.0e308], 1.0e300),
+    ]
+    for (row, x, less) in cases {
+        let got = algebra.dot_twin(row.to_vec(), 0, x.to_vec().map { v => algebra.Twin.of(v) }, less)
+        let (left, sizes) = (algebra.Exact.of(-less).minus(algebra.Exact.of_twin(got)), algebra.faint(less))
+        // From the terms that cancel to the others: the exact sum itself must be a real.
+        for k in [0u64, 2, 1] {
+            left = left.plus(algebra.Exact.of(row[k]).by(x[k]))
+            sizes += algebra.faint(row[k] * x[k])
+        }
+        assert left.round().abs() <= algebra.sum_blur(4.0, sizes) + 3.0 * algebra.dot_sunk(sizes)
+    }
+}
+
+/// Prints of a run that reads and writes under `kept`, or the kind of its error.
+priv fn printed_in(src: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute_with(src, .Some("kept"), .Some("kept"))?
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            fault.Fault { kind, .. } => kind.label(),
+            _ => "unreadable",
+        }
+    }
+}
+
+test "what the fronts solve comes back from SAUV, and is solved again to the same digits" {
+    let held = "K = (RIGI M C) ET (BLOQ DEPL S);"
+    let made = "$LARGE M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; F = PRES MASS M 0.75E6 TOP; $held"
+    assert is_left(problem(made)?)
+    let show = "MESS (MAXI (EXCO UZ U)) (MINI (EXCO UZ U)) (MAXI (EXCO FZ R)) (MAXI (SIGM M C U)) (MINI (SIGM M C U));"
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        try { std.sys.Fs.make_dir_all("kept")? } catch { std.sys.IoError { .. } => { assert false } }
+        let first = printed_in("$made U = RESO K F; R = RESU (REAC K U); OPTI 'SAUV' 's'; SAUV V S M C F U R; $show")
+        // The fields of the file, then those of the restored model and loads.
+        assert printed_in("OPTI 'REST' 's'; REST; $show") == first
+        assert printed_in("OPTI 'REST' 's'; REST; $held U = RESO K F; R = RESU (REAC K U); $show") == first
+        let words = first.replace("\n", " ").split(" ").filter { w => !w.is_empty() }
+        assert words.len() == 5
+        assert ((std.num.parse_f64(words[2]) catch { _ => std.f64.NAN }) - 3.0e6).abs() <= 1.0e-3
+    }
+}
+
+test "the fronts solve a graded sweep held and pulled by its FACE" {
+    let made = "OPTI DIME 3 ELEM CU20; A = 0. 0. 0.; B = 2. 0. 0.; L = DROI 9 A B; S = L TRAN 9 (0. 2. 0.); V = S VOLU -9 'DINI' 0.05 'DFIN' 0.5 'TRAN' (0. 0. 2.); LOW = FACE V 1; TOP = FACE V 2; X = POIN V PLAN A (0. 1. 0.) (0. 0. 1.) 1.E-6; Y = POIN V PLAN A (1. 0. 0.) (0. 0. 1.) 1.E-6; M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.25; K = (RIGI M C) ET (BLOQ UZ LOW) ET (BLOQ UX X) ET (BLOQ UY Y); F = PRES MASS M -3.E6 TOP;"
+    assert is_left(problem(made)?)
+    // Uniaxial stress of 3 MPa, whatever the heights of the layers.
+    let got = numbers("$made U = RESO K F; Q = V POIN PROC (2. 2. 2.); G = SIGM M C U; MESS (EXTR U UZ Q) (EXTR U UX Q) (EXTR U UY Q) (MAXI (EXCO FZ (RESU (REAC K U)))) (MAXI G) (MINI G) (NBEL (FACE V 3));")
+    let want: Vec<f64> = [3.0e-5, -7.5e-6, -7.5e-6, -1.2e7, 3.0e6]
+    assert got.len() == 7
+    for i in 0..want.len() { assert (got[i] - want[i]).abs() <= 1.0e-9 * want[i].abs() }
+    assert got[5].abs() <= 1.0e-9 * 3.0e6
+    assert got[6] == 324.0
+}

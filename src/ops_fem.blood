@@ -1,0 +1,772 @@
+/// Geometry, model, stiffness, loading and recovery operators.
+namespace run
+
+pub fn Machine.coordinates(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    let dim = m.dimension()?
+    let axis = a.opt_int()
+    if axis is .Some(i) && (i < 1 || i.to_u64() > dim) { fail a.error(.Value, "numero de coordonnee $i hors de 1 a $dim") }
+    if a.opt_point() is .Some(p) {
+        let at = m.geo.at(p)
+        if axis is .Some(i) { return [Value.Real(m.coordinate(p, i.to_u64() - 1))] }
+        let out: Vec<Value> = []
+        for i in 0..dim { out.push(.Real(m.coordinate(p, i))) }
+        return out
+    }
+    let .Some(i) = axis else { fail a.error(.Type, "numero de coordonnee attendu pour un MAILLAGE") }
+    let nodes = a.mesh()?.nodes(m.geo)
+    let values = nodes.map { id => m.geo.at(id).axis(i.to_u64() - 1) }
+    let field = fem.NodalField { parts: [fem.NodalPart { comp: "SCAL", nodes: nodes.clone(), values }] }.computed()
+    for part in mut field.parts {
+        for k in 0..nodes.len() {
+            let gap = m.geo.blur(nodes[k]).axis(i.to_u64() - 1)
+            if gap > 0.0 { part.slipped(k, part.slip(k) + gap) }
+        }
+    }
+    [Value.Nodal(field)]
+}
+
+/// Coordinate `axis` of a point, with what is known of it.
+fn Machine.coordinate(m: Machine, p: u64, axis: u64) -> algebra.Number {
+    let x = m.geo.at(p).axis(axis)
+    algebra.Number.within(x, 8.0 * std.f64.EPSILON * x.abs() + m.geo.blur(p).axis(axis))
+}
+
+/// `ELIM GEO1 (GEO2) (FLOT1)` and `ELIM POIN1 POIN2`. Three objects or more are
+/// merged as one. Only the one-mesh form gives a result, the mesh it was handed.
+pub fn Machine.eliminate(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    let given = a.opt_real()
+    if given is .Some(t) && !(t >= 0.0) { fail a.error(.Value, "tolerance negative ($t)") }
+    let first = a.any()?
+    let others: Vec<Value> = []
+    while !a.items.is_empty() { others.push(a.any()?) }
+    if given is .None && others.len() == 1 && first is .Point(p) && others[0] is .Point(q) {
+        mesh.fuse(mut m.geo, p, q)
+        return []
+    }
+    let tol: f64 = match given {
+        .Some(t) => t,
+        .None => {
+            if !(m.settings.density > 0.0) { fail a.error(.Value, "tolerance absente et densite non definie (DENS)") }
+            m.settings.density / 10.0
+        },
+    }
+    let one = as_support(first.clone(), a)?
+    if others.len() == 1 {
+        mesh.merge_between(mut m.geo, one, as_support(others[0].clone(), a)?, tol)
+        return []
+    }
+    let single = others.is_empty()
+    for other in others { one = one.join(as_support(other.clone(), a)?) }
+    mesh.merge(mut m.geo, one, tol)
+    if single && first is .Mesh(_) { [first] } else { [] }
+}
+
+priv fn as_support(v: Value, a: Args) -> mesh.Mesh fails { fault.Fault } {
+    match v {
+        .Mesh(x) => x.clone(),
+        .Point(p) => mesh.of_part(.Poi1, [p]),
+        _ => fail a.error(.Type, "MAILLAGE ou POINT attendu, pas ${v.type_name()}"),
+    }
+}
+
+/// Element count from the point densities when the script gives none.
+fn Machine.divisions(m: Machine, mut a: Args, length: f64, density: f64) -> u64 fails { fault.Fault } {
+    if a.flag("DINI") || a.flag("DFIN") { fail a.error(.Unsupported, "decoupage a densite variable (DINI/DFIN)") }
+    let n: u64 = match a.opt_int() {
+        .Some(v) => {
+            if v < 1 { fail a.error(.Unsupported, "nombre d'elements $v (seul un entier strictement positif est accepte)") }
+            v.to_u64()
+        },
+        .None => {
+            if !(density > 0.0) { fail a.error(.Value, "nombre d'elements absent et densite non definie (DENS)") }
+            std.f64.max((length / density).round(), 1.0).to_u64()
+        },
+    }
+    if n > mesh.MAX_ELEMENTS { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
+    n
+}
+
+/// `'DINI' d1` and `'DFIN' d2` of a sweep.
+struct Grading {
+    first: Option<algebra.Number>
+    last: Option<algebra.Number>
+}
+
+fn Grading.given(g: Grading) -> bool { g.first is .Some(_) || g.last is .Some(_) }
+
+/// The number written right after `word`, when that word is given.
+priv fn Args.keyed(mut a: Args, word: str) -> Option<algebra.Number> fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        let hit = match a.items[i] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == word, _ => false }
+        if !hit { continue }
+        let _ = a.items.try_remove(i)
+        if i < a.items.len() && a.items[i].known() is .Some(x) {
+            let _ = a.items.try_remove(i)
+            if !(x.x > 0.0 && x.x.is_finite()) { fail a.error(.Value, "densite '$word' strictement positive attendue (valeur : ${x.x})") }
+            return .Some(x)
+        }
+        fail a.error(.Type, "densite attendue apres '$word'")
+    }
+    .None
+}
+
+/// Taken out of the arguments before any number or point is read.
+fn Args.grading(mut a: Args) -> Grading fails { fault.Fault } {
+    let first = a.keyed("DINI")?
+    let last = a.keyed("DFIN")?
+    Grading { first, last }
+}
+
+/// Mean density of the points of a mesh, zero when one of them has none.
+fn Machine.density_over(m: Machine, q: mesh.Mesh) -> f64 {
+    let nodes = q.nodes(m.geo)
+    let sum = 0.0
+    for id in nodes {
+        if !(m.geo.size_at(id) > 0.0) { return 0.0 }
+        sum += m.geo.size_at(id)
+    }
+    if nodes.is_empty() { 0.0 } else { sum / nodes.len().to_f64() }
+}
+
+/// The layers of a sweep of this `length`. A positive count gives equal layers.
+/// A negative one gives that many layers whose thicknesses go geometrically from
+/// `'DINI'` to `'DFIN'`; without a count, `'DINI'` or `'DFIN'` also set it. The
+/// densities not written are those of the `ends`.
+fn Machine.layers(m: Machine, mut a: Args, grading: Grading, length: f64, ends: (f64, f64)) -> mesh.Layers fails { fault.Fault } {
+    let count = a.opt_int()
+    if count is .Some(v) && v == 0 { fail a.error(.Value, "nombre d'elements nul") }
+    if count is .None && !grading.given() {
+        return mesh.Layers.even(m.divisions(mut a, length, m.settings.density)?)
+    }
+    let most = mesh.MAX_ELEMENTS.to_i64()
+    if count is .Some(v) && (v > most || v < -most) { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
+    if count is .Some(v) && v > 0 { return mesh.Layers.even(v.to_u64()) }
+    let (d1, gap1) = density_at(a, grading.first, ends.0, grading.last)?
+    let (d2, gap2) = density_at(a, grading.last, ends.1, grading.first)?
+    let n: u64 = match count {
+        .Some(v) => (-v).to_u64(),
+        .None => {
+            // Mean thickness of a geometric progression from `d1` to `d2`.
+            let near = (d1 - d2).abs() <= 1.0e-6 * std.f64.max(d1, d2)
+            let mean = if near { 0.5 * d1 + 0.5 * d2 } else { (d2 - d1) / (d2.ln() - d1.ln()) }
+            let wanted = (length / mean).round()
+            if !(wanted <= mesh.MAX_ELEMENTS.to_f64()) { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements sur une ligne") }
+            std.f64.max(wanted, 1.0).to_u64()
+        },
+    }
+    let .Some(layers) = mesh.Layers.graded(n, d1, d2, gap1 / d1 + gap2 / d2) else {
+        fail a.error(.Value, "couches confondues : rapport 'DFIN' sur 'DINI' trop grand pour $n elements")
+    }
+    layers
+}
+
+/// A density and how far it may be: the one written, else the end's, else the
+/// one written for the other end.
+priv fn density_at(a: Args, written: Option<algebra.Number>, end: f64, other: Option<algebra.Number>) -> (f64, f64) fails { fault.Fault } {
+    if written is .Some(d) { return (d.x, d.gap()) }
+    if end > 0.0 && end.is_finite() { return (end, 0.0) }
+    let .Some(d) = other else { fail a.error(.Value, "densite absente : 'DINI', 'DFIN' ou DENS attendus") }
+    (d.x, d.gap())
+}
+
+/// Default distance, relative to the guide, under which `POIN DROIT/PLAN` keeps a point.
+const ON_GUIDE: f64 = 1.0e-6
+
+priv fn Machine.pick_points(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    if a.opt_nodal() is .Some(f) { return .Mesh(m.pick_values(mut a, f)?) }
+    let target = a.opt_mesh()
+    let .Some(q) = target else {
+        let xs: Vec<algebra.Number> = []
+        while a.opt_number() is .Some(x) { xs.push(x) }
+        return .Point(m.new_point(xs)?)
+    }
+    let nodes = q.nodes(m.geo)
+    if nodes.is_empty() { fail a.error(.Value, "maillage vide") }
+    if a.opt_int() is .Some(i) {
+        // `POIN mesh i n`: the i-th point of the n-th element.
+        if a.opt_int() is .Some(n) { return .Point(a.element_node(m.geo, q, i, n)?) }
+        if i < 1 || i.to_u64() > nodes.len() { fail a.error(.Value, "point $i hors limites (1 a ${nodes.len()})") }
+        return .Point(nodes[i.to_u64() - 1])
+    }
+    match a.opt_option() ?? "" {
+        "INIT" => .Point(m.geo.rep(q.parts[0].conn[0])),
+        "FINA" => {
+            let last = q.parts[q.parts.len() - 1].conn.clone()
+            .Point(m.geo.rep(last[last.len() - 1]))
+        },
+        "PROC" => {
+            let wanted = m.geo.at(a.point()?)
+            let best = nodes[0]
+            for id in nodes {
+                if m.geo.at(id).minus(wanted).norm() < m.geo.at(best).minus(wanted).norm() { best = id }
+            }
+            .Point(best)
+        },
+        "DROI" => {
+            let from = m.geo.at(a.point()?)
+            let axis = m.geo.at(a.point()?).minus(from)
+            let length = axis.norm()
+            if !(length > 0.0) { fail a.error(.Value, "les deux points de la droite sont confondus") }
+            let tol = a.opt_real() ?? ON_GUIDE * length
+            nodes.retain { id => axis.cross(m.geo.at(id).minus(from)).norm() / length <= tol }
+            if nodes.is_empty() { fail a.error(.Value, "aucun point sur la droite") }
+            .Mesh(mesh.of_part(.Poi1, move nodes))
+        },
+        "PLAN" => {
+            let from = m.geo.at(a.point()?)
+            let u = m.geo.at(a.point()?).minus(from)
+            let normal = u.cross(m.geo.at(a.point()?).minus(from))
+            let size = normal.norm()
+            if !(size > 0.0) { fail a.error(.Value, "les trois points du plan sont alignes") }
+            let tol = a.opt_real() ?? ON_GUIDE * u.norm()
+            nodes.retain { id => normal.dot(m.geo.at(id).minus(from)).abs() / size <= tol }
+            if nodes.is_empty() { fail a.error(.Value, "aucun point sur le plan") }
+            .Mesh(mesh.of_part(.Poi1, move nodes))
+        },
+        other => fail a.error(.Unsupported, "option '$other'"),
+    }
+}
+
+/// Point `i` of element `n` of `q`, both counted from 1: the place in its
+/// connectivity, which keeps the points `ELIM` merged apart.
+priv fn Args.element_node(a: Args, g: mesh.Geometry, q: mesh.Mesh, i: i64, n: i64) -> u64 fails { fault.Fault } {
+    if n < 1 || n.to_u64() > q.count() { fail a.error(.Value, "element $n hors limites (1 a ${q.count()})") }
+    let left = n.to_u64() - 1
+    let k = 0
+    while left >= q.parts[k].count() {
+        left -= q.parts[k].count()
+        k += 1
+    }
+    let size = q.parts[k].shape.size()
+    if i < 1 || i.to_u64() > size { fail a.error(.Value, "point $i hors limites (1 a $size)") }
+    g.rep(q.parts[k].conn[left * size + i.to_u64() - 1])
+}
+
+/// `OPTI ELEM` in force asks for mid-side nodes.
+fn Machine.quadratic(m: Machine) -> bool { match m.settings.shape { .Some(s) => s.is_quadratic(), .None => false } }
+
+/// `OPTI ELEM` in force asks for triangles.
+fn Machine.triangles(m: Machine) -> bool { match m.settings.shape { .Some(s) => s.linear() == .Tri3, .None => false } }
+
+/// First point of a line: the last point of the mesh it extends, or the next point given.
+fn Args.start(mut a: Args, before: Option<mesh.Mesh>) -> u64 fails { fault.Fault } {
+    let .Some(q) = before else { return a.point()? }
+    if q.count() == 0 { fail a.error(.Value, "maillage vide : pas de point de depart") }
+    let conn = q.parts[q.parts.len() - 1].conn.clone()
+    conn[conn.len() - 1]
+}
+
+/// Straight line; a mesh on the left is extended from its last point.
+priv fn Machine.straight(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let before = a.opt_mesh()
+    let start = a.start(before)?
+    let end = a.point()?
+    let length = m.geo.at(end).minus(m.geo.at(start)).norm()
+    if !(length > 0.0) { fail a.error(.Value, "les deux extremites sont confondues") }
+    let density = 0.5 * (m.geo.size_at(start) + m.geo.size_at(end))
+    let n = m.divisions(mut a, length, density)?
+    let made = mesh.line(mut m.geo, start, end, n, m.quadratic())
+    match move before { .Some(q) => .Mesh(q.join(made)), .None => .Mesh(made) }
+}
+
+pub fn Machine.geometry(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    match op {
+        .Poin => m.pick_points(mut a)?,
+        .Droi => m.straight(mut a)?,
+        .Cerc => .Mesh(m.arc(mut a)?),
+        .Dall => {
+            let _ = a.flag("PLAN")
+            let sides: Vec<mesh.Mesh> = []
+            for _ in 0..4 { sides.push(a.mesh()?) }
+            .Mesh(mesh.quadrangle(mut m.geo, sides, m.triangles()) catch {
+                mesh.BadContour.NotALine => fail a.error(.Type, "chaque cote doit etre une ligne continue de SEG2, ou de SEG3 pour les quatre"),
+                mesh.BadContour.TooBig => fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements"),
+                mesh.BadContour.Open => fail a.error(.Value, "les quatre cotes ne se suivent pas en contour ferme"),
+                mesh.BadContour.Unequal => fail a.error(.Unsupported, "cotes opposes avec des nombres d'elements differents"),
+            })
+        },
+        .Tran => {
+            let source = a.support()?
+            let by = a.point()?
+            let shift = m.geo.at(by)
+            if !(shift.norm() > 0.0) { fail a.error(.Value, "vecteur de translation nul") }
+            let grading = a.grading()?
+            let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density))?
+            .Mesh(m.swept(a, source, .Shift { v: shift, gap: m.geo.blur(by), from: m.geo.origin(by) }, move layers)?)
+        },
+        .Plus | .Moin => {
+            let sign = if op == .Plus { 1.0 } else { -1.0 }
+            if a.opt_mesh() is .Some(q) {
+                let by = a.point()?
+                return .Mesh(mesh.images(mut m.geo, [q], mesh.translation(m.geo.at(by).times(sign), m.geo.blur(by)).from(m.geo.weighted([(by, sign)])))[0].clone())
+            }
+            let p = a.point()?
+            let by = a.point()?
+            let (at, gap) = m.geo.moved(p, m.geo.at(by).times(sign), m.geo.blur(by))
+            let made = m.geo.add_blurred(at, m.geo.size_at(p), gap)
+            m.geo.set_origin(made, m.geo.weighted([(p, 1.0), (by, sign)]))
+            .Point(made)
+        },
+        .Elem => {
+            let q = a.mesh()?
+            if a.opt_int() is .Some(i) {
+                if i < 1 { fail a.error(.Value, "numero d'element $i") }
+                let .Some(one) = mesh.element(q, i.to_u64() - 1) else { fail a.error(.Value, "element $i hors limites (1 a ${q.count()})") }
+                return .Mesh(one)
+            }
+            let word = a.word()?
+            let found: mesh.Mesh = match syntax.four(std.text.ascii_upper_str(word)) {
+                "APPU" => {
+                    let _ = a.flag("STRI")
+                    let strict = !a.flag("LARG")
+                    mesh.touching(m.geo, q, a.support()?.nodes(m.geo), strict)
+                },
+                "CONT" => mesh.touching(m.geo, q, [a.point()?], false),
+                name => {
+                    let .Some(shape) = mesh.Shape.parse(name) else { fail a.error(.Unsupported, "option '$word'") }
+                    q.parts.retain { p => p.shape == shape }
+                    q
+                },
+            }
+            if found.count() == 0 { fail a.error(.Value, "aucun element ne correspond a '$word'") }
+            .Mesh(found)
+        },
+        .Nbno => .Int(a.support()?.nodes(m.geo).len().to_i64()),
+        .Nbel => .Int(a.support()?.count().to_i64()),
+        .Coul => {
+            // Four characters, as the other names: `'TURQ '` is TURQ.
+            let color = syntax.four(std.text.ascii_upper_str(a.word()?))
+            if a.opt_vectors() is .Some(sets) {
+                for s in mut sets { s.color = color.clone() }
+                return .Vectors(sets)
+            }
+            if a.opt_mesh() is .Some(q) {
+                q.color = color
+                return .Mesh(q)
+            }
+            // A point carries no colour, but stays usable as before.
+            .Point(a.point()?)
+        },
+        _ => m.by_hand(mut a)?,
+    }
+}
+
+/// `MANU`: an element from its points, or a CHPOINT from its values: one number
+/// per component, or a LISTREEL with one value per point of the support.
+priv fn Machine.by_hand(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    let kind = syntax.four(std.text.ascii_upper_str(word))
+    if kind == "CHPO" {
+        let nodes = a.support()?.nodes(m.geo)
+        // The component count is redundant with the pairs that follow.
+        if a.items.len() % 2 == 1 { let _ = a.opt_int() }
+        let out = fem.NodalField { parts: [] }
+        while a.setting()? is .Some(pair) {
+            if pair.1 is .Reals(xs) {
+                if xs.len() != nodes.len() { fail a.error(.Value, "'${pair.0}' : LISTREEL de ${xs.len()} valeurs pour ${nodes.len()} noeuds") }
+                let numbers = Vec.from_fn(nodes.len()) { i => xs.at(i) }
+                for n in numbers { if !n.x.is_finite() { fail a.error(.Value, "'${pair.0}' : valeur non finie dans le LISTREEL") } }
+                out.parts.push(fem.NodalPart.listed(pair.0, nodes, numbers))
+                continue
+            }
+            let .Some(v) = pair.1.known() else { fail a.error(.Type, "valeur numerique ou LISTREEL attendu pour '${pair.0}'") }
+            out.parts.push(fem.NodalPart.uniform(pair.0, nodes, fem.Fine.of(v)))
+        }
+        if out.parts.is_empty() { fail a.error(.Type, "composante et valeur attendues") }
+        return .Nodal(out)
+    }
+    let .Some(shape) = mesh.Shape.parse(kind) else { fail a.error(.Unsupported, "option '$word'") }
+    let conn: Vec<u64> = []
+    while a.opt_point() is .Some(p) { conn.push(p) }
+    if conn.is_empty() || conn.len() % shape.size() != 0 { fail a.error(.Value, "${conn.len()} points pour des elements $kind") }
+    .Mesh(mesh.of_part(shape, move conn))
+}
+
+priv fn Machine.model(mut m: Machine, mut a: Args) -> fem.Model fails { fault.Fault } {
+    let dim = m.dimension()?
+    let q = a.mesh()?
+    let formulation = ""
+    let structure: Option<fem.Law> = .None
+    let convective = false
+    let plastic = false
+    let isotropic = false
+    let orthotropic = false
+    while a.opt_word() is .Some(word) {
+        match syntax.four(std.text.ascii_upper_str(word)) {
+            "MECA" | "THER" => {
+                if !formulation.is_empty() { fail a.error(.Unsupported, "formulations couplees") }
+                formulation = syntax.four(std.text.ascii_upper_str(word))
+            },
+            "ELAS" => {},
+            "ISOT" => isotropic = plastic,
+            "PLAS" => plastic = true,
+            "CONV" => convective = true,
+            "BARR" => structure = .Some(.Bar),
+            "POUT" => structure = .Some(.Beam),
+            "TIMO" => structure = .Some(.Timoshenko),
+            "COQ4" => structure = .Some(.Shell),
+            "ORTH" => orthotropic = true,
+            name => {
+                // An element name only confirms the shapes already in the mesh.
+                let .Some(shape) = mesh.Shape.parse(name) else { fail a.error(.Unsupported, "modele ou element '$word'") }
+                for p in q.parts {
+                    if p.shape != shape { fail a.error(.Type, "element $name demande sur un maillage de ${p.shape.name()}") }
+                }
+            },
+        }
+    }
+    if formulation.is_empty() { fail a.error(.Value, "formulation MECANIQUE ou THERMIQUE attendue") }
+    if orthotropic && (formulation != "MECA" || plastic || structure is .Some(_)) {
+        fail a.error(.Unsupported, "ORTHOTROPE ailleurs que sur des massifs MECANIQUE ELASTIQUE")
+    }
+    if m.settings.plane == .Axis && structure is .Some(s) { fail a.error(.Unsupported, "elements de structure (BARR, POUT, TIMO, COQ4) en MODE AXIS") }
+    if convective && formulation != "THER" { fail a.error(.Type, "CONVECTION demande la formulation THERMIQUE") }
+    if plastic {
+        if formulation != "MECA" { fail a.error(.Type, "PLASTIQUE demande la formulation MECANIQUE") }
+        if !isotropic || structure is .Some(.Beam | .Timoshenko | .Shell) { fail a.error(.Unsupported, "plasticite autre que PLASTIQUE ISOTROPE sur massifs et BARR") }
+    }
+    let zones: Vec<fem.Zone> = []
+    for p in q.parts {
+        let law: fem.Law = if convective { fem.Law.Convection } else if formulation == "THER" { fem.Law.Thermal } else { structure ?? fem.Law.Solid }
+        if !law.fits(p.shape, dim) {
+            let hint = if p.shape.dim() == 1 && law == .Solid { " : preciser BARR, POUT ou TIMO" } else { "" }
+            fail a.error(.Type, "elements ${p.shape.name()} incompatibles avec ce modele en dimension $dim$hint")
+        }
+        zones.push(fem.Zone { part: p.clone(), law, space: fem.Space { dim, plane: m.settings.plane }, plastic, orthotropic })
+    }
+    fem.Model { zones }
+}
+
+/// `MATE` and `CARA`: constant properties on every element of the model.
+priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { fault.Fault } {
+    let model = a.model()?
+    let comps: Vec<str> = []
+    let values: Vec<f64> = []
+    let offs: Vec<f64> = []
+    m.material_axes(mut a, mut comps, mut values)?
+    for _ in comps { offs.push(0.0) }
+    let traction: Option<curve.Curve> = .None
+    while a.setting()? is .Some(pair) {
+        let name = syntax.four(pair.0)
+        if !fem.known_property(name) { fail a.error(.Unsupported, "propriete '${pair.0}'") }
+        if name == "VECT" {
+            let .Point(p) = pair.1 else { fail a.error(.Type, "VECT attend un POINT, pas ${pair.1.type_name()}") }
+            let v = m.geo.at(p)
+            fem.sure(v.norm(), m.geo.blur(p).norm(), "VECT")?
+            for c in ["VX", "VY", "VZ"] { comps.push(c.clone()) }
+            values.append_copy([v.x, v.y, v.z])
+            offs.append_copy([0.0, 0.0, 0.0])
+            continue
+        }
+        if name == "TRAC" {
+            let .Evolution(e) = pair.1 else { fail a.error(.Type, "TRAC attend une EVOLUTIO, pas ${pair.1.type_name()}") }
+            if e.curves.len() != 1 { fail a.error(.Value, "TRAC attend une seule courbe") }
+            if traction is .Some(_) { fail a.error(.Value, "propriete 'TRAC' en double") }
+            traction = .Some(e.curves[0].clone())
+            continue
+        }
+        let .Some(v) = pair.1.known() else { fail a.error(.Type, "'$name' attend un FLOTTANT constant, pas ${pair.1.type_name()}") }
+        fem.sure(v.x, v.gap(), "propriete '$name'")?
+        comps.push(name)
+        values.push(v.x)
+        offs.push(v.gap())
+    }
+    if comps.is_empty() && traction is .None { fail a.error(.Type, "noms et valeurs de proprietes attendus") }
+    a.distinct(comps)?
+    if traction is .Some(c) {
+        let young: Option<f64> = .None
+        for i in 0..comps.len() { if comps[i] == "YOUN" { young = .Some(values[i]) } }
+        let _ = fem.hardening(c, young)?
+    }
+    let zones: Vec<fem.FieldZone> = []
+    for z in model.zones {
+        for name in comps { if z.misfit(name) is .Some(why) { fail a.error(.Type, "'$name' $why") } }
+        if !z.orthotropic && comps.contains("V1X") { fail a.error(.Type, "'DIRECTION' demande un modele ORTHOTROPE") }
+        if traction is .Some(_) && !z.plastic { fail a.error(.Type, "TRAC demande un modele PLASTIQUE ISOTROPE") }
+        let data: Vec<f64> = []
+        for _ in 0..z.part.count() { data.append_copy(values) }
+        zones.push(fem.FieldZone { part: z.part.clone(), comps: comps.clone(), points: 1, place: .Constant, data, traction: traction.clone(), offs: offs.clone() })
+    }
+    fem.ElementField { zones }
+}
+
+/// `DIRECTION v 'PARALLELE'`, `'PERPENDICULAIRE'` or `'INCLINE' angle` in the
+/// plane, `DIRECTION v1 v2 'PARALLELE'` in space: unit material axes 1 and 2.
+priv fn Machine.material_axes(m: Machine, mut a: Args, mut comps: Vec<str>, mut values: Vec<f64>) fails { fault.Fault } {
+    let at: Option<u64> = .None
+    for i in 0..a.items.len() { if at is .None && a.items[i] is .Word(w) && syntax.four(std.text.ascii_upper_str(w)) == "DIRE" { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let _ = a.items.try_remove(i)
+    let given: Vec<mesh.Vec3> = []
+    while i < a.items.len() && a.items[i] is .Point(p) {
+        fem.sure(m.geo.at(p).norm(), m.geo.blur(p).norm(), "DIRECTION")?
+        given.push(m.geo.at(p))
+        let _ = a.items.try_remove(i)
+    }
+    let word = match a.items.try_remove(i) { .Some(.Word(w)) => syntax.four(std.text.ascii_upper_str(w)), _ => "" }
+    if !(word is "PARA" | "PERP" | "INCL") { fail a.error(.Unsupported, "DIRECTION attend des vecteurs puis PARALLELE, PERPENDICULAIRE ou INCLINE") }
+    let dim = m.dimension()?
+    if given.len() != (if dim == 3 { 2u64 } else { 1 }) { fail a.error(.Type, "DIRECTION : ${if dim == 3 { "deux vecteurs attendus en dimension 3" } else { "un vecteur attendu" }} (${given.len()} donnes)") }
+    if dim == 3 && word != "PARA" { fail a.error(.Unsupported, "DIRECTION en dimension 3 autre que PARALLELE") }
+    if !(given[0].norm() > 0.0) { fail a.error(.Value, "DIRECTION : vecteur nul") }
+    let one = given[0].times(1.0 / given[0].norm())
+    let up = mesh.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let two = up.cross(one)
+    if dim == 3 {
+        // Axis 2 is the part of the second vector normal to the first.
+        two = given[1].minus(one.times(one.dot(given[1])))
+        if !(two.norm() > 1.0e-10 * given[1].norm()) { fail a.error(.Value, "DIRECTION : vecteurs paralleles") }
+        two = two.times(1.0 / two.norm())
+    } else if word == "PERP" {
+        one = two
+        two = up.cross(one)
+    } else if word == "INCL" {
+        let angle: Option<algebra.Number> = if i < a.items.len() { a.items[i].known() } else { .None }
+        let .Some(turned) = angle else { fail a.error(.Type, "INCLINE attend un angle en degres") }
+        let degrees = turned.x
+        // An angle matters beside a full turn, not beside zero.
+        fem.sure(360.0, turned.gap(), "INCLINE")?
+        let _ = a.items.try_remove(i)
+        let turn = degrees * std.f64.PI / 180.0
+        one = one.times(turn.cos()).plus(two.times(turn.sin()))
+        two = up.cross(one)
+    }
+    for (name, v) in [("V1", one), ("V2", two)] {
+        for (axis, value) in [("X", v.x), ("Y", v.y), ("Z", v.z)] {
+            comps.push("$name$axis")
+            values.push(value)
+        }
+    }
+}
+
+/// Unknowns named by a word: one component, or `DEPL` / `ROTA` for all of them.
+priv fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails { fault.Fault } {
+    let dim = m.dimension()?
+    let name = syntax.four(std.text.ascii_upper_str(word))
+    if m.settings.plane == .Axis {
+        match name {
+            "DEPL" => return [fem.Dof.Ur, fem.Dof.Uz],
+            "UR" | "UZ" | "T" => {},
+            _ => fail a.error(.Value, "inconnue '$word' absente en MODE AXIS (attendues : UR UZ T DEPL)"),
+        }
+    } else if name == "UR" { fail a.error(.Value, "inconnue 'UR' propre au MODE AXIS") }
+    match name {
+        "DEPL" => {
+            let out: Vec<fem.Dof> = [fem.Dof.Ux]
+            if dim > 1 { out.push(.Uy) }
+            if dim > 2 { out.push(.Uz) }
+            out
+        },
+        "ROTA" => {
+            if dim == 1 { fail a.error(.Value, "pas de rotation en dimension 1") }
+            if dim == 2 { [fem.Dof.Rz] } else { [fem.Dof.Rx, fem.Dof.Ry, fem.Dof.Rz] }
+        },
+        _ => {
+            let .Some(d) = fem.Dof.from_primal(name) else { fail a.error(.Value, "inconnue '$word' (attendues : UX UY UZ RX RY RZ T DEPL ROTA)") }
+            [d]
+        },
+    }
+}
+
+priv fn Machine.block_dofs(mut m: Machine, mut a: Args) -> fem.Stiffness fails { fault.Fault } {
+    let words = a.opt_words() ?? []
+    while a.opt_word() is .Some(w) { words.push(w) }
+    let sense = side_of(mut words, a)?
+    if words.is_empty() { fail a.error(.Type, "nom d'inconnue attendu") }
+    let nodes = a.support()?.nodes(m.geo)
+    if sense != .Equal {
+        let relations: Vec<fem.Relation> = []
+        for w in words {
+            for dof in m.unknowns(w, a)? {
+                for node in nodes { relations.push(fem.Relation { multiplier: m.geo.add(m.geo.at(node), 0.0), terms: [fem.Term { node, dof, factor: 1.0 }], sense }) }
+            }
+        }
+        return fem.Stiffness { blocks: [], constraints: [], relations }
+    }
+    let constraints: Vec<fem.Constraint> = []
+    for w in words {
+        for dof in m.unknowns(w, a)? {
+            for node in nodes { constraints.push(fem.Constraint { multiplier: m.geo.add(m.geo.at(node), 0.0), node, dof }) }
+        }
+    }
+    fem.Stiffness { blocks: [], constraints }
+}
+
+/// `MAXI` keeps the unknown under the imposed value, `MINI` above it.
+priv fn side_of(mut words: Vec<str>, a: Args) -> fem.Sense fails { fault.Fault } {
+    let before = words.len()
+    words.retain { w => syntax.four(std.text.ascii_upper_str(w)) != "MAXI" }
+    let most = words.len() < before
+    let left = words.len()
+    words.retain { w => syntax.four(std.text.ascii_upper_str(w)) != "MINI" }
+    let least = words.len() < left
+    if most && least { fail a.error(.Value, "MAXI et MINI s'excluent") }
+    if most { .AtMost } else if least { .AtLeast } else { .Equal }
+}
+
+/// `RELA (MAXI/MINI) c1 'UX' p1 +/- c2 'UY' p2 ...`: the weighted sum equals 0 or
+/// the value given by `DEPI`. Supports of `n` points give `n` relations, their
+/// points taken in order. A missing factor is 1.
+priv fn Machine.relate(mut m: Machine, mut a: Args) -> fem.Stiffness fails { fault.Fault } {
+    let sense: fem.Sense = .Equal
+    let nodes: Vec<Vec<u64>> = []
+    let dofs: Vec<fem.Dof> = []
+    let factors: Vec<algebra.Number> = []
+    while !a.items.is_empty() {
+        let sign: f64 = 1.0
+        let next = a.any()?
+        if dofs.is_empty() && next is .Word(w) {
+            let one: Vec<str> = [w.clone()]
+            let side = side_of(mut one, a)?
+            if side != .Equal {
+                sense = side
+                next = a.any()?
+            }
+        }
+        if next is .Word("+") { next = a.any()? } else if next is .Word("-") {
+            sign = -1.0
+            next = a.any()?
+        } else if !dofs.is_empty() && next.number() is .None { fail a.error(.Syntax, "'+' ou '-' attendu entre deux termes") }
+        let factor = algebra.Number.of(1.0)
+        if next.known() is .Some(x) {
+            factor = x
+            next = a.any()?
+        }
+        let .Word(name) = next else { fail a.error(.Type, "nom d'inconnue attendu, pas ${next.type_name()}") }
+        let found = m.unknowns(name, a)?
+        if found.len() != 1 || syntax.four(std.text.ascii_upper_str(name)) is "DEPL" | "ROTA" { fail a.error(.Unsupported, "relation sur '$name' : une seule inconnue par terme") }
+        dofs.push(found[0])
+        factors.push(if sign < 0.0 { factor.opposite() } else { factor })
+        nodes.push(match a.any()? {
+            .Point(p) => [m.geo.rep(p)],
+            .Mesh(q) => q.nodes(m.geo),
+            v => fail a.error(.Type, "POINT ou MAILLAGE attendu apres '$name', pas ${v.type_name()}"),
+        })
+        if nodes[nodes.len() - 1].len() != nodes[0].len() || nodes[0].is_empty() {
+            fail a.error(.Value, "supports de ${nodes[0].len()} et ${nodes[nodes.len() - 1].len()} points : un meme nombre est attendu")
+        }
+    }
+    if dofs.is_empty() { fail a.error(.Type, "coefficient, inconnue et support attendus") }
+    // A relation times a number is the same: only factors beside each other matter. A
+    // factor is the real it is, to its last digit.
+    let own = factors.map { f => if f.written || f.error <= std.f64.EPSILON * f.x.abs() { 0.0 } else { f.error } }
+    let first: u64 = 0
+    for k in 0..factors.len() { if factors[k].x.abs() > factors[first].x.abs() { first = k } }
+    fem.sure(factors[first].x, own[first], "RELA : coefficient")?
+    let rough = if own[first] == 0.0 || factors[first].x == 0.0 { 0.0 } else { own[first] / factors[first].x.abs() }
+    let relations: Vec<fem.Relation> = []
+    for i in 0..nodes[0].len() {
+        let terms = Vec.from_fn(dofs.len()) { k => fem.Term { node: nodes[k][i], dof: dofs[k], factor: factors[k].x, doubt: if k == first { 0.0 } else { own[k] + factors[k].x.abs() * rough } } }
+        relations.push(fem.Relation { multiplier: m.geo.add(m.geo.at(nodes[0][i]), 0.0), terms, sense, rough })
+    }
+    fem.Stiffness { blocks: [], constraints: [], relations }
+}
+
+/// `FORC` and `MOME`: a resultant shared equally between the points of the support,
+/// given by component or as a vector.
+priv fn Machine.load(mut m: Machine, op: Operator, mut a: Args) -> fem.NodalField fails { fault.Fault } {
+    let dim = m.dimension()?
+    let axis = m.settings.plane == .Axis
+    if axis && op == .Mome { fail a.error(.Unsupported, "moments en MODE AXIS") }
+    let family: Vec<fem.Dof> = if axis { [fem.Dof.Ur, fem.Dof.Uz] } else if op == .Forc { [fem.Dof.Ux, fem.Dof.Uy, fem.Dof.Uz] } else { [fem.Dof.Rx, fem.Dof.Ry, fem.Dof.Rz] }
+    let comps: Vec<str> = []
+    let values: Vec<algebra.Number> = []
+    while a.setting()? is .Some(pair) {
+        let known = match fem.Dof.from_dual(pair.0) { .Some(d) => family.contains(d), .None => false }
+        if !known { fail a.error(.Value, "composante '${pair.0}' inconnue") }
+        let .Some(v) = pair.1.known() else { fail a.error(.Type, "valeur numerique attendue pour '${pair.0}'") }
+        comps.push(pair.0)
+        values.push(v)
+    }
+    if comps.is_empty() {
+        if op == .Mome && dim == 2 {
+            comps.push("MZ")
+            values.push(a.number()?)
+        } else {
+            let p = a.point()?
+            for i in 0..dim {
+                comps.push(family[i].dual())
+                values.push(m.coordinate(p, i))
+            }
+        }
+    }
+    let nodes = a.support()?.nodes(m.geo)
+    if nodes.is_empty() { fail a.error(.Value, "support vide") }
+    let out = fem.NodalField { parts: [] }
+    for i in 0..comps.len() {
+        let whole = fem.Fine.of(values[i])
+        let share = if nodes.len() == 1 { whole } else { whole.scaled(fem.Fine.given(nodes.len().to_f64()), true) }
+        let part = fem.NodalPart.uniform(comps[i], nodes, share)
+        out = out.plus(1.0, fem.NodalField { parts: [part] }, m.geo)?
+    }
+    out
+}
+
+/// Unit constants, for strains that do not depend on the material.
+priv fn unit_material(model: fem.Model, a: Args) -> fem.ElementField fails { fault.Fault } {
+    let zones: Vec<fem.FieldZone> = []
+    for z in model.zones {
+        if z.law == .Solid && z.space.is_thin() {
+            fail a.error(.Type, "un materiau (MCHAML) est necessaire en contraintes planes")
+        }
+        // The shear strain of TIMO depends on its sections.
+        if z.law == .Timoshenko { fail a.error(.Type, "un materiau (MCHAML) est necessaire pour TIMO") }
+        let comps: Vec<str> = ["YOUN", "SECT", "INRY", "INRZ", "TORS", "NU", "EPAI", "YG1", "YG2", "YG3", "G12", "G13", "G23", "NU12", "NU13", "NU23", "V1X", "V1Y", "V1Z", "V2X", "V2Y", "V2Z"]
+        let data: Vec<f64> = []
+        for _ in 0..z.part.count() { data.append_copy([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]) }
+        zones.push(fem.FieldZone { part: z.part.clone(), comps, points: 1, place: .Constant, data })
+    }
+    fem.ElementField { zones }
+}
+
+pub fn Machine.mechanics(mut m: Machine, op: Operator, mut a: Args) -> Value needs { std.sys.Stdio, std.tasks.Tasks } fails { fault.Fault } {
+    match op {
+        .Mode => .Model(m.model(mut a)?),
+        .Mate | .Cara => .Element(m.constants(mut a)?),
+        .Vmis | .Prin | .Pres => m.derived(op, mut a)?,
+        .Rigi | .Cond => {
+            let model = a.model()?
+            let material = a.element_fields()
+            if material.zones.is_empty() { fail a.error(.Type, "materiau (MCHAML) attendu") }
+            .Stiffness(fem.stiffness(m.geo, model, material, op == .Cond)?)
+        },
+        .Bloq => .Stiffness(m.block_dofs(mut a)?),
+        .Rela => .Stiffness(m.relate(mut a)?),
+        .Depi => {
+            let k = a.stiffness()?
+            let value = a.number()?
+            let nodes = k.carriers()
+            if nodes.is_empty() { fail a.error(.Type, "la RIGIDITE donnee ne vient ni de BLOQ ni de RELA") }
+            .Nodal(fem.NodalField { parts: [fem.NodalPart.uniform(fem.IMPOSED, nodes, fem.Fine.of(value))] })
+        },
+        .Forc | .Mome => .Nodal(m.load(op, mut a)?),
+        .Reso => {
+            let k = a.stiffness()?
+            let f = fem.NodalField { parts: [] }
+            while a.opt_nodal() is .Some(more) { f = f.plus(1.0, more, m.geo)? }
+            let done = fem.equilibrium(m.geo, k, f)?
+            if done.warning is .Some(text) { std.sys.Stdio.eprintln("*** AVERTISSEMENT : $text") }
+            .Nodal(done.u)
+        },
+        .Reac => {
+            let k = a.stiffness()?
+            .Nodal(fem.reactions(m.geo, k, a.nodal()?)?)
+        },
+        .Sigm | .Epsi => {
+            let model = a.model()?
+            for z in model.zones {
+                if z.law.is_thermal() { fail a.error(.Type, "un modele MECANIQUE est attendu") }
+            }
+            let material = a.element_fields()
+            if material.zones.is_empty() {
+                if op == .Sigm { fail a.error(.Type, "materiau (MCHAML) attendu") }
+                material = unit_material(model, a)?
+            }
+            .Element(fem.recover(m.geo, model, material, a.nodal()?, op == .Sigm)?)
+        },
+        _ => {
+            let model = a.model()?
+            .Element(fem.gradient(m.geo, model, a.nodal()?)?)
+        },
+    }
+}

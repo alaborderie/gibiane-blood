@@ -1,0 +1,674 @@
+/// `INT_COMP`: a CHPOINT given on the nodes of one mesh, read at the nodes of
+/// another through the shape functions of the elements that hold them.
+///
+/// Places are compared in the space of `OPTI DIME`: in dimension 2 only x and y
+/// count, so meshes built in three dimensions are read along z. Nothing is
+/// extrapolated: a node away from every element is refused, and one just outside,
+/// within the tolerance, reads the nearest point of the element.
+namespace fem
+
+/// How far from an element a node may be and still lie on it, beside the size
+/// of the element.
+const ON: f64 = 1.0e-8
+/// The most the doubt of coordinates adds to that.
+const DOUBTFUL: f64 = 1.0e-6
+/// A Jacobian, a normal or a tangent this small, beside the size of the element,
+/// is nothing.
+const SAME: f64 = 1.0e-11
+/// What rounding may leave of a distance or of a weight of zero.
+const NOUGHT: f64 = 1.0e-13
+
+/// An element of the source mesh.
+struct Cell {
+    shape: mesh.Shape
+    ids: Vec<u64>
+    /// The places of its nodes.
+    at: Vec<mesh.Vec3>
+    /// The farthest two of its nodes are apart along an axis.
+    size: f64
+    low: mesh.Vec3
+    high: mesh.Vec3
+}
+
+/// A place in a cell: the weight of each node there.
+struct Spot {
+    cell: u64
+    weights: Vec<Axis>
+    /// The derivatives of each shape function, and the dual of the tangents.
+    slopes: Vec<mesh.Vec3>
+    rows: Vec<mesh.Vec3>
+    /// Where these weights put the point read, seen from the node, and how far
+    /// rounding may have moved it along each axis. Both are lengths.
+    foot: mesh.Vec3
+    rounding: mesh.Vec3
+    node: bool
+}
+
+priv fn refusal(msg: str) -> fault.Fault { fault.of(.Value, "INT_COMP : $msg") }
+
+priv fn finite(p: mesh.Vec3) -> bool { p.x.is_finite() && p.y.is_finite() && p.z.is_finite() }
+
+/// The first `dim` coordinates, the others zero.
+priv fn kept(p: mesh.Vec3, dim: u64) -> mesh.Vec3 {
+    mesh.Vec3 { x: p.x, y: if dim > 1 { p.y } else { 0.0 }, z: if dim > 2 { p.z } else { 0.0 } }
+}
+
+/// The dual basis of the `dim` tangents of an element, and its Jacobian when it
+/// fills the space: `rows[k] . tangent[l]` is one when `k == l`, else zero.
+priv fn dual(tangent: Vec<mesh.Vec3>) -> (Vec<mesh.Vec3>, mesh.Vec3) {
+    match tangent.len() {
+        1 => {
+            let a = tangent[0]
+            let n = a.dot(a)
+            ([a.times(1.0 / n)], a)
+        },
+        2 => {
+            let (a, b) = (tangent[0], tangent[1])
+            let n = a.cross(b)
+            let k = 1.0 / n.dot(n)
+            ([b.cross(n).times(k), n.cross(a).times(k)], n)
+        },
+        _ => {
+            let (a, b, c) = (tangent[0], tangent[1], tangent[2])
+            let det = a.dot(b.cross(c))
+            let k = 1.0 / det
+            ([b.cross(c).times(k), c.cross(a).times(k), a.cross(b).times(k)], mesh.Vec3 { x: det, y: 0.0, z: 0.0 })
+        },
+    }
+}
+
+/// The gradients of the barycentric coordinates of a triangle or tetrahedron,
+/// whose tangents are `tangent` and their dual `rows`. That of the first corner
+/// comes from the side facing it, like the others, not from their sum: what they
+/// cancel would be lost.
+priv fn gradients(corners: u64, tangent: Vec<mesh.Vec3>, rows: Vec<mesh.Vec3>) -> Vec<mesh.Vec3> {
+    let zero = v3(0.0, 0.0, 0.0)
+    if corners == 0 { return [zero, zero, zero, zero] }
+    let (a, b) = (tangent[0], tangent[1])
+    if corners == 4 {
+        let c = tangent[2]
+        return [b.minus(a).cross(c.minus(a)).times(-1.0 / a.dot(b.cross(c))), rows[0], rows[1], rows[2]]
+    }
+    // A triangle, or the section of a prism across its third tangent.
+    let side = b.minus(a)
+    let first = if tangent.len() == 2 {
+        let n = a.cross(b)
+        n.cross(side).times(1.0 / n.dot(n))
+    } else {
+        let c = tangent[2]
+        c.cross(side).times(1.0 / a.dot(b.cross(c)))
+    }
+    [first, rows[0], rows[1], zero]
+}
+
+/// Newton's move from `p` towards the node seen at `off` from it.
+priv fn newton(shape: mesh.Shape, tangent: Vec<mesh.Vec3>, off: mesh.Vec3) -> Move {
+    let (rows, _) = dual(tangent)
+    let n = pointed(shape)
+    let grad = gradients(n, tangent, rows)
+    let along: Vec<f64> = [0.0, 0.0, 0.0]
+    for k in 0..rows.len() { if straight(shape, k) { along[k] = -rows[k].dot(off) } }
+    Move { l0: -grad[0].dot(off), l1: -grad[1].dot(off), l2: -grad[2].dot(off), l3: -grad[3].dot(off), r: along[0], s: along[1], t: along[2] }
+}
+
+/// Where the anchor of the shape functions `n` stands, seen from `q`, without
+/// rounding before the difference.
+priv fn anchor(at: Vec<mesh.Vec3>, n: Vec<Split>, q: mesh.Vec3) -> mesh.Vec3 {
+    let (x, y, z) = (algebra.Twin.of(-q.x), algebra.Twin.of(-q.y), algebra.Twin.of(-q.z))
+    for i in 0..n.len() {
+        if n[i].c == 0.0 { continue }
+        let c = algebra.Twin.of(n[i].c)
+        x = x.plus(c.times(algebra.Twin.of(at[i].x)))
+        y = y.plus(c.times(algebra.Twin.of(at[i].y)))
+        z = z.plus(c.times(algebra.Twin.of(at[i].z)))
+    }
+    v3(x.round(), y.round(), z.round())
+}
+
+/// The tangents, at the shape functions `n`, of the element whose nodes are `at`,
+/// in sizes of the element.
+priv fn axes_of(shape: mesh.Shape, at: Vec<mesh.Vec3>, size: f64, n: Vec<Split>, base: u64) -> Vec<mesh.Vec3> {
+    let (a, b, c) = (v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+    for i in 0..n.len() {
+        let x = over(at[i].minus(at[base]), size)
+        a = a.plus(x.times(n[i].g.x))
+        b = b.plus(x.times(n[i].g.y))
+        c = c.plus(x.times(n[i].g.z))
+    }
+    let all: Vec<mesh.Vec3> = [a, b, c]
+    Vec.from_fn(shape.dim()) { k => all[k] }
+}
+
+priv fn over(p: mesh.Vec3, size: f64) -> mesh.Vec3 { v3(p.x / size, p.y / size, p.z / size) }
+
+/// A point of an element seen from a node of GEO2, in sizes of the element.
+struct Image {
+    there: mesh.Vec3
+    tangent: Vec<mesh.Vec3>
+    n: Vec<Split>
+    /// The size of the terms of the sum along each axis: rounding is a share of it.
+    reach: mesh.Vec3
+}
+
+/// The point at `p` of the element whose nodes are `at`, seen from `q`. It is
+/// counted from the anchor of `p`, so that next to it the offset keeps its digits.
+priv fn image(shape: mesh.Shape, at: Vec<mesh.Vec3>, q: mesh.Vec3, size: f64, p: RefPoint) -> Image {
+    let n = shaped_at(shape, p)
+    let base: u64 = 0
+    for i in 1..n.len() { if (n[i].c + n[i].d).abs() > (n[base].c + n[base].d).abs() { base = i } }
+    let there = over(anchor(at, n, q), size)
+    let reach = there.abs()
+    for i in 0..n.len() {
+        let step = over(at[i].minus(at[base]), size).times(n[i].d)
+        there = there.plus(step)
+        reach = reach.plus(step.abs())
+    }
+    Image { there, tangent: axes_of(shape, at, size, n, base), n, reach }
+}
+
+/// The nearest point of an element to a node of GEO2.
+struct Near {
+    p: RefPoint
+    gap: f64
+    weights: Vec<Axis>
+}
+
+/// The nearest point to `q` of the simplex with straight sides `at`, when it lies
+/// inside it. Weights are offsets from the nearest corner or middle of an edge: a
+/// small one keeps its digits however long the element is. None is negative: a
+/// point just outside belongs to a side.
+priv fn within(shape: mesh.Shape, at: Vec<mesh.Vec3>, q: mesh.Vec3, size: f64) -> Option<Near> {
+    let (first, second) = (0u64, 0u64)
+    let back = v3(0.0, 0.0, 0.0)
+    let near = std.f64.INFINITY
+    for i in 0..at.len() {
+        for j in i..at.len() {
+            let n: Vec<Split> = Vec.from_fn(at.len()) { k => Split { c: anchored(i, j, k), d: 0.0, g: v3(0.0, 0.0, 0.0) } }
+            let from = over(anchor(at, n, q), size)
+            if from.norm() < near {
+                near = from.norm()
+                back = from.times(-1.0)
+                first = i
+                second = j
+            }
+        }
+    }
+    let from = if at[second].minus(q).norm() < at[first].minus(q).norm() { second } else { first }
+    let others: Vec<u64> = []
+    for i in 0..at.len() { if i != from { others.push(i) } }
+    let (rows, _) = dual(others.map { i => over(at[i].minus(at[from]), size) })
+    let weights: Vec<Axis> = Vec.from_fn(at.len()) { k => Axis { c: anchored(first, second, k), d: 0.0 } }
+    let rest = 0.0
+    for k in 0..others.len() {
+        let i = others[k]
+        let w = Axis { c: weights[i].c, d: rows[k].dot(back) }
+        if !(w.value() >= 0.0) { return .None }
+        weights[i] = w
+        rest -= w.d
+    }
+    weights[from] = Axis { c: weights[from].c, d: rest }
+    if !(weights[from].value() >= 0.0) { return .None }
+    let p = weighed(shape, Vec.from_fn(at.len()) { i => i }, weights)
+    .Some(Near { p, gap: image(shape, at, q, size, p).there.norm(), weights })
+}
+
+/// The nearest point to `q` of the element whose nodes are `at`: inside
+/// it, or else on its boundary, side by side. The order of its nodes does not
+/// count.
+priv fn nearest(shape: mesh.Shape, at: Vec<mesh.Vec3>, q: mesh.Vec3, size: f64) -> Near {
+    if shape == .Poi1 { return Near { p: centre(shape), gap: over(at[0].minus(q), size).norm(), weights: [Axis { c: 1.0, d: 0.0 }] } }
+    let best = Near { p: centre(shape), gap: std.f64.INFINITY, weights: [] }
+    if shape is .Seg2 | .Tri3 | .Tet4 {
+        if within(shape, at, q, size) is .Some(inner) { return inner }
+    } else {
+        let middle = centre(shape)
+        for start in 0..=shape.corners() {
+            let p = middle
+            if start > 0 { p = halfway(shape, node_point(shape, shape.between(start - 1, start - 1)), middle) }
+            let first = image(shape, at, q, size, p)
+            let tangent = first.tangent.clone()
+            let off = first.there
+            let far = off.norm()
+            let settled = false
+            for _ in 0..60 {
+                let step = newton(shape, tangent, off)
+                if settles(shape, p, step) || far == 0.0 {
+                    settled = true
+                    break
+                }
+                // Near the solution Newton's step is taken whole: the rounding
+                // left in one direction must not hide the progress of a tiny
+                // coordinate in another. Farther, it is halved until the point
+                // gets nearer.
+                let near = step.most() <= 1.0e-9
+                let share = 1.0
+                let moved = false
+                for _ in 0..20 {
+                    let next = stepped(shape, p, step.times(share))
+                    if same_point(next, p) { break }
+                    let there = image(shape, at, q, size, next)
+                    let left = there.there.norm()
+                    if near || left < far {
+                        p = next
+                        off = there.there
+                        tangent = there.tangent.clone()
+                        far = left
+                        moved = true
+                        break
+                    }
+                    share = 0.5 * share
+                }
+                if !moved {
+                    settled = true
+                    break
+                }
+            }
+            let inside = clamped(shape, p)
+            let held = same_point(inside, p)
+            let there = image(shape, at, q, size, inside)
+            let gap = there.there.norm()
+            if gap < best.gap { best = Near { p: inside, gap, weights: there.n.map { s => Axis { c: s.c, d: s.d } } } }
+            if held && (settled || gap <= NOUGHT) { return best }
+        }
+    }
+    // The ends of a line, the edges of a surface, the faces of a solid.
+    let sides: Vec<mesh.Side> = if shape.dim() > 1 { shape.sides() } else {
+        let ends: Vec<mesh.Side> = []
+        for k in 0..shape.size() {
+            let (i, j) = shape.layout()[k]
+            if i == j { ends.push(mesh.Side { shape: .Poi1, nodes: [k] }) }
+        }
+        ends
+    }
+    for side in sides {
+        let on = nearest(side.shape, side.nodes.map { k => at[k] }, q, size)
+        if !(on.gap <= best.gap) { continue }
+        let weights: Vec<Axis> = Vec.filled(at.len(), NIL)
+        for i in 0..side.nodes.len() { weights[side.nodes[i]] = on.weights[i] }
+        best = Near { p: weighed(shape, side.nodes, on.weights), gap: on.gap, weights }
+    }
+    best
+}
+
+/// The node that weighs most, the least number first. Places and values are
+/// both counted from it.
+priv fn heaviest(ids: Vec<u64>, weights: Vec<Axis>) -> u64 {
+    let base: u64 = 0
+    for i in 1..ids.len() {
+        let (w, most) = (weights[i].value(), weights[base].value())
+        if w > most || (w == most && ids[i] < ids[base]) { base = i }
+    }
+    base
+}
+
+/// The place these weights make of the nodes, seen from `q`, without rounding
+/// before the end. A value summed with the same weights from the same node is
+/// that of an affine field there, whatever rounding did to the weights.
+priv fn residual(cell: Cell, weights: Vec<Axis>, q: mesh.Vec3) -> mesh.Vec3 {
+    let base = cell.at[heaviest(cell.ids, weights)]
+    let (bx, by, bz) = (algebra.Twin.of(base.x), algebra.Twin.of(base.y), algebra.Twin.of(base.z))
+    let x = bx.minus(algebra.Twin.of(q.x))
+    let y = by.minus(algebra.Twin.of(q.y))
+    let z = bz.minus(algebra.Twin.of(q.z))
+    for i in 0..cell.at.len() {
+        let (c, d) = (algebra.Twin.of(weights[i].c), algebra.Twin.of(weights[i].d))
+        let (u, v, w) = (algebra.Twin.of(cell.at[i].x).minus(bx), algebra.Twin.of(cell.at[i].y).minus(by), algebra.Twin.of(cell.at[i].z).minus(bz))
+        x = x.plus(u.times(c)).plus(u.times(d))
+        y = y.plus(v.times(c)).plus(v.times(d))
+        z = z.plus(w.times(c)).plus(w.times(d))
+    }
+    v3(x.round(), y.round(), z.round())
+}
+
+/// The place of `q` in element `k`, when it lies on it within `tol` of its size.
+priv fn found(cells: Vec<Cell>, k: u64, q: mesh.Vec3, tol: f64) -> Option<Spot> {
+    let cell = cells[k]
+    let near = nearest(cell.shape, cell.at, q, cell.size)
+    let weights = near.weights.clone()
+    let gap = near.gap
+    // Only the very place of a node is that node.
+    let node = false
+    for i in 0..cell.at.len() {
+        if cell.at[i].x == q.x && cell.at[i].y == q.y && cell.at[i].z == q.z {
+            weights = Vec.from_fn(cell.at.len()) { j => Axis { c: if j == i { 1.0 } else { 0.0 }, d: 0.0 } }
+            gap = 0.0
+            node = true
+            break
+        }
+    }
+    if !(gap <= tol) { return .None }
+    let there = image(cell.shape, cell.at, q, cell.size, near.p)
+    let (rows, _) = dual(there.tangent)
+    let foot = residual(cell, weights, q)
+    let rounding = if node { v3(0.0, 0.0, 0.0) } else { there.reach.times(32.0 * std.f64.EPSILON * cell.size) }
+    .Some(Spot { cell: k, weights, slopes: there.n.map { s => s.g }, rows, foot, rounding, node })
+}
+
+priv fn cells_of(g: mesh.Geometry, dim: u64, source: mesh.Mesh) -> Vec<Cell> fails { fault.Fault } {
+    let flat = mesh.Geometry.new()
+    let local: Map<u64, u64> = Map.new()
+    let cells: Vec<Cell> = []
+    for part in source.parts {
+        let shape = part.shape
+        if shape.dim() == 0 { fail fault.of(.Type, "INT_COMP : GEO1 porte des elements POI1, sans etendue ou interpoler") }
+        if shape.dim() > dim { fail refusal("element ${shape.name()} en dimension $dim") }
+        for e in 0..part.count() {
+            let ids = part.conn.slice(e * shape.size(), (e + 1) * shape.size()).map { id => g.rep(id) }
+            let mine: Vec<u64> = []
+            for id in ids {
+                if local.lookup(id) is .Some(known) {
+                    mine.push(known)
+                    continue
+                }
+                let p = kept(g.at(id), dim)
+                if !finite(p) { fail refusal("coordonnee non finie au noeud ${id + 1} de GEO1") }
+                let added = flat.add(p, 0.0)
+                local.insert(id, added)
+                mine.push(added)
+            }
+            if mesh.flat(flat, shape, mine) { fail refusal("element ${shape.name()} degenere dans GEO1") }
+            let at = mine.map { id => flat.at(id) }
+            let (low, high) = (at[0], at[0])
+            for p in at {
+                low = v3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
+                high = v3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z))
+            }
+            let size = high.minus(low).most()
+            if !(size > 0.0 && size.is_finite()) { fail refusal("element ${shape.name()} degenere dans GEO1") }
+            // A curved side may leave the box of its nodes.
+            let room = size * if shape.is_quadratic() { 0.5 } else { 2.0 * DOUBTFUL }
+            let margin = v3(room, room, room)
+            let local = at.map { p => over(p.minus(at[0]), size) }
+            if overturned(shape, local, dim) { fail refusal("element ${shape.name()} retourne ou trop distordu dans GEO1") }
+            cells.push(Cell { shape, ids, at, size, low: low.minus(margin), high: high.plus(margin) })
+        }
+    }
+    if cells.is_empty() { fail refusal("GEO1 est vide") }
+    cells.sort_by { a, b => if a.low.x < b.low.x { .Less } else if a.low.x > b.low.x { .Greater } else { .Equal } }
+    cells
+}
+
+/// The elements of GEO1 that hold node `id` of GEO2.
+priv fn holders(g: mesh.Geometry, dim: u64, cells: Vec<Cell>, widest: f64, id: u64) -> Vec<Spot> fails { fault.Fault } {
+    let p = kept(g.at(id), dim)
+    if !finite(p) { fail refusal("coordonnee non finie au noeud ${id + 1} de GEO2") }
+    // The first element that starts after `p`, those sorted by where they start.
+    let from: u64 = 0
+    let to = cells.len()
+    while from < to {
+        let half = (from + to) / 2
+        if cells[half].low.x <= p.x { from = half + 1 } else { to = half }
+    }
+    let out: Vec<Spot> = []
+    let k = from
+    while k > 0 {
+        k -= 1
+        let c = cells[k]
+        if c.low.x < p.x - widest { break }
+        if p.x > c.high.x || p.y < c.low.y || p.y > c.high.y || p.z < c.low.z || p.z > c.high.z { continue }
+        let doubt = kept(g.blur(id), dim).most()
+        let most = 0.0
+        for n in c.ids { most = std.f64.max(most, kept(g.blur(n), dim).most()) }
+        if found(cells, k, p, ON + std.f64.min((doubt + most) / c.size, DOUBTFUL)) is .Some(h) { out.push(h) }
+    }
+    // By their nodes: the order of the elements does not count, not even in the
+    // ties and the rounding of what is compared below.
+    out.sort_by { a, b => by_nodes(cells[a.cell].ids, cells[b.cell].ids) }
+    out
+}
+
+priv fn by_nodes(a: Vec<u64>, b: Vec<u64>) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } }
+    }
+    a.len().cmp(b.len())
+}
+
+/// What one element says of the value at a node.
+struct Read {
+    value: Fine
+    /// How far it may be.
+    doubt: f64
+    /// What rounding may have done to the sum alone, which no other element
+    /// shares.
+    summed: f64
+    /// How fast the element says the value changes along each axis, by length.
+    slope: mesh.Vec3
+}
+
+priv fn read(g: mesh.Geometry, dim: u64, cell: Cell, h: Spot, part: NodalPart, rank: Map<u64, u64>, id: u64) -> Read {
+    let values = cell.ids.map { n => part.known(rank.lookup(n) ?? 0) }
+    // Differences are taken from the node that weighs most, so that a constant
+    // stays itself, small weights keep their digits and the order of the nodes
+    // does not count.
+    let origin = values[heaviest(cell.ids, h.weights)].clone()
+    let x = origin.x.clone()
+    let blur = 0.0
+    let (floor, least) = (std.f64.INFINITY, std.f64.INFINITY)
+    let range = 0.0
+    let moved = 0.0
+    let gradient: Vec<mesh.Vec3> = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)]
+    let spread = kept(g.blur(id), dim)
+    for i in 0..values.len() {
+        let w = h.weights[i].value()
+        let apart = values[i].x.plus(origin.x.by(-1.0))
+        let d = apart.round()
+        range = std.f64.max(range, d.abs())
+        gradient[0] = gradient[0].plus(v3(d, 0.0, 0.0).times(h.slopes[i].x))
+        gradient[1] = gradient[1].plus(v3(d, 0.0, 0.0).times(h.slopes[i].y))
+        gradient[2] = gradient[2].plus(v3(d, 0.0, 0.0).times(h.slopes[i].z))
+        if h.weights[i].c == 0.0 && h.weights[i].d == 0.0 { continue }
+        // The anchor's share and the offset's are summed without rounding: only
+        // what the offset brings is in doubt.
+        x = x.plus(apart.by(h.weights[i].c)).plus(apart.by(h.weights[i].d))
+        moved += (h.weights[i].d * d).abs()
+        blur += w.abs() * values[i].unsure()
+        floor = std.f64.min(floor, values[i].floor)
+        least = std.f64.min(least, values[i].least)
+        spread = spread.plus(kept(g.blur(cell.ids[i]), dim).times(w.abs()))
+    }
+    let exact = h.node && h.weights.any { w => w.value() == 1.0 }
+    // What the doubt of the places does to the value: its slope times each.
+    let slope = v3(0.0, 0.0, 0.0)
+    for k in 0..h.rows.len() { slope = slope.plus(h.rows[k].times(gradient[k].x)) }
+    // A node that is the node it is read from moves with it.
+    let same = false
+    for i in 0..cell.ids.len() { if exact && h.weights[i].value() == 1.0 && cell.ids[i] == g.rep(id) { same = true } }
+    let doubt = blur
+    if !same {
+        for a in 0..dim {
+            if slope.axis(a) != 0.0 && spread.axis(a) != 0.0 { doubt += slope.axis(a).abs() * (spread.axis(a) / cell.size) }
+        }
+    }
+    // What rounding may do to the place, axis by axis, times the slope along it:
+    // how far this value alone may be. Two elements are compared more closely,
+    // since most of it goes together.
+    let summed = if !exact && range > 0.0 { std.f64.EPSILON * (32.0 * moved + 2.0 * x.round().abs()) } else { 0.0 }
+    if !exact && range > 0.0 {
+        for a in 0..dim { doubt += slope.axis(a).abs() * (h.rounding.axis(a) / cell.size) }
+        doubt += summed
+    }
+    Read { value: Fine { x, blur: 0.0, floor, least }, doubt, summed, slope: over(slope, cell.size) }
+}
+
+/// The doubt of one coordinate that nothing tags, and what the difference of two
+/// readings makes of each unit of it.
+struct Sway {
+    at: f64
+    axis: u64
+    terms: Vec<mesh.Term>
+    rest: f64
+    share: f64
+}
+
+/// Coordinates written or computed alike, from the same unknowns, whatever the
+/// other coordinates of their points.
+priv fn Sway.same(a: Sway, b: Sway) -> bool {
+    if a.axis != b.axis || a.at != b.at || a.rest != b.rest || a.terms.len() != b.terms.len() { return false }
+    for i in 0..a.terms.len() {
+        if a.terms[i].tag != b.terms[i].tag || a.terms[i].amount != b.terms[i].amount { return false }
+    }
+    true
+}
+
+/// Splits what the coordinates of node `id`, at `at`, do to the difference, moved
+/// by `shift`: what each tagged unknown brings, and what is left of the doubt.
+priv fn sway(g: mesh.Geometry, dim: u64, id: u64, at: mesh.Vec3, shift: mesh.Vec3, mut known: Map<u64, f64>, mut tags: Vec<u64>, mut rest: Vec<Sway>) {
+    let blur = kept(g.blur(id), dim)
+    let origin = g.origin(id)
+    for k in 0..dim {
+        let share = shift.axis(k)
+        if share == 0.0 { continue }
+        let terms = origin.axis(k)
+        for t in terms {
+            if !known.contains(t.tag) { tags.push(t.tag) }
+            known.insert(t.tag, (known.lookup(t.tag) ?? 0.0) + share * t.amount)
+        }
+        // Less than the steps a doubt is kept in is no doubt of its own.
+        let left = blur.axis(k) - origin.told.axis(k)
+        if left > 2.0 * mesh.STEP * at.axis(k).abs() { rest.push(Sway { at: at.axis(k), axis: k, terms, rest: left, share }) }
+    }
+}
+
+/// How far two readings at node `id` may be apart through what is in doubt in
+/// their inputs. What both take from the same unknown goes together, and is summed
+/// with its sign before its size is taken: a value of a node of both elements, a
+/// tagged number in the coordinates, and, for what nothing tags, places alike.
+priv fn between(g: mesh.Geometry, dim: u64, cells: Vec<Cell>, a: Spot, b: Spot, sa: mesh.Vec3, sb: mesh.Vec3, part: NodalPart, rank: Map<u64, u64>, id: u64) -> f64 {
+    let known: Map<u64, f64> = Map.new()
+    let tags: Vec<u64> = []
+    let rest: Vec<Sway> = []
+    sway(g, dim, id, kept(g.at(id), dim), sa.minus(sb), mut known, mut tags, mut rest)
+    let nodes: Vec<(u64, f64)> = []
+    for side in 0..2 {
+        let spot = if side == 0 { a.clone() } else { b.clone() }
+        let slope = if side == 0 { sa } else { sb }
+        let sign: f64 = if side == 0 { 1.0 } else { -1.0 }
+        let cell = cells[spot.cell]
+        for i in 0..cell.ids.len() {
+            let w = sign * spot.weights[i].value()
+            if w == 0.0 { continue }
+            sway(g, dim, cell.ids[i], cell.at[i], slope.times(-w), mut known, mut tags, mut rest)
+            nodes.push((cell.ids[i], w))
+        }
+    }
+    let out = 0.0
+    for t in tags { out += (known.lookup(t) ?? 0.0).abs() }
+    for i in 0..rest.len() {
+        let seen = false
+        for j in 0..i { if rest[j].same(rest[i]) { seen = true } }
+        if seen { continue }
+        let share = 0.0
+        for t in rest { if t.same(rest[i]) { share += t.share } }
+        out += share.abs() * rest[i].rest
+    }
+    for i in 0..nodes.len() {
+        let (node, _) = nodes[i]
+        let seen = false
+        for j in 0..i { if nodes[j].0 == node { seen = true } }
+        if seen { continue }
+        let weight = 0.0
+        for (n, w) in nodes { if n == node { weight += w } }
+        if weight != 0.0 { out += weight.abs() * part.known(rank.lookup(node) ?? 0).unsure() }
+    }
+    out
+}
+
+/// The field on the nodes of `target`, each component of it given on every node
+/// of `source`. Merged nodes of `source` must agree, as for `REDU`, and so must
+/// the elements that hold one node of `target`.
+pub fn int_comp(g: mesh.Geometry, dim: u64, source: mesh.Mesh, field: NodalField, target: mesh.Mesh) -> NodalField fails { fault.Fault } {
+    let cells = cells_of(g, dim, source)?
+    let nodes = target.nodes(g)
+    if nodes.is_empty() { fail refusal("GEO2 est vide") }
+    let support = source.nodes(g)
+    let wanted: Set<u64> = Set.new()
+    for id in support { let _ = wanted.insert(id) }
+    let given = field.restricted(g, wanted, "INT_COMP")?
+    if given.parts.is_empty() { fail refusal("le CHPOINT n'a aucune valeur sur GEO1") }
+    let ranks: Vec<Map<u64, u64>> = []
+    for p in given.parts {
+        let rank: Map<u64, u64> = Map.new()
+        for i in 0..p.nodes.len() {
+            if !p.values[i].is_finite() || !p.known(i).unsure().is_finite() { fail refusal("valeur non finie ou inconnue de '${p.comp}' au noeud ${g.rep(p.nodes[i]) + 1}") }
+            rank.insert(g.rep(p.nodes[i]), i)
+        }
+        for id in support {
+            if !rank.contains(id) { fail refusal("composante '${p.comp}' absente du noeud ${id + 1} de GEO1") }
+        }
+        ranks.push(rank)
+    }
+    let widest = 0.0
+    for c in cells { widest = std.f64.max(widest, c.high.x - c.low.x) }
+    let out = NodalField { parts: given.parts.map { p => NodalPart { comp: p.comp.clone(), nodes: [], values: [] } } }
+    for id in nodes {
+        let on = holders(g, dim, cells, widest, id)?
+        if on.is_empty() { fail refusal("noeud ${id + 1} de GEO2 hors de GEO1 (pas d'extrapolation)") }
+        for c in 0..given.parts.len() {
+            let part = given.parts[c]
+            let reads = on.map { h => read(g, dim, cells[h.cell], h, part, ranks[c], id) }
+            // The surest, then the smallest: the order of the elements does not count.
+            let best: u64 = 0
+            let (low, high) = (std.f64.INFINITY, -std.f64.INFINITY)
+            let doubt = 0.0
+            for i in 0..reads.len() {
+                let (v, b) = (reads[i].value.real(), reads[best].value.real())
+                if reads[i].doubt < reads[best].doubt || (reads[i].doubt == reads[best].doubt && v < b) { best = i }
+                low = std.f64.min(low, v)
+                high = std.f64.max(high, v)
+                doubt = std.f64.max(doubt, reads[i].doubt)
+            }
+            let value = reads[best].value.real()
+            if !value.is_finite() || !doubt.is_finite() { fail refusal("valeur de '${part.comp}' non finie ou inconnue au noeud ${id + 1}") }
+            // Every two elements must agree, not only each with the surest: a
+            // doubtful one may agree with two that differ.
+            // `leans`: whether agreement with the surest rests on the doubt of the
+            // inputs, not on rounding.
+            let leans = false
+            for i in 0..reads.len() {
+                for j in 0..i {
+                    // Only what is in doubt in these two elements: never how the
+                    // field varies elsewhere. Where their points differ, the field
+                    // goes from one to the other by its slope, which says by how
+                    // much and which way: between what each element says of it.
+                    let apart = on[i].foot.minus(on[j].foot)
+                    let (p, q) = (reads[i].slope.dot(apart), reads[j].slope.dot(apart))
+                    let off = reads[i].value.real() - reads[j].value.real()
+                    let beyond = off - std.f64.max(std.f64.min(off, std.f64.max(p, q)), std.f64.min(p, q))
+                    // The slopes are rounded too, by a share of what they make here.
+                    let product = 32.0 * std.f64.EPSILON * reads[i].slope.abs().plus(reads[j].slope.abs()).dot(apart.abs())
+                    let rounded = product + reads[i].summed + reads[j].summed
+                    if beyond.abs() <= rounded { continue }
+                    if i == best || j == best { leans = true }
+                    let slack = rounded + between(g, dim, cells, on[i], on[j], reads[i].slope, reads[j].slope, part, ranks[c], id)
+                    if !(beyond.abs() <= slack) {
+                        fail refusal("valeurs differentes de '${part.comp}' au noeud ${id + 1} sur des elements superposes de GEO1 : ${format.real(low)} et ${format.real(high)}")
+                    }
+                }
+            }
+            // Where elements agree only to their rounding, it stays in doubt.
+            if high > low { doubt += high - low }
+            // No element is then right: the middle of what those about as sure as
+            // the surest say, so an element known far better still rules.
+            let x = reads[best].value.clone()
+            if leans {
+                let (least, most) = (best, best)
+                for i in 0..reads.len() {
+                    if !(reads[i].doubt <= 2.0 * reads[best].doubt) { continue }
+                    if reads[i].value.real() < reads[least].value.real() { least = i }
+                    if reads[i].value.real() > reads[most].value.real() { most = i }
+                }
+                x = reads[least].value.plus(reads[most].value.clone()).by(0.5)
+                value = x.real()
+            }
+            if !part.fine.is_empty() {
+                out.parts[c].hold(id, Fine { x: x.x.clone(), blur: doubt, floor: x.floor, least: x.least })
+            } else {
+                out.parts[c].nodes.push(id)
+                out.parts[c].values.push(value)
+                out.parts[c].slipped(out.parts[c].values.len() - 1, doubt)
+            }
+        }
+    }
+    out
+}

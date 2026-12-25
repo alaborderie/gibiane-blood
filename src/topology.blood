@@ -1,0 +1,177 @@
+/// Mesh topology: exterior boundary (`ENVE`), feature edges (`ARET`) and
+/// renumbering through merged points (`REGE`). Points merged by `ELIM` count as one.
+namespace mesh
+
+/// Nodes of the corners of one element, in order.
+priv fn corner_nodes(shape: Shape, conn: Vec<u64>) -> Vec<u64> {
+    let layout = shape.layout()
+    let out: Vec<u64> = []
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        if i == j { out.push(conn[k]) }
+    }
+    out
+}
+
+/// The points seen from the first one, the farthest coordinate being worth 1:
+/// no product of them overflows or underflows with the scale of the mesh.
+priv fn normalised(g: Geometry, ids: Vec<u64>) -> Vec<Vec3> {
+    let origin = g.at(ids[0])
+    let out = ids.map { id => g.at(id).minus(origin) }
+    let unit: f64 = 0.0
+    for d in out { unit = unit.max(std.f64.max(d.x.abs(), std.f64.max(d.y.abs(), d.z.abs()))) }
+    if unit > 0.0 {
+        for d in mut out { d = Vec3 { x: d.x / unit, y: d.y / unit, z: d.z / unit } }
+    }
+    out
+}
+
+/// True when the element is numbered inside out (negative volume), as a sweep
+/// towards negative coordinates leaves it: its sides then face inwards.
+pub fn inside_out(g: Geometry, shape: Shape, ids: Vec<u64>) -> bool { volume_sign(g, shape, ids) < 0 }
+
+/// True when the element has no extent: two of its nodes at the same place, a
+/// surface without area or a solid without volume. Decided without rounding.
+pub fn flat(g: Geometry, shape: Shape, ids: Vec<u64>) -> bool {
+    for i in 0..ids.len() {
+        let p = g.at(ids[i])
+        for j in (i + 1)..ids.len() {
+            let q = g.at(ids[j])
+            if p.x == q.x && p.y == q.y && p.z == q.z { return true }
+        }
+    }
+    match shape.dim() {
+        2 => no_area(g, corner_nodes(shape, ids)),
+        3 => volume_sign(g, shape, ids) == 0,
+        _ => false,
+    }
+}
+
+/// The faces that one volume element alone holds, facing outwards. Two faces
+/// with the same corners are one, however they are numbered.
+pub fn skin(g: Geometry, m: Mesh) -> Mesh {
+    let known: Map<str, u64> = Map.new()
+    let faces: Vec<Part> = []
+    let held: Vec<u64> = []
+    for p in m.parts {
+        let size = p.shape.size()
+        let sides = p.shape.sides()
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            let mirrored = inside_out(g, p.shape, ids)
+            for side in sides {
+                let conn = side.nodes.map { k => ids[k] }
+                let key = signature(g, side.shape.linear(), corner_nodes(side.shape, conn))
+                match known.lookup(key) {
+                    .Some(i) => held[i] += 1,
+                    .None => {
+                        if mirrored { conn = inverted(of_part(side.shape, conn.clone())).parts[0].conn.clone() }
+                        known.insert(key, faces.len())
+                        faces.push(Part { shape: side.shape, conn })
+                        held.push(1)
+                    },
+                }
+            }
+        }
+    }
+    let out = empty(m.color)
+    for i in 0..faces.len() {
+        if held[i] == 1 { out = Mesh.join(move out, of_part(faces[i].shape, faces[i].conn.clone())) }
+    }
+    out
+}
+
+/// One side of a surface mesh, with what its first face says about it.
+struct Edge {
+    shape: Shape
+    conn: Vec<u64>
+    normal: Vec3
+    forward: bool
+    faces: u64
+    sharp: bool
+}
+
+/// Degrees under which an angle equals the threshold despite rounding.
+const ANGLE_SLACK: f64 = 1.0e-6
+
+/// An element of a surface spans no area.
+@derive(Copy)
+pub struct Flattened { pub element: u64 }
+
+/// The unit normal of a face.
+priv fn normal_of(g: Geometry, corners: Vec<u64>) -> Option<Vec3> {
+    let at = normalised(g, corners)
+    let n = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for k in 0..at.len() { n = n.plus(at[k].cross(at[(k + 1) % at.len()])) }
+    let length = n.norm()
+    if !(length > 1.0e-12) { return .None }
+    .Some(n.times(1.0 / length))
+}
+
+/// The edges of a surface mesh that bound it, or whose two faces make an angle
+/// of at least `degrees`. An edge of three faces or more is always kept.
+/// An edge keeps its mid-side node if any of its faces has one.
+pub fn feature_edges(g: Geometry, surface: Mesh, degrees: f64) -> Mesh fails { Flattened } {
+    let known: Map<str, u64> = Map.new()
+    let edges: Vec<Edge> = []
+    let element: u64 = 0
+    for p in surface.parts {
+        let size = p.shape.size()
+        let sides = p.shape.sides()
+        for e in 0..p.count() {
+            element += 1
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            let .Some(normal) = normal_of(g, corner_nodes(p.shape, ids)) else { fail Flattened { element } }
+            for side in sides {
+                let conn = side.nodes.map { k => ids[k] }
+                let first = conn[0]
+                let last = conn[conn.len() - 1]
+                if first == last { continue }
+                let forward = first < last
+                let key = signature(g, .Seg2, [first, last])
+                match known.lookup(key) {
+                    .Some(i) => {
+                        let edge = edges[i].clone()
+                        // The first face was linear, this one is quadratic:
+                        // take its mid-side node, in the edge's direction.
+                        if edge.conn.len() < conn.len() {
+                            edges[i].shape = side.shape
+                            edges[i].conn = if forward == edge.forward { conn } else { [conn[2], conn[1], conn[0]] }
+                        }
+                        // Two faces that agree on which side is out run along
+                        // their common edge in opposite directions.
+                        let other = if forward == edge.forward { normal.times(-1.0) } else { normal }
+                        let angle = std.f64.atan2(edge.normal.cross(other).norm(), edge.normal.dot(other)) * 57.295_779_513_082_32
+                        edges[i].faces += 1
+                        edges[i].sharp = angle >= degrees - ANGLE_SLACK
+                    },
+                    .None => {
+                        known.insert(key, edges.len())
+                        edges.push(Edge { shape: side.shape, conn, normal, forward, faces: 1, sharp: false })
+                    },
+                }
+            }
+        }
+    }
+    let out = empty(surface.color)
+    for edge in edges {
+        if edge.faces != 2 || edge.sharp { out = Mesh.join(move out, of_part(edge.shape, edge.conn.clone())) }
+    }
+    out
+}
+
+/// `m` numbered by surviving points, each element (same shape, same points) once.
+pub fn regenerated(g: Geometry, m: Mesh) -> Mesh {
+    let seen: Set<str> = Set.new()
+    let out = empty(m.color)
+    for p in m.parts {
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => g.rep(id) }
+            if seen.insert(signature(g, p.shape, ids)) { conn.append_copy(ids) }
+        }
+        if !conn.is_empty() { out = Mesh.join(move out, of_part(p.shape, move conn)) }
+    }
+    out
+}

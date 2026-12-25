@@ -1,0 +1,4 @@
+* Negative case. Axisymmetric mode asked in three dimensions.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'CUB8' 'MODE' 'AXIS';
+FIN;

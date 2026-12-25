@@ -1,0 +1,45 @@
+* Vague 6D : balayages gradues 'DINI'/'DFIN' et N < 0, FACE 1/2/3,
+* DIFF vide, maillage POIN i n, INT_COMP affine.
+OPTI DIME 2 ELEM QUA4 ;
+L = DROI 1 (0. 0.) (1. 0.) ;
+* Trois couches 1, 2, 4 sur une hauteur 7.
+G = L TRAN -3 'DINI' 1. 'DFIN' 4. (0. 7.) ;
+C = COTE 2 G ;
+Y2 = COOR 2 (C POIN 2) ;
+MESS 'RESULT_TRAN_Y2' Y2 ;
+Y3 = COOR 2 (C POIN 3) ;
+MESS 'RESULT_TRAN_Y3' Y3 ;
+H = L REGL -3 'DINI' 4. 'DFIN' 1. (L PLUS (0. 7.)) ;
+CH = COTE 2 H ;
+Z2 = COOR 2 (CH POIN 2) ;
+MESS 'RESULT_REGL_Y2' Z2 ;
+* mail POIN i n : le noeud i de l element n.
+PL = DROI 4 (0. 0.) (4. 0.) ;
+SUB = PL POIN 2 3 ;
+XS = COOR 1 SUB ;
+MESS 'RESULT_X_POIN_IN' XS ;
+DV = DIFF PL PL ;
+NDV = NBEL DV ;
+MESS 'RESULT_NB_DIFF_VIDE' NDV ;
+OPTI DIME 3 ELEM CUB8 ;
+L3 = DROI 3 (0. 0. 0.) (3. 0. 0.) ;
+S = L3 TRAN 2 (0. 2. 0.) ;
+V = S VOLU -3 'DINI' 1. 'DFIN' 4. 'TRAN' (0. 0. 7.) ;
+F1 = FACE V 1 ;
+N1 = NBEL F1 ;
+MESS 'RESULT_FACE1' N1 ;
+F2 = FACE V 2 ;
+Z2F = MAXI (COOR 3 F2) ;
+MESS 'RESULT_FACE2_Z' Z2F ;
+F3 = FACE V 3 ;
+N3 = NBEL F3 ;
+MESS 'RESULT_FACE3' N3 ;
+* INT_COMP exact sur un champ affine 2x + 3y + 1.
+OPTI DIME 2 ELEM QUA4 ;
+SQ = (DROI 2 (0. 0.) (2. 0.)) TRAN 2 (0. 2.) ;
+F = ((COOR 1 SQ) * 2.) + ((COOR 2 SQ) * 3.) + (MANU 'CHPO' SQ 'SCAL' 1.) ;
+Q = 0.5 1.5 ;
+CIB = MANU 'POI1' Q ;
+GI = INT_COMP SQ F CIB ;
+VQ = EXTR GI 'SCAL' Q ;
+MESS 'RESULT_INT_COMP' VQ ;

@@ -1,0 +1,13 @@
+* Plaque orthotrope tiree a 30 degres de son axe 1 : allongement et distorsion.
+* ATTENDU EXX = 7.5625E-4 1E-9
+* ATTENDU GXY = -3.680607966083865E-4 1E-9
+OPTI DIME 2 ELEM QUA4 MODE PLAN CONT ;
+A = 0. 0. ; B = 2. 0. ;
+S = (DROI 3 A B) TRAN 2 (0. 1.) ;
+MO = MODE S MECANIQUE ELASTIQUE ORTHOTROPE ;
+MA = MATE MO DIRECTION (1. 0.) INCLINE 30. YG1 2.E4 YG2 1.E4 NU12 0.3 G12 4.E3 ;
+F = PRES MASS MO -10. ((S COTE 2) ET (S COTE 4)) ;
+U = RESO ((RIGI MO MA) ET (BLOQ UX UY A) ET (BLOQ UY B)) F ;
+MESS 'EXX =' ((EXTR U UX B) / 2.) ;
+MESS 'GXY =' (EXTR U UX (S POIN PROC (0. 1.))) ;
+FIN ;

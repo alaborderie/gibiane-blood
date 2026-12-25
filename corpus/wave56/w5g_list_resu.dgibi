@@ -1,0 +1,7 @@
+* Vague 5G : LIST 'RESU'. Cas isole : un LIST annule les temoins du deck.
+OPTI DIME 2 ELEM QUA4 ;
+L = DROI 2 (0. 0.) (2. 0.) ;
+S = L TRAN 2 (0. 2.) ;
+LIST 'RESU' S ;
+NE = NBEL S ;
+MESS 'RESULT_NB_ELEMENTS' NE ;

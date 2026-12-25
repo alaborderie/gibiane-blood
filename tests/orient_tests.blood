@@ -1,0 +1,113 @@
+/// `VIDE` and `INVE`.
+namespace orient_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+const SQUARE: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; C = 1. 1.; Q = 0. 1.;"
+
+/// Prints VRAI for each of the points `names`, in order, of the mesh `mesh`.
+priv fn points(mesh: str, names: str) -> str {
+    let out = "MESS (NBNO $mesh)"
+    let at: u64 = 1
+    for n in names.split(" ") {
+        out.push(" (EGA (POIN $mesh $at) $n)")
+        at += 1
+    }
+    "$out;"
+}
+
+priv fn all_true(count: u64) -> str {
+    let out = "$count"
+    for _ in 0..count { out.push(" VRAI") }
+    out
+}
+
+test "INVE runs a line from its other end, and twice is the identity" {
+    let line = "$SQUARE L = A D 1 B D 2 C; R = INVE L;"
+    assert play("$line MESS (EGA (POIN R 'INIT') C) (EGA (POIN R 'FINA') A) (NBEL R) (NBNO R);") == "VRAI VRAI 3 4"
+    assert play("$line F = ELEM R 3; MESS (EGA (POIN F 1) B) (EGA (POIN F 'FINA') A);") == "VRAI VRAI"
+    // The source is left alone, and both use the same points.
+    assert play("$line MESS (EGA (POIN L 'INIT') A) (EGA (POIN L 'FINA') C) (NBNO (L ET R));") == "VRAI VRAI 4"
+    assert play("$line T = INVE R; MESS (EGA (POIN T 1) A) (EGA (POIN T 2) B) (EGA (POIN T 4) C) (NBEL T);") == "VRAI VRAI VRAI 3"
+}
+
+test "INVE keeps the middle node of SEG3 in the middle" {
+    let line = "OPTI DIME 2 ELEM SEG3; A = 0. 0.; B = 2. 0.; L = D 1 A B; R = INVE L;"
+    assert play("$line MESS (EGA (POIN R 1) B) (COOR (POIN R 2) 1) (EGA (POIN R 3) A);") == "VRAI 1.00000000000000E+00 VRAI"
+}
+
+test "INVE turns a surface element over around its first point" {
+    for (shape, given, turned, n) in [
+        ("TRI3", "A B C", "A C B", 3u64),
+        ("QUA4", "A B C Q", "A Q C B", 4u64),
+        ("TRI6", "A E B F C G", "A G C F B E", 6u64),
+        ("QUA8", "A E B F C G Q H", "A H Q G C F B E", 8u64),
+    ] {
+        let made = "$SQUARE E = .5 0.; F = 1. .5; G = .5 1.; H = 0. .5; S = MANU $shape $given; R = INVE S;"
+        assert play("$made ${points("R", turned)}") == all_true(n)
+        assert play("$made T = INVE R; ${points("T", given)}") == all_true(n)
+    }
+}
+
+test "INVE orients the two sides of REGL alike" {
+    // Sides written around the contour, as `L1 REGL n (INVE L3)` expects.
+    let sides = "$SQUARE L1 = A D 2 B; L3 = C D 2 Q; "
+    let stiff = "MO = MODE S MECANIQUE; K = RIGI MO (MATE MO YOUN 1. NU 0.3); MESS (NBEL S);"
+    assert play("$sides S = L1 REGL 3 (INVE L3); $stiff") == "6"
+    assert play("$sides S = L1 REGL 3 L3; $stiff") != "6"
+}
+
+test "INVE leaves points and empty meshes as they are" {
+    assert play("$SQUARE P = A ET B; R = INVE P; MESS (EGA (POIN R 1) A) (NBNO R);") == "VRAI 2"
+    assert play("MESS (NBEL (INVE (VIDE 'MAILLAGE')));") == "0"
+}
+
+test "INVE refuses volumes and objects that are not meshes" {
+    let cube = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI 1 A B; S = L TRAN 1 (0. 1. 0.); V = VOLU S TRAN 1 (0. 0. 1.); "
+    assert play("$cube R = INVE V;") == "NON SUPPORTE INVE : inversion d'elements volumiques CUB8"
+    assert play("R = INVE (PROG 1. 2.);") == "NON SUPPORTE INVE : inversion d'un objet LISTREEL (MAILLAGE seulement)"
+    assert play("R = INVE 3;") == "NON SUPPORTE INVE : inversion d'un objet ENTIER (MAILLAGE seulement)"
+}
+
+test "VIDE gives empty objects that ET leaves alone" {
+    assert play("M = VIDE 'MAILLAGE'; MESS (TYPE M) (NBEL M) (NBNO M);") == "MAILLAGE 0 0"
+    assert play("A = VIDE 'LISTREEL'; B = VIDE 'listenti'; C = VIDE 'LISTMOTS'; MESS (DIME A) (DIME B) (DIME C) (DIME (A ET (PROG 2.)));") == "0 0 0 1"
+    assert play("A B C = VIDE 'LISTENTI'*3; D E = VIDE 'MAILLAGE' 'CHPOINT'; MESS (TYPE C) (TYPE D) (TYPE E);") == "LISTENTI MAILLAGE CHPOINT"
+    // Accumulation in a loop, the use made of it in the third-party decks.
+    assert play("$SQUARE M = VIDE 'MAILLAGE'; M = M ET A; M = M ET B; M = M ET A; L = VIDE 'MAILLAGE'; REPETER I 2; L = L ET (D 1 A B); FIN I; MESS (NBNO M) (NBEL M) (NBEL L);") == "2 2 2"
+    assert play("$SQUARE F = FORC FX 2. A; G = (VIDE 'CHPOINT') ET F; MESS (MAXI G); K = (VIDE 'RIGIDITE') ET (BLOQ UX A); MESS (TYPE K) (TYPE (VIDE 'MCHAML'));") == "2.00000000000000E+00\n RIGIDITE MCHAML"
+    assert play("$SQUARE M = (VIDE 'MAILLAGE') ET (COUL (A D 1 B) 'ROUG'); MESS (NBEL (ELEM M 'SEG2'));") == "1"
+}
+
+test "VIDE tells whether an object is empty" {
+    assert play("$SQUARE T = TABLE; MESS (VIDE (VIDE 'MAILLAGE')) (VIDE (A D 1 B)) (VIDE (PROG)) (VIDE (LECT 1)) (VIDE (VIDE 'CHPOINT')) (VIDE T);") == "VRAI FAUX VRAI FAUX VRAI VRAI"
+    assert play("MESS (VIDE 3);") == "TYPE VIDE : un ENTIER ne peut pas etre vide"
+}
+
+test "VIDE refuses what it does not make" {
+    assert play("X = VIDE 'MMODEL';") == "NON SUPPORTE VIDE : objet vide de type 'MMODEL'"
+    assert play("X = VIDE 'TABLE';") == "NON SUPPORTE VIDE : objet vide de type 'TABLE'"
+    assert play("X = VIDE 'RIGIDITE'/'MASSE';") == "NON SUPPORTE VIDE : sous-type 'TYPE'/'SOUS-TYPE'"
+    assert play("X = VIDE 'LISTENTI'*0;") == "VALEUR VIDE : nombre de repetitions hors limites (0, de 1 a 1000)"
+    assert play("X = VIDE 'LISTENTI'*'a';") == "TYPE VIDE : le nombre de repetitions doit etre un ENTIER"
+    assert play("X = VIDE 'MAILLAGE' 3;").starts_with("TYPE VIDE : argument de type MOT attendu")
+}
+
+test "an empty mesh is refused where a point or an element is needed" {
+    let empty = "$SQUARE M = VIDE 'MAILLAGE'; "
+    assert play("$empty L = M D 3 B;") == "VALEUR D : maillage vide : pas de point de depart"
+    for use in ["POIN M 1", "POIN M 'INIT'", "ELEM M 1", "M REGL 1 M", "SURF M", "CONT M", "FORC FX 1. M"] {
+        assert play("$empty X = $use;").starts_with("VALEUR ")
+    }
+}

@@ -1,0 +1,154 @@
+/// `LIRE 'CSV'` and the data directory it may read.
+namespace data_tests
+
+/// What a script prints with `dir` as data directory, or its error line.
+priv fn play(dir: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute_in(src, dir.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn local(src: str) -> str needs { std.sys.Fs } { play(.Some("tests/data/lire"), src) }
+
+const ONE: str = "'FORMAT' '(F7.2)'"
+
+test "columns become LISTREELs of a TABLE indexed from 1" {
+    provide { std.sys.SystemFs } {
+        assert local("T = LIRE 'CSV' 'grille.csv'; MESS (TYPE T) (TYPE (T . 1)) (DIME T) (DIME (T . 1));") == "TABLE LISTREEL 3 2"
+        assert local("T = LIRE 'CSV' (CHAI 'grille' '.csv') 'SEPA' ';'; MESS (DIME T);") == "3"
+        assert local("T = LIRE 'CSV' './grille.csv'; MESS (CHAI $ONE (EXTR (T . 1) 1) (EXTR (T . 1) 2) (EXTR (T . 3) 1) (EXTR (T . 3) 2));") == "0.00  10.00   2.00  12.00"
+        assert local("T = LIRE 'CSV' 'grille.csv' 'LIGN'; MESS (DIME T) (DIME (T . 2)) (ENTI (SOMM (T . 2)));") == "2 3 33"
+    }
+}
+
+test "DEBU, FIN, CRLF, D exponent, blank lines and trailing separators" {
+    provide { std.sys.SystemFs } {
+        let read = "U = LIRE 'CSV' 'entete.csv' 'DEBU' 3 'FIN' 5 'SEPA' ',';"
+        assert local("$read MESS (DIME U) (DIME (U . 1)) (CHAI $ONE (EXTR (U . 1) 1) (EXTR (U . 1) 2) (EXTR (U . 2) 1) (EXTR (U . 2) 2));") == "2 2    0.00   0.25 150.00  -3.00"
+    }
+}
+
+test "the word after CSV names the file, even when it begins like an option" {
+    provide { std.sys.SystemFs } {
+        let root = "build/lire-noms"
+        let names = ["colonnes.csv", "colo", "lignes.csv", "LIGN", "debut.csv", "DEBU", "separateur.csv", "SEPA", "fin", "fin.csv", "csv", "mass.csv"]
+        let made = try {
+            std.sys.Fs.make_dir_all("$root/sous")?
+            for n in names {
+                std.sys.Fs.write("$root/$n", b"h\n1;2\n3;4\n")?
+                std.sys.Fs.write("$root/sous/$n", b"h\n1;2\n3;4\n")?
+            }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        for n in names {
+            for path in [n.clone(), "./$n", "sous/$n", "./sous/./$n", "sous//$n"] {
+                assert play(.Some(root.clone()), "T = LIRE 'CSV' '$path' 'DEBU' 2; MESS (DIME T) (DIME (T . 1));") == "2 2"
+                assert play(.Some(root.clone()), "T = LIRE 'CSV' '$path' 'DEBU' 2 'FIN' 3 'SEPA' ';' 'LIGN'; MESS (DIME T);") == "2"
+                // Without options the header line is read, and refused.
+                assert play(.Some(root.clone()), "T = LIRE 'CSV' '$path';") == "VALEUR LIRE : '$path' ligne 1, colonne 1 : nombre attendu, lu 'h'"
+            }
+        }
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "after the file name, only options are accepted" {
+    provide { std.sys.SystemFs } {
+        let read = "T = LIRE 'CSV' 'grille.csv'"
+        assert local("$read 'colonnes.csv';") == "NON SUPPORTE LIRE : option 'COLO'"
+        assert local("$read 'autre.csv';") == "TYPE LIRE : argument non utilisable : 'autre.csv'"
+        assert local("$read 'LIGN' 'grille.csv';") == "TYPE LIRE : argument non utilisable : 'grille.csv'"
+        assert local("$read 3;") == "TYPE LIRE : option attendue"
+        assert local("$read 'DEBU';").starts_with("TYPE LIRE : argument de type ENTIER attendu")
+        assert local("$read 'FIN' 0;").starts_with("VALEUR LIRE")
+        assert local("$read 'SEPA';").starts_with("TYPE LIRE : argument de type MOT attendu")
+        assert local("T = LIRE 'CSV' 3 'grille.csv';") == "TYPE LIRE : nom du fichier attendu apres 'CSV'"
+        // An option first is read as the name: the number after it is refused.
+        assert local("T = LIRE 'CSV' 'DEBU' 2 'grille.csv';") == "TYPE LIRE : option attendue"
+    }
+}
+
+test "the end of the file and malformed rows are reported" {
+    provide { std.sys.SystemFs } {
+        let cases = [
+            ("'DEBU' 7 'SEPA' ','", "VALEUR LIRE : 'entete.csv' a 6 ligne(s), lignes 7 a 6 demandees"),
+            ("'FIN' 7 'SEPA' ','", "VALEUR LIRE : 'entete.csv' a 6 ligne(s), lignes 1 a 7 demandees"),
+            ("'DEBU' 3 'FIN' 3 'SEPA' ','", "VALEUR LIRE : 'entete.csv' : aucune valeur des lignes 3 a 3"),
+            ("'DEBU' 3 'SEPA' ','", "VALEUR LIRE : 'entete.csv' ligne 6, colonne 1 : nombre attendu, lu 'fin'"),
+            ("'SEPA' ','", "VALEUR LIRE : 'entete.csv' ligne 1, colonne 1 : nombre attendu, lu 'x'"),
+            ("'DEBU' 4 'FIN' 5", "VALEUR LIRE : 'entete.csv' ligne 4, colonne 1 : nombre attendu, lu '0.0 , 1.5D2,'"),
+        ]
+        for (options, want) in cases { assert local("U = LIRE 'CSV' 'entete.csv' $options;") == want }
+    }
+}
+
+test "unsupported forms and options are refused by name" {
+    provide { std.sys.SystemFs } {
+        assert local("T = LIRE 'MED' 'grille.csv';") == "NON SUPPORTE LIRE : format 'MED' (seul 'CSV' est pris en charge)"
+        assert local("T = LIRE 9;") == "NON SUPPORTE LIRE : seule la forme LIRE 'CSV' est prise en charge"
+        assert local("T = LIRE 'CSV' 'grille.csv' 'COLO';") == "NON SUPPORTE LIRE : option 'COLO'"
+        assert local("T = LIRE 'CSV' 'grille.csv' 'SEPA' 'PVIR';") == "NON SUPPORTE LIRE : separateur 'PVIR' (un seul caractere attendu)"
+        assert local("T = LIRE 'CSV' 'grille.csv' 'SEPA' '.';") == "VALEUR LIRE : separateur '.' ambigu avec un nombre"
+        assert local("T = LIRE 'CSV' 'grille.csv' 'autre';") == "TYPE LIRE : argument non utilisable : 'autre'"
+        assert local("T = LIRE 'CSV';") == "TYPE LIRE : nom du fichier attendu apres 'CSV'"
+    }
+}
+
+test "nothing is read without a data directory or outside it" {
+    provide { std.sys.SystemFs } {
+        let read = "T = LIRE 'CSV' 'tests/data/lire/grille.csv';"
+        assert play(.None, read).starts_with("ENTREE-SORTIE LIRE : lecture de 'tests/data/lire/grille.csv' refusee")
+        assert local("T = LIRE 'CSV' '/etc/passwd';").starts_with("ENTREE-SORTIE LIRE : chemin absolu refuse")
+        assert local("T = LIRE 'CSV' '../lire/grille.csv';").starts_with("ENTREE-SORTIE LIRE : '..' refuse")
+        assert local("T = LIRE 'CSV' 'absent.csv';") == "ENTREE-SORTIE LIRE : fichier absent du repertoire de donnees : 'absent.csv'"
+        // Ignoring errors does not turn a missing input into a result.
+        assert local("OPTI ERRE IGNORE; T = LIRE 'CSV' 'absent.csv'; MESS 'suite';").starts_with("ENTREE-SORTIE")
+    }
+}
+
+priv fn under(root: str, name: str) -> str needs { std.sys.Fs } {
+    play(.Some("$root/data"), "T = LIRE 'CSV' '$name' 'SEPA' ' '; MESS (DIME T);")
+}
+
+test "links out of the data directory, directories and empty files" {
+    provide { std.sys.SystemFs } {
+        let root = "build/lire-test"
+        let made = try {
+            if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+            let here = std.sys.Fs.resolve("tests/data/lire")?
+            std.sys.Fs.make_dir_all("$root/data/sous")?
+            std.sys.Fs.write("$root/secret.csv", b"42\n")?
+            std.sys.Fs.write("$root/data/vide.csv", b"")?
+            std.sys.Fs.write("$root/data/sous/a.csv", b"1 2\n")?
+            std.sys.Fs.symlink("../secret.csv", "$root/data/sortant.csv")?
+            std.sys.Fs.symlink("$here", "$root/data/dehors")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert under(root, "sous/a.csv") == "2"
+        assert under(root, "sortant.csv") == "ENTREE-SORTIE LIRE : lien symbolique refuse : 'sortant.csv'"
+        assert under(root, "dehors/grille.csv") == "ENTREE-SORTIE LIRE : lien symbolique refuse : 'dehors/grille.csv'"
+        assert under(root, "sous") == "ENTREE-SORTIE LIRE : ce n'est pas un fichier ordinaire : 'sous'"
+        assert under(root, "vide.csv") == "VALEUR LIRE : 'vide.csv' a 0 ligne(s), lignes 1 a 0 demandees"
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "the command takes the data directory before the script" {
+    provide { std.sys.SystemFs } {
+        assert status(["--data-dir", "tests/data/lire", "tests/data/lire/essai.dgibi"]) == 0
+        assert status(["tests/data/lire/essai.dgibi"]) == 1
+        assert status(["--data-dir", "tests/data/lire"]) == 2
+    }
+}
+
+priv fn status(move args: Vec<str>) -> u8 needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } { app.command(move args) }
+}

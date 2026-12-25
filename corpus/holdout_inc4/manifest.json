@@ -1,0 +1,659 @@
+{
+  "schema": "gibiane-corpus/v1",
+  "units": "SI: m, m2, m4, Pa, N, N*m, rad",
+  "tolerance_rationale": "Pass if |x - ref| <= max(atol, rtol*|ref|). Fixed before any engine ran the decks. Exact discrete solutions use rtol 1e-4 (MESS print rounding); zero references use atol = 1e-6 of the case's own scale. Discretised cases state their estimate in the formula field.",
+  "oracle_validation": "BLOCKED: no case has run on real Cast3M.",
+  "cases": [
+    {
+      "id": "inc4_axis_solid_tension",
+      "kind": "analytical",
+      "domain": "axisymmetric",
+      "file": "corpus/holdout_inc4/axisymmetric/inc4_axis_solid_tension.dgibi",
+      "sha256": "baf57221e2b41f45579ed47fd2b765df388050171247324738fb6006557c3cb7",
+      "parameters": {
+        "R": 0.04,
+        "H": 0.1,
+        "sigma": 80000000.0,
+        "E": 70000000000.0,
+        "nu": 0.33,
+        "nr": 4,
+        "nz": 5
+      },
+      "quantities": {
+        "RESULT_UR_OUTER": {
+          "value": -1.5085714285714286e-05,
+          "unit": "m",
+          "atol": 1.5085714285714285e-11,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*R/E",
+          "domain": "axisymmetric"
+        },
+        "RESULT_UZ_TOP": {
+          "value": 0.00011428571428571428,
+          "unit": "m",
+          "atol": 1.1428571428571428e-10,
+          "rtol": 0.0001,
+          "formula": "sigma*H/E",
+          "domain": "axisymmetric"
+        },
+        "RESULT_UR_AXIS": {
+          "value": 0.0,
+          "unit": "m",
+          "atol": 1.5085714285714285e-11,
+          "rtol": 0.0001,
+          "formula": "symmetry on r=0",
+          "domain": "axisymmetric"
+        },
+        "RESULT_REAC_Z": {
+          "value": -402123.85965949355,
+          "unit": "N",
+          "atol": 0.40212385965949354,
+          "rtol": 0.0001,
+          "formula": "-sigma*pi*R^2, forces taken over the full circle",
+          "domain": "axisymmetric"
+        }
+      }
+    },
+    {
+      "id": "inc4_axis_cylinder_external",
+      "kind": "analytical",
+      "domain": "axisymmetric",
+      "file": "corpus/holdout_inc4/axisymmetric/inc4_axis_cylinder_external.dgibi",
+      "sha256": "d0611def9d2f21dbd18e3643314dd8e32420d8e00c0bd8077e7ae697691dcd71",
+      "parameters": {
+        "ri": 0.05,
+        "ro": 0.15,
+        "H": 0.02,
+        "p": 40000000.0,
+        "E": 110000000000.0,
+        "nu": 0.34,
+        "nr": 160,
+        "nz": 8
+      },
+      "quantities": {
+        "RESULT_UR_INNER": {
+          "value": -4.0909090909090915e-05,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0025,
+          "formula": "((1-nu)*A*ri+(1+nu)*B/ri)/E; A=-p*ro^2/(ro^2-ri^2), B=A*ri^2; rtol 0.0025, the discrete QUA4 error on 160x8 stays below half of it",
+          "domain": "axisymmetric"
+        },
+        "RESULT_UR_OUTER": {
+          "value": -4.963636363636364e-05,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0025,
+          "formula": "((1-nu)*A*ro+(1+nu)*B/ro)/E; A=-p*ro^2/(ro^2-ri^2), B=A*ri^2; rtol 0.0025, the discrete QUA4 error on 160x8 stays below half of it",
+          "domain": "axisymmetric"
+        },
+        "RESULT_UZ_TOP": {
+          "value": 5.563636363636365e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0025,
+          "formula": "-2*nu*A*H/E; A=-p*ro^2/(ro^2-ri^2), B=A*ri^2; rtol 0.0025, the discrete QUA4 error on 160x8 stays below half of it",
+          "domain": "axisymmetric"
+        }
+      }
+    },
+    {
+      "id": "inc4_timo_three_point_xz",
+      "kind": "analytical",
+      "domain": "beams",
+      "file": "corpus/holdout_inc4/beams/inc4_timo_three_point_xz.dgibi",
+      "sha256": "d02b3d64195f9eeffa95e3ca6e30cb619c34694166fd8fbd0091d13f63cfe14f",
+      "parameters": {
+        "L": 0.6,
+        "b": 0.08,
+        "h": 0.15,
+        "E": 200000000000.0,
+        "nu": 0.25,
+        "F": -50000.0,
+        "Iy": 2.2499999999999995e-05,
+        "SECY": 0.006,
+        "SECZ": 0.01,
+        "n_half": 20
+      },
+      "quantities": {
+        "RESULT_UZ_MID": {
+          "value": -5.9375e-05,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.002,
+          "formula": "F*L^3/(48EIy)+F*L/(4*G*SECZ); rtol covers 1/(4n^2)=6.3e-04 of a reduced integration element, n=20 per half span",
+          "domain": "beams"
+        },
+        "RESULT_RY_LEFT": {
+          "value": 0.00025000000000000006,
+          "unit": "rad",
+          "atol": 1e-10,
+          "rtol": 0.002,
+          "formula": "-F*L^2/(16EIy); rtol covers 1/(4n^2)=6.3e-04 of a reduced integration element, n=20 per half span",
+          "domain": "beams"
+        },
+        "RESULT_RY_RIGHT": {
+          "value": -0.00025000000000000006,
+          "unit": "rad",
+          "atol": 1e-10,
+          "rtol": 0.002,
+          "formula": "F*L^2/(16EIy); rtol covers 1/(4n^2)=6.3e-04 of a reduced integration element, n=20 per half span",
+          "domain": "beams"
+        },
+        "RESULT_REAC_LEFT": {
+          "value": 25000.0,
+          "unit": "N",
+          "atol": 0.024999999999999998,
+          "rtol": 0.0001,
+          "formula": "-F/2",
+          "domain": "beams"
+        }
+      }
+    },
+    {
+      "id": "inc4_timo_moment_torsion",
+      "kind": "analytical",
+      "domain": "beams",
+      "file": "corpus/holdout_inc4/beams/inc4_timo_moment_torsion.dgibi",
+      "sha256": "6a6fcb5d6456f21bd830da6dc86c4c20366d95ec632aa590f1504397e9580459",
+      "parameters": {
+        "L": 0.5,
+        "E": 71000000000.0,
+        "nu": 0.32,
+        "M": 3000.0,
+        "T": 800.0,
+        "Iy": 1.8e-05,
+        "J": 1.2e-05,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_UZ_TIP": {
+          "value": 0.00029342723004694836,
+          "unit": "m",
+          "atol": 2.9342723004694835e-10,
+          "rtol": 0.0001,
+          "formula": "M*L^2/(2EIy); no shear force, so no shear term and no locking",
+          "domain": "beams"
+        },
+        "RESULT_RX_TIP": {
+          "value": 0.0011737089201877935,
+          "unit": "rad",
+          "atol": 1.1737089201877934e-09,
+          "rtol": 0.0001,
+          "formula": "M*L/(EIy); no shear force, so no shear term and no locking",
+          "domain": "beams"
+        },
+        "RESULT_RY_TWIST": {
+          "value": 0.0012394366197183099,
+          "unit": "rad",
+          "atol": 1.23943661971831e-09,
+          "rtol": 0.0001,
+          "formula": "T*L/(G*J)",
+          "domain": "beams"
+        }
+      }
+    },
+    {
+      "id": "inc4_ortho_off_axis",
+      "kind": "analytical",
+      "domain": "materials",
+      "file": "corpus/holdout_inc4/materials/inc4_ortho_off_axis.dgibi",
+      "sha256": "a4e4ad209c065ff4bed013d7cc845500f405c95bebd4afe7cd9ad679946fb468",
+      "parameters": {
+        "L": 1.5,
+        "H": 0.5,
+        "nx": 6,
+        "ny": 2,
+        "sigma": 30000000.0,
+        "E1": 140000000000.0,
+        "E2": 10000000000.0,
+        "E3": 10000000000.0,
+        "nu12": 0.3,
+        "nu23": 0.4,
+        "nu13": 0.3,
+        "G12": 5000000000.0,
+        "angle": 30.0
+      },
+      "quantities": {
+        "RESULT_UX_P3": {
+          "value": 0.0012226238703931486,
+          "unit": "m",
+          "atol": 1.2226238703931485e-09,
+          "rtol": 0.0001,
+          "formula": "ex*L+gxy*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        },
+        "RESULT_UY_P3": {
+          "value": -0.00028125000000000003,
+          "unit": "m",
+          "atol": 2.8125000000000004e-10,
+          "rtol": 0.0001,
+          "formula": "ey*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        },
+        "RESULT_UX_P4": {
+          "value": -0.0008907689867497085,
+          "unit": "m",
+          "atol": 2.113392857142857e-09,
+          "rtol": 0.0001,
+          "formula": "gxy*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        }
+      }
+    },
+    {
+      "id": "inc4_ortho_isotropic_limit",
+      "kind": "analytical",
+      "domain": "materials",
+      "file": "corpus/holdout_inc4/materials/inc4_ortho_isotropic_limit.dgibi",
+      "sha256": "a94d4c89261a9ace8ff4a3fa6f18a8076c12322a6a560e012581fcba9ef6a9b8",
+      "parameters": {
+        "L": 0.8,
+        "H": 0.4,
+        "nx": 4,
+        "ny": 2,
+        "sigma": 25000000.0,
+        "E1": 120000000000.0,
+        "E2": 120000000000.0,
+        "E3": 120000000000.0,
+        "nu12": 0.22,
+        "nu23": 0.22,
+        "nu13": 0.22,
+        "G12": 49180327868.85246,
+        "angle": 37.0
+      },
+      "quantities": {
+        "RESULT_UX_P3": {
+          "value": 0.0001666666666666667,
+          "unit": "m",
+          "atol": 1.6666666666666669e-10,
+          "rtol": 0.0001,
+          "formula": "ex*L+gxy*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        },
+        "RESULT_UY_P3": {
+          "value": -1.8333333333333323e-05,
+          "unit": "m",
+          "atol": 1.8333333333333322e-11,
+          "rtol": 0.0001,
+          "formula": "ey*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        },
+        "RESULT_UX_P4": {
+          "value": 1.626303258728257e-20,
+          "unit": "m",
+          "atol": 1.6666666666666666e-10,
+          "rtol": 0.0001,
+          "formula": "gxy*H; uniform stress, exact for QUA4; u=ex*x+gxy*y, v=ey*y",
+          "domain": "materials"
+        }
+      }
+    },
+    {
+      "id": "inc4_ortho_plane_strain",
+      "kind": "analytical",
+      "domain": "materials",
+      "file": "corpus/holdout_inc4/materials/inc4_ortho_plane_strain.dgibi",
+      "sha256": "4f24bc9f234325efcf4c7ede76c3850c9861266e6091afb387c7e51d368e340f",
+      "parameters": {
+        "L": 1.2,
+        "H": 0.6,
+        "sigma": 50000000.0,
+        "E1": 180000000000.0,
+        "E2": 60000000000.0,
+        "E3": 25000000000.0,
+        "nu12": 0.28,
+        "nu23": 0.35,
+        "nu13": 0.2,
+        "G12": 20000000000.0,
+        "nx": 4,
+        "ny": 3
+      },
+      "quantities": {
+        "RESULT_UX_P3": {
+          "value": 0.0009489583333333333,
+          "unit": "m",
+          "atol": 9.489583333333334e-10,
+          "rtol": 0.0001,
+          "formula": "(s/E2-nu23*s3/E2)*L; s3=nu23*s*E3/E2 from e3=0; nu_ij/E_i = nu_ji/E_j",
+          "domain": "materials"
+        },
+        "RESULT_UY_P3": {
+          "value": -5.152777777777778e-05,
+          "unit": "m",
+          "atol": 5.152777777777778e-11,
+          "rtol": 0.0001,
+          "formula": "(-nu12*s/E1-nu13*s3/E1)*H; s3=nu23*s*E3/E2 from e3=0; nu_ij/E_i = nu_ji/E_j",
+          "domain": "materials"
+        }
+      }
+    },
+    {
+      "id": "inc4_coq4_tilted_membrane",
+      "kind": "analytical",
+      "domain": "shells",
+      "file": "corpus/holdout_inc4/shells/inc4_coq4_tilted_membrane.dgibi",
+      "sha256": "aabcbc764b84a71a89dc5068747d53504c1c97f9f4dcf180b2062f9eb1394cd3",
+      "parameters": {
+        "L": 0.8,
+        "b": 0.3,
+        "h": 0.004,
+        "E": 73000000000.0,
+        "nu": 0.31,
+        "sigma": 60000000.0,
+        "angle": 35.0,
+        "nx": 6,
+        "ny": 3
+      },
+      "quantities": {
+        "RESULT_UX_P3": {
+          "value": 0.0005386205222722138,
+          "unit": "m",
+          "atol": 5.386205222722138e-10,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E*cos; uniform membrane stress, exact for COQ4",
+          "domain": "shells"
+        },
+        "RESULT_UY_P3": {
+          "value": -7.643835616438356e-05,
+          "unit": "m",
+          "atol": 7.643835616438357e-11,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*b/E; uniform membrane stress, exact for COQ4",
+          "domain": "shells"
+        },
+        "RESULT_UZ_P3": {
+          "value": 0.00037714614992945494,
+          "unit": "m",
+          "atol": 3.7714614992945493e-10,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E*sin; uniform membrane stress, exact for COQ4",
+          "domain": "shells"
+        }
+      }
+    },
+    {
+      "id": "inc4_coq4_corner_twist",
+      "kind": "analytical",
+      "domain": "shells",
+      "file": "corpus/holdout_inc4/shells/inc4_coq4_corner_twist.dgibi",
+      "sha256": "806e9459ddcd028d12de3c20361ad04472431b03d727841b09e74d1f216b0591",
+      "parameters": {
+        "a": 0.5,
+        "h": 0.005,
+        "E": 70000000000.0,
+        "nu": 0.33,
+        "P": 5.0,
+        "n": 8
+      },
+      "quantities": {
+        "RESULT_UZ_CORNER": {
+          "value": 0.00114,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.02,
+          "formula": "k*a^2; w=k*x*y, k=3P/(G*h^3) (Kirchhoff); rtol = 2h/a = 0.02 for the free edge shear boundary layer",
+          "domain": "shells"
+        },
+        "RESULT_UZ_CENTRE": {
+          "value": 0.000285,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.02,
+          "formula": "k*a^2/4; w=k*x*y, k=3P/(G*h^3) (Kirchhoff); rtol = 2h/a = 0.02 for the free edge shear boundary layer",
+          "domain": "shells"
+        },
+        "RESULT_RX_CORNER": {
+          "value": 0.00228,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.02,
+          "formula": "dw/dy=k*a; w=k*x*y, k=3P/(G*h^3) (Kirchhoff); rtol = 2h/a = 0.02 for the free edge shear boundary layer",
+          "domain": "shells"
+        },
+        "RESULT_RY_CORNER": {
+          "value": -0.00228,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.02,
+          "formula": "-dw/dx=-k*a; w=k*x*y, k=3P/(G*h^3) (Kirchhoff); rtol = 2h/a = 0.02 for the free edge shear boundary layer",
+          "domain": "shells"
+        }
+      }
+    },
+    {
+      "id": "inc4_rela_offset_ratio",
+      "kind": "analytical",
+      "domain": "relations",
+      "file": "corpus/holdout_inc4/relations/inc4_rela_offset_ratio.dgibi",
+      "sha256": "c098d3437b91e18e9619ee4f7fc635fbf8b581c1945646bd64010c2c848d7c5a",
+      "parameters": {
+        "L": 1.5,
+        "E1": 200000000000.0,
+        "A1": 0.0003,
+        "E2": 70000000000.0,
+        "A2": 0.0005,
+        "F": 25000.0,
+        "offset": 0.00012
+      },
+      "quantities": {
+        "RESULT_U_P2": {
+          "value": 0.0005607272727272727,
+          "unit": "m",
+          "atol": 5.607272727272727e-10,
+          "rtol": 0.0001,
+          "formula": "2*u4+d",
+          "domain": "relations"
+        },
+        "RESULT_U_P4": {
+          "value": 0.00022036363636363638,
+          "unit": "m",
+          "atol": 2.2036363636363636e-10,
+          "rtol": 0.0001,
+          "formula": "(F-k1*d)/(2*k1+k2/2)",
+          "domain": "relations"
+        },
+        "RESULT_RELATION": {
+          "value": 0.00012,
+          "unit": "m",
+          "atol": 1.2e-10,
+          "rtol": 0.0001,
+          "formula": "constraint residual",
+          "domain": "relations"
+        },
+        "RESULT_REAC_1": {
+          "value": -22429.090909090904,
+          "unit": "N",
+          "atol": 0.022429090909090902,
+          "rtol": 0.0001,
+          "formula": "-k1*u2",
+          "domain": "relations"
+        },
+        "RESULT_REAC_2": {
+          "value": -5141.818181818182,
+          "unit": "N",
+          "atol": 0.005141818181818181,
+          "rtol": 0.0001,
+          "formula": "-k2*u4",
+          "domain": "relations"
+        }
+      }
+    },
+    {
+      "id": "inc4_rela_slider_45",
+      "kind": "analytical",
+      "domain": "relations",
+      "file": "corpus/holdout_inc4/relations/inc4_rela_slider_45.dgibi",
+      "sha256": "b7e0c66f071c8c99033898359f2ec2817fb2bbc9f8bb6af07c2a65c0c2c6127b",
+      "parameters": {
+        "Lx": 1.25,
+        "Ly": 0.8,
+        "E": 110000000000.0,
+        "Ax": 0.0002,
+        "Ay": 0.0003,
+        "F": 18000.0
+      },
+      "quantities": {
+        "RESULT_UX_P0": {
+          "value": 0.00030586236193712833,
+          "unit": "m",
+          "atol": 3.058623619371283e-10,
+          "rtol": 0.0001,
+          "formula": "F/(kx+ky)",
+          "domain": "relations"
+        },
+        "RESULT_UY_P0": {
+          "value": 0.00030586236193712833,
+          "unit": "m",
+          "atol": 3.058623619371283e-10,
+          "rtol": 0.0001,
+          "formula": "F/(kx+ky), UY=UX",
+          "domain": "relations"
+        },
+        "RESULT_REAC_X": {
+          "value": -5383.177570093459,
+          "unit": "N",
+          "atol": 0.005383177570093458,
+          "rtol": 0.0001,
+          "formula": "-kx*u",
+          "domain": "relations"
+        },
+        "RESULT_REAC_Y": {
+          "value": -12616.822429906542,
+          "unit": "N",
+          "atol": 0.012616822429906542,
+          "rtol": 0.0001,
+          "formula": "-ky*u",
+          "domain": "relations"
+        }
+      }
+    },
+    {
+      "id": "inc4_maxi_open_stop",
+      "kind": "analytical",
+      "domain": "unilateral",
+      "file": "corpus/holdout_inc4/unilateral/inc4_maxi_open_stop.dgibi",
+      "sha256": "8a2739507ead3c24559a454ca8009fed013008bc7a6b42cd4ea971520c0d197b",
+      "parameters": {
+        "L": 0.8,
+        "A": 0.00025,
+        "E": 190000000000.0,
+        "F": 12000.0,
+        "gap": 0.00040421052631578946
+      },
+      "quantities": {
+        "RESULT_U_TOWARD": {
+          "value": 0.00020210526315789473,
+          "unit": "m",
+          "atol": 2.0210526315789472e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(EA), below the gap",
+          "domain": "unilateral"
+        },
+        "RESULT_U_AWAY": {
+          "value": -0.00020210526315789473,
+          "unit": "m",
+          "atol": 2.0210526315789472e-10,
+          "rtol": 0.0001,
+          "formula": "-F*L/(EA)",
+          "domain": "unilateral"
+        },
+        "RESULT_REAC_STOP": {
+          "value": 0.0,
+          "unit": "N",
+          "atol": 0.012,
+          "rtol": 0.0001,
+          "formula": "inactive stop",
+          "domain": "unilateral"
+        }
+      }
+    },
+    {
+      "id": "inc4_maxi_two_stops",
+      "kind": "analytical",
+      "domain": "unilateral",
+      "file": "corpus/holdout_inc4/unilateral/inc4_maxi_two_stops.dgibi",
+      "sha256": "351a60990f3edc46051e37360e0143ef94eef89a43230b72d14da054d99d3bdc",
+      "parameters": {
+        "a": 0.5,
+        "A": 0.00015,
+        "E": 120000000000.0,
+        "F": 30000.0,
+        "g2": 0.00016666666666666666,
+        "g3": 0.0005833333333333334
+      },
+      "quantities": {
+        "RESULT_U_P2": {
+          "value": 0.00016666666666666666,
+          "unit": "m",
+          "atol": 1.6666666666666666e-10,
+          "rtol": 0.0001,
+          "formula": "g2, active",
+          "domain": "unilateral"
+        },
+        "RESULT_U_P3": {
+          "value": 0.0005833333333333334,
+          "unit": "m",
+          "atol": 5.833333333333334e-10,
+          "rtol": 0.0001,
+          "formula": "g3, active",
+          "domain": "unilateral"
+        },
+        "RESULT_REAC_FIXED": {
+          "value": -6000.0,
+          "unit": "N",
+          "atol": 0.006,
+          "rtol": 0.0001,
+          "formula": "-k*g2",
+          "domain": "unilateral"
+        },
+        "RESULT_REAC_STOP2": {
+          "value": -9000.000000000002,
+          "unit": "N",
+          "atol": 0.009000000000000001,
+          "rtol": 0.0001,
+          "formula": "-k*(g3-2*g2)",
+          "domain": "unilateral"
+        },
+        "RESULT_REAC_STOP3": {
+          "value": -14999.999999999996,
+          "unit": "N",
+          "atol": 0.014999999999999996,
+          "rtol": 0.0001,
+          "formula": "-(F-k*(g3-g2))",
+          "domain": "unilateral"
+        }
+      }
+    },
+    {
+      "id": "inc4_neg_coq4_on_line",
+      "kind": "negative",
+      "domain": "negative",
+      "file": "corpus/holdout_inc4/negative/inc4_neg_coq4_on_line.dgibi",
+      "sha256": "3df0f26ad4c62731756923ec0b1828506e5f953f93a971f8a7be2436ebe2e432",
+      "parameters": {},
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "inc4_neg_timo_on_surface",
+      "kind": "negative",
+      "domain": "negative",
+      "file": "corpus/holdout_inc4/negative/inc4_neg_timo_on_surface.dgibi",
+      "sha256": "74dbabce6a5cba6a85f03e645f0818221a5e98117faa02ee7fea5ab5aaa75c00",
+      "parameters": {},
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "inc4_neg_axis_dime3",
+      "kind": "negative",
+      "domain": "negative",
+      "file": "corpus/holdout_inc4/negative/inc4_neg_axis_dime3.dgibi",
+      "sha256": "3cdcc32d713b4e15897bed358b061dc12b148169da25787a8da5a126422ab56d",
+      "parameters": {},
+      "expect_error": true,
+      "quantities": {}
+    }
+  ]
+}

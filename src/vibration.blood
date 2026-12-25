@@ -1,0 +1,101 @@
+/// Natural frequencies and mode shapes of `K u = (2 pi f)^2 M u`.
+namespace fem
+
+@derive(Copy)
+pub enum Search {
+    Near { frequency: f64, count: u64 }
+    Within { low: f64, high: f64 }
+}
+
+pub struct Vibration {
+    pub frequency: f64
+    /// Largest displacement 1, or largest component when nothing translates.
+    pub shape: NodalField
+    /// `u^T M u` for that shape.
+    pub mass: f64
+    /// Rank among all the modes, from 1.
+    pub number: u64
+}
+
+const TWO_PI: f64 = 6.283_185_307_179_586
+
+/// `error` is the largest relative gap between two ways of computing a frequency squared.
+pub struct Vibrations { pub modes: Vec<Vibration>, pub error: f64 }
+
+/// Entries of the blocks between free unknowns.
+priv fn free_entries(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, rank: Vec<Option<u64>>) -> Vec<algebra.Entry> {
+    let out: Vec<algebra.Entry> = []
+    for b in blocks {
+        let at = n.places(g, b)
+        for i in 0..at.len() {
+            let .Some(row) = rank[at[i]] else { continue }
+            for j in 0..at.len() {
+                let value = b.k[i * at.len() + j]
+                if value != 0.0 && rank[at[j]] is .Some(col) { out.push(algebra.Entry { row, col, value }) }
+            }
+        }
+    }
+    out
+}
+
+/// Modes found by every search, once each, by increasing frequency. Blocked
+/// unknowns are left out of the problem, so they give no mode of their own.
+pub fn vibrations(g: mesh.Geometry, k: Stiffness, m: Stiffness, searches: Vec<Search>) -> Vibrations fails { fault.Fault } {
+    if k.blocks.is_empty() || m.blocks.is_empty() { fail fault.of(.Type, "VIBR : une rigidite puis une masse, chacune avec ses elements, sont attendues") }
+    k.only_blocked("VIBR")?
+    m.only_blocked("VIBR")?
+    let n = Numbering.new()
+    n.cover(g, k.blocks)
+    n.cover(g, m.blocks)
+    n.cover_held(g, k.constraints)
+    let held = n.held(g, k, Map.new(), "VIBR")?
+    let rank: Vec<Option<u64>> = []
+    let free: Vec<u64> = []
+    for i in 0..n.len() {
+        if held[i] is .Some(_) { rank.push(.None) } else {
+            rank.push(.Some(free.len()))
+            free.push(i)
+        }
+    }
+    let stiff = free_entries(g, n, k.blocks, rank)
+    let heavy = free_entries(g, n, m.blocks, rank)
+
+    let out: Vec<Vibration> = []
+    let error = 0.0
+    for s in searches {
+        let wanted: algebra.Wanted = match s {
+            .Near { frequency, count } => .Nearest { root: TWO_PI * frequency, count },
+            .Within { low, high } => .Between { low: (TWO_PI * low) * (TWO_PI * low), high: (TWO_PI * high) * (TWO_PI * high) },
+        }
+        let found = algebra.spectrum(free.len(), stiff, heavy, wanted) catch {
+            algebra.NoSpectrum.Idle(at) => fail fault.of(.Singular, "VIBR : ${n.describe(free[at])} n'a ni rigidite ni masse"),
+            algebra.NoSpectrum.NegativeMass => fail fault.of(.Value, "VIBR : la matrice de masse n'est pas positive"),
+            algebra.NoSpectrum.Unstable(value) => fail fault.of(.Value, "VIBR : la rigidite n'est pas positive (carre de pulsation $value)"),
+            algebra.NoSpectrum.TooFew(count) => fail fault.of(.Value, "VIBR : le probleme n'a pas plus de $count modes"),
+            algebra.NoSpectrum.TooMany(count) => fail fault.of(.Limit, "VIBR : $count modes demandes (maximum ${algebra.MAX_MODES})"),
+            algebra.NoSpectrum.Stuck | algebra.NoSpectrum.Blurred => fail fault.of(.Singular, "VIBR : probleme trop mal conditionne, aucun mode fiable"),
+        }
+        error = std.f64.max(error, found.error)
+        for i in 0..found.modes.len() {
+            let number = found.modes[i].number
+            // Two searches meet on the same rank.
+            let again = false
+            for v in out { if v.number == number { again = true } }
+            if again { continue }
+            let u: Vec<f64> = Vec.filled(n.len(), 0.0)
+            for j in 0..free.len() { u[free[j]] = found.modes[i].shape[j] }
+            let largest: f64 = 0.0
+            for moves in [true, false] {
+                if largest != 0.0 { break }
+                for j in 0..n.len() {
+                    let turns = Dof.of_code(n.keys[j] % DOF_KINDS) is .Rx | .Ry | .Rz
+                    if turns != moves && u[j].abs() > largest.abs() * (1.0 + 1.0e-9) { largest = u[j] }
+                }
+            }
+            let unit = u.map { x => x / largest }
+            out.push(Vibration { frequency: found.modes[i].value.sqrt() / TWO_PI, shape: n.field(unit, false) { _ => true }.computed(), mass: 1.0 / (largest * largest), number })
+        }
+    }
+    out.sort_by { a, b => a.number.cmp(b.number) }
+    Vibrations { modes: out, error }
+}

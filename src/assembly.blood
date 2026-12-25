@@ -1,0 +1,218 @@
+/// The solver of a system: the band of `algebra.Factors`, or the fronts of `algebra.Fronts`
+/// once that band would be too large.
+namespace fem
+
+/// Beyond these a band takes more than about a second, or 200 MB.
+const BAND_WORK: f64 = 1.5e9
+const BAND_BYTES: f64 = 2.0e8
+/// Beyond this a band is refused rather than tried where the fronts do not apply.
+const MOST_BAND_BYTES: f64 = 8.0e9
+/// Up to these a band is still worth its time where the fronts would warn or cannot tell:
+/// what it measures on one known answer is less strict than their bound.
+const PATIENT_WORK: f64 = 3.0e10
+const PATIENT_BYTES: f64 = 1.0e9
+/// So many uncertain numbers are always solved for one by one by the fronts: what bounds
+/// them together is looser.
+const ONE_BY_ONE: u64 = 12
+/// Fewer unknowns than this always go to the band.
+const FEW: u64 = 1500
+/// Relative gap allowed between two terms that symmetry makes equal.
+const SYMMETRIC: f64 = 1.0e-10
+
+/// A matrix ready for any right-hand side.
+enum Solver { Band(algebra.Factors), Fronts(algebra.Fronts) }
+
+/// `share` is the residual asked of the fronts, `draft` as in `Fronts.approach`; the band
+/// gives what rounding leaves.
+fn Solver.solve(s: Solver, rhs: Vec<f64>, share: f64, draft: bool, op: str) -> Vec<f64> fails { fault.Fault } {
+    match s {
+        .Band(f) => f.solve(rhs),
+        .Fronts(g) => g.approach(rhs, share, draft) catch { _ => fail fault.of(.Singular, "$op : precision insuffisante, solution sans residu relatif de ${format.exponent(share, 1, 1)}") },
+    }
+}
+
+/// Relative error measured on the matrix, as in `algebra.Solution`.
+fn Solver.error(s: Solver) -> f64 { match s { .Band(f) => f.error, .Fronts(g) => g.error } }
+
+/// Whether many uncertain numbers are better bounded together than solved for one by one.
+fn Solver.is_long(s: Solver, solves: u64) -> bool {
+    match s {
+        .Band(f) => solves.to_f64() * f.effort() > std.f64.max(EFFORT, f.cost()),
+        .Fronts(g) => solves > ONE_BY_ONE && solves.to_f64() * g.effort() > EFFORT,
+    }
+}
+
+/// The free unknowns of each point.
+priv fn Numbering.by_point(n: Numbering, free: Vec<u64>) -> Vec<Vec<u64>> {
+    let points: Map<u64, u64> = Map.new()
+    let out: Vec<Vec<u64>> = []
+    for k in 0..free.len() {
+        let node = n.keys[free[k]] / DOF_KINDS
+        let at = points.lookup(node) ?? out.len()
+        if at == out.len() {
+            points.insert(node, at)
+            out.push([])
+        }
+        out[at].push(k)
+    }
+    out
+}
+
+/// The half width of the band of the free unknowns, taken point by point.
+priv fn half_width(points: Vec<Vec<u64>>, count: u64, rank: Vec<Option<u64>>, places: Vec<Vec<u64>>) -> u64 {
+    let point: Vec<u64> = Vec.filled(count, 0)
+    for p in 0..points.len() { for k in points[p] { point[k] = p } }
+    let near: Vec<Set<u64>> = Vec.from_fn(points.len()) { _ => Set.new() }
+    for at in places {
+        let own: Vec<u64> = []
+        for i in at { if rank[i] is .Some(k) && !own.contains(point[k]) { own.push(point[k]) } }
+        for p in own { for q in own { if p != q { let _ = near[p].insert(q) } } }
+    }
+    let row: Vec<u64> = Vec.filled(count, 0)
+    let next: u64 = 0
+    for p in algebra.ordering(points.len(), near.map { s => s.items_view().to_vec() }) {
+        for k in points[p] {
+            row[k] = next
+            next += 1
+        }
+    }
+    let half: u64 = 0
+    for at in places {
+        let (low, high) = (count, 0u64)
+        for i in at { if rank[i] is .Some(k) {
+            low = std.num.min(low, row[k])
+            high = std.num.max(high, row[k])
+        } }
+        if high > low { half = std.num.max(half, high - low) }
+    }
+    half
+}
+
+/// The scaled matrix of the free unknowns in that order; none when it is not symmetric with
+/// a positive diagonal.
+priv fn compressed(blocks: Vec<Block>, places: Vec<Vec<u64>>, rank: Vec<Option<u64>>, move order: Vec<u64>, move teams: Vec<u64>) -> Option<algebra.Sparse> {
+    let n = order.len()
+    let row: Vec<u64> = Vec.filled(n, 0)
+    for k in 0..n { row[order[k]] = k }
+    // The row of each unknown of a block, `n` for a held one, and the blocks of each row.
+    let rows = places.map { at => at.map { i => match rank[i] { .Some(k) => row[k], .None => n } } }
+    let users: Vec<Vec<(u64, u64)>> = Vec.from_fn(n) { _ => [] }
+    // What the terms of each row round off, the elements that cancel included.
+    let lost: Vec<f64> = Vec.filled(n, 0.0)
+    let diagonal: Vec<algebra.Twin> = Vec.filled(n, algebra.Twin.of(0.0))
+    for b in 0..blocks.len() {
+        let size = rows[b].len()
+        for i in 0..size {
+            let own = blocks[b].k[i * size + i]
+            for j in 0..i {
+                let (one, other) = (blocks[b].k[i * size + j], blocks[b].k[j * size + i])
+                if (one - other).abs() > SYMMETRIC * std.f64.max(own.abs(), blocks[b].k[j * size + j].abs()) { return .None }
+            }
+            if rows[b][i] == n { continue }
+            diagonal[rows[b][i]] = diagonal[rows[b][i]].plus(algebra.Twin.of(own))
+            lost[rows[b][i]] += algebra.sum_blur(0.0, algebra.faint(own) + algebra.faint(diagonal[rows[b][i]].hi))
+            users[rows[b][i]].push((b, i))
+        }
+    }
+    if !(diagonal.all { x => x.hi > 0.0 && x.hi.is_finite() }) { return .None }
+    let scale = diagonal.map { x => 1.0 / x.hi.sqrt() }
+    // The true matrix, whose terms are sums, does not end at the digits of a real.
+    let slips = algebra.Slips { own: Vec.from_fn(n) { i => diagonal[i].by(scale[i], scale[i]).minus(algebra.Twin.of(1.0)).round() }, inside: [], values: [] }
+    // Some 1e-30 for each row, which also covers what `by` sinks under the smallest real between
+    // two scales: 1e-323 times the largest scale, 1e162.
+    for i in 0..n { lost[i] = lost[i] * scale[i] * scale[i] + algebra.sum_blur(0.0, algebra.faint(2.0)) }
+    let starts: Vec<u64> = [0]
+    let cols: Vec<u32> = []
+    let values: Vec<f64> = []
+    let inside: Vec<[f64; 3]> = []
+    let team: Vec<u64> = Vec.filled(n, 0)
+    for t in 1..teams.len() { for r in teams[t - 1]..teams[t] { team[r] = t - 1 } }
+    // Where the current team keeps each other, if from its own start on.
+    let slot: Vec<u64> = Vec.filled(teams.len(), 0)
+    for t in 1..teams.len() {
+        let (first, next, start) = (teams[t - 1], teams[t], cols.len())
+        let links: [algebra.Twin; 3] = [algebra.Twin.of(0.0), algebra.Twin.of(0.0), algebra.Twin.of(0.0)]
+        for r in first..next {
+            for (b, i) in users[r] {
+                let size = rows[b].len()
+                for j in 0..size {
+                    let c = rows[b][j]
+                    if c <= r || c == n { continue }
+                    let value = algebra.Twin.of(blocks[b].k[i * size + j]).by(scale[r], scale[c])
+                    if c < next {
+                        links[r + c - 2 * first - 1] = links[r + c - 2 * first - 1].plus(value)
+                        let gone = algebra.sum_blur(0.0, algebra.faint(value.hi) + algebra.faint(links[r + c - 2 * first - 1].hi))
+                        lost[r] += gone
+                        lost[c] += gone
+                        continue
+                    }
+                    let other = team[c]
+                    let at = slot[other]
+                    if !(at >= start && at < cols.len() && cols[at].to_u64() == teams[other]) {
+                        at = cols.len()
+                        slot[other] = at
+                        cols.push(teams[other].to_u32())
+                        for _ in 0..(algebra.TEAM * algebra.TEAM) {
+                            values.push(0.0)
+                            slips.values.push(0.0)
+                        }
+                    }
+                    let to = (at * algebra.TEAM + c - teams[other]) * algebra.TEAM + r - first
+                    let sum = algebra.Twin { hi: values[to], lo: slips.values[to] }.plus(value)
+                    values[to] = sum.hi
+                    slips.values[to] = sum.lo
+                    let gone = algebra.sum_blur(0.0, algebra.faint(value.hi) + algebra.faint(sum.hi))
+                    lost[r] += gone
+                    lost[c] += gone
+                }
+            }
+        }
+        inside.push([links[0].hi, links[1].hi, links[2].hi])
+        slips.inside.push([links[0].lo, links[1].lo, links[2].lo])
+        starts.push(cols.len())
+    }
+    slips.lost = move lost
+    .Some(algebra.Sparse { order, teams, inside, starts, cols, values, scale, slips })
+}
+
+/// The free unknowns as the fronts take them, with where each row stands; none when the matrix
+/// is not symmetric with a positive diagonal.
+fn Numbering.sparse(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, free: Vec<u64>, rank: Vec<Option<u64>>, places: Vec<Vec<u64>>) -> Option<(algebra.Sparse, Vec<[f64; 3]>)> {
+    let order: Vec<u64> = []
+    let teams: Vec<u64> = []
+    for p in n.by_point(free) {
+        for k in 0..p.len() { if k % algebra.TEAM == 0 { teams.push(order.len() + k) } }
+        order.append_copy(p)
+    }
+    teams.push(order.len())
+    let spots = order.map { k =>
+        let at = g.at(n.keys[free[k]] / DOF_KINDS)
+        [at.x, at.y, at.z]
+    }
+    if compressed(blocks, places, rank, move order, move teams) is .Some(m) { .Some((m, spots)) } else { .None }
+}
+
+/// The fronts for a system without relations whose band would be too large. None when the
+/// band is to be used, for its size or because the matrix is not positive definite.
+fn Numbering.fronts(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, free: Vec<u64>, rank: Vec<Option<u64>>, places: Vec<Vec<u64>>, op: str) -> Option<algebra.Fronts> needs { std.tasks.Tasks } fails { algebra.Singular, fault.Fault } {
+    let count = free.len()
+    if count < FEW { return .None }
+    let half = half_width(n.by_point(free), count, rank, places)
+    let bytes = 8.0 * count.to_f64() * (3 * half + 1).to_f64()
+    let work = count.to_f64() * (half * half).to_f64()
+    if work <= BAND_WORK && bytes <= BAND_BYTES { return .None }
+    let patient = work <= PATIENT_WORK && bytes <= PATIENT_BYTES
+    if move n.sparse(g, blocks, free, rank, places) is .Some((m, spots)) {
+        try {
+            let ready = algebra.Fronts.of(move m, spots)?
+            if ready.error <= algebra.DOUBTFUL || !patient { return .Some(ready) }
+        } catch {
+            algebra.Unfit.Singular(s) => fail s,
+            algebra.Unfit.TooLarge => fail fault.of(.Value, "$op : matrice de $count inconnues trop grande pour une resolution directe"),
+            algebra.Unfit.Inexact => if !patient { fail fault.of(.Singular, "$op : matrice de $count inconnues trop mal conditionnee, precision insuffisante pour une resolution directe") },
+            algebra.Unfit.NotPositive => {},
+        }
+    }
+    if bytes > MOST_BAND_BYTES { fail fault.of(.Singular, "$op : matrice de $count inconnues non definie positive, trop grande pour une resolution directe") }
+    .None
+}

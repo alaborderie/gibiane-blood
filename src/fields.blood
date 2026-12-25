@@ -1,0 +1,782 @@
+/// The objects a finite element computation is made of: model, element fields
+/// (MCHAML), nodal fields (CHPOINT) and stiffness (RIGIDITE).
+namespace fem
+
+@derive(Copy, Eq)
+pub enum Dof { Ur, Ux, Uy, Uz, Rx, Ry, Rz, T }
+
+const DOFS: [Dof; 8] = [.Ur, .Ux, .Uy, .Uz, .Rx, .Ry, .Rz, .T]
+pub const DOF_KINDS: u64 = 8
+
+pub fn Dof.code(d: Dof) -> u64 {
+    match d { .Ur => 0, .Ux => 1, .Uy => 2, .Uz => 3, .Rx => 4, .Ry => 5, .Rz => 6, .T => 7 }
+}
+
+pub fn Dof.of_code(code: u64) -> Dof { DOFS[code] }
+
+/// Whether the same value at every node strains an element: a rotation strains a
+/// beam unless its ends also move, a radial displacement stretches the hoops.
+/// The other translations carry an element along unchanged.
+pub fn Dof.strains_alone(d: Dof) -> bool { d is .Rx | .Ry | .Rz | .Ur }
+
+/// Name of the unknown.
+pub fn Dof.primal(d: Dof) -> str {
+    match d { .Ur => "UR", .Ux => "UX", .Uy => "UY", .Uz => "UZ", .Rx => "RX", .Ry => "RY", .Rz => "RZ", .T => "T" }
+}
+
+/// Name of the matching load.
+pub fn Dof.dual(d: Dof) -> str {
+    match d { .Ur => "FR", .Ux => "FX", .Uy => "FY", .Uz => "FZ", .Rx => "MX", .Ry => "MY", .Rz => "MZ", .T => "Q" }
+}
+
+pub fn Dof.from_primal(name: str) -> Option<Dof> {
+    for d in DOFS {
+        if d.primal() == name { return .Some(d) }
+    }
+    .None
+}
+
+pub fn Dof.from_dual(name: str) -> Option<Dof> {
+    for d in DOFS {
+        if d.dual() == name { return .Some(d) }
+    }
+    .None
+}
+
+/// What a plane mesh stands for. With `Axis`, x is the radius and y the axis of
+/// revolution, and every integral covers the whole turn.
+@derive(Copy, Eq)
+pub enum Plane { Stress, Strain, Axis }
+
+/// The `OPTI DIME ... MODE ...` in force when a model was built.
+@derive(Copy, Eq)
+pub struct Space {
+    pub dim: u64
+    pub plane: Plane
+}
+
+@derive(Copy, Eq)
+pub enum Law { Bar, Beam, Timoshenko, Shell, Solid, Thermal, Convection }
+
+/// Conduction and convection share the unknown `T`.
+pub fn Law.is_thermal(l: Law) -> bool { l is .Thermal | .Convection }
+
+/// Both beam theories share their unknowns, sections and results.
+pub fn Law.is_beam(l: Law) -> bool { l is .Beam | .Timoshenko }
+
+/// Trusses, beams and shells, which have no meaning in revolution.
+pub fn Law.is_structure(l: Law) -> bool { l is .Bar | .Beam | .Timoshenko | .Shell }
+
+/// The elements a law takes in a space of dimension `dim`.
+pub fn Law.fits(l: Law, shape: mesh.Shape, dim: u64) -> bool {
+    match l {
+        .Bar => shape.dim() == 1,
+        .Beam | .Timoshenko => shape == .Seg2 && dim > 1,
+        .Shell => shape == .Qua4 && dim == 3,
+        .Solid => shape.dim() == dim && dim > 1,
+        .Thermal => shape.dim() > 0 && shape.dim() <= dim,
+        .Convection => shape.dim() < dim && (shape.dim() > 0 || dim == 1),
+    }
+}
+
+pub fn Space.is_axis(s: Space) -> bool { s.dim == 2 && s.plane == .Axis }
+pub fn Space.is_thin(s: Space) -> bool { s.dim == 2 && s.plane == .Stress }
+
+pub struct Zone {
+    pub part: mesh.Part
+    pub law: Law
+    pub space: Space
+    /// Isotropic hardening, given by the `TRAC` curve of the material.
+    pub plastic: bool = false
+    /// Elastic constants along the axes given by `DIRECTION`.
+    pub orthotropic: bool = false
+}
+
+pub struct Model { pub zones: Vec<Zone> }
+
+/// True for a zone `MODE` can build. `REST` asks it of what a file claims.
+pub fn Zone.possible(z: Zone) -> bool {
+    if z.part.conn.is_empty() || z.space.dim == 0 || !z.law.fits(z.part.shape, z.space.dim) { return false }
+    if z.space.plane == .Axis && (z.space.dim != 2 || z.law.is_structure()) { return false }
+    if z.plastic && !(z.law is .Solid | .Bar) { return false }
+    !z.orthotropic || (z.law == .Solid && !z.plastic)
+}
+
+/// Where the values of an element field stand.
+@derive(Copy, Eq)
+pub enum Place { Constant, Gauss, Nodes }
+
+/// Values on one element group: `data[(element * points + point) * comps + comp]`.
+pub struct FieldZone {
+    pub part: mesh.Part
+    pub comps: Vec<str>
+    pub points: u64
+    pub place: Place
+    pub data: Vec<f64>
+    /// `TRAC` curve of a plastic material.
+    pub traction: Option<curve.Curve> = .None
+    /// How far each component may be from what it stands for, or empty when only
+    /// the last digits are unknown.
+    pub offs: Vec<f64> = []
+}
+
+pub fn FieldZone.off(z: FieldZone, comp: u64) -> f64 { if z.offs.is_empty() { 0.0 } else { z.offs[comp] } }
+
+/// Component `comp` at a rank of point, over all elements.
+pub fn FieldZone.number(z: FieldZone, rank: u64, comp: u64) -> algebra.Number {
+    let x = z.data[rank * z.comps.len() + comp]
+    algebra.Number.within(x, 8.0 * GIVEN * x.abs() + z.off(comp))
+}
+
+/// Largest size of each component.
+pub fn FieldZone.sizes(z: FieldZone) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(z.comps.len(), 0.0)
+    for i in 0..z.data.len() { out[i % z.comps.len()] = std.f64.max(out[i % z.comps.len()], z.data[i].abs()) }
+    out
+}
+
+pub struct ElementField { pub zones: Vec<FieldZone> }
+
+pub fn FieldZone.value(z: FieldZone, element: u64, point: u64, comp: u64) -> f64 {
+    z.data[(element * z.points + point) * z.comps.len() + comp]
+}
+
+/// Keeps one component.
+pub fn ElementField.component(f: ElementField, comp: str) -> ElementField {
+    let zones: Vec<FieldZone> = []
+    for z in f.zones {
+        for c in 0..z.comps.len() {
+            if z.comps[c] == comp {
+                let data: Vec<f64> = []
+                for k in 0..(z.part.count() * z.points) { data.push(z.data[k * z.comps.len() + c]) }
+                zones.push(FieldZone { part: z.part.clone(), comps: [comp.clone()], points: z.points, place: z.place, data, offs: [z.off(c)] })
+            }
+        }
+    }
+    ElementField { zones }
+}
+
+/// Components given in the axes of a beam or shell element, which turn with the
+/// order of its nodes. `EPTT` is also the hoop strain of revolution, beside `EPRR`.
+const LOCAL: [str; 20] = ["EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ", "N11", "N22", "N12", "M11", "M22", "M12", "V1", "V2", "EPSS", "GAST", "RTSS", "RTTT", "RTST", "GASN", "GATN"]
+const LOCAL_STRAINS: [str; 6] = ["GAXY", "GAXZ", "CX", "CY", "CZ", "EPTT"]
+
+priv fn turns(comps: Vec<str>) -> bool {
+    for c in comps {
+        for name in LOCAL { if c == name { return true } }
+        if comps.contains("EPRR") || comps.contains("GARZ") { continue }
+        for name in LOCAL_STRAINS { if c == name { return true } }
+    }
+    false
+}
+
+/// For each point of the element `to`, the point of the same element numbered
+/// `from` that stands there. Two-point elements have their points at the nodes.
+priv fn point_order(shape: mesh.Shape, place: Place, points: u64, from: Vec<u64>, to: Vec<u64>) -> Option<Vec<u64>> {
+    if points == 1 || from == to { return .Some(Vec.from_fn(points) { q => q }) }
+    let node: Vec<u64> = []
+    for id in to {
+        for k in 0..from.len() {
+            if from[k] == id {
+                node.push(k)
+                break
+            }
+        }
+    }
+    if place == .Nodes || (shape == .Seg2 && points == 2) { return .Some(node) }
+    let rule = rule_of(shape)
+    if rule.points.len() != points { return .None }
+    // Gauss points are told apart by the weight each node has there.
+    let order: Vec<u64> = []
+    for q in 0..points {
+        for r in 0..points {
+            let same = true
+            for a in 0..to.len() {
+                if (rule.nodes[r][node[a]].v - rule.nodes[q][a].v).abs() > 1.0e-9 { same = false }
+            }
+            if same {
+                order.push(r)
+                break
+            }
+        }
+    }
+    if order.len() == points { .Some(order) } else { .None }
+}
+
+/// The values on element `e` of the zone, point by point in the node order `ids`.
+priv fn FieldZone.renumbered(z: FieldZone, g: mesh.Geometry, e: u64, ids: Vec<u64>) -> Vec<f64> fails { fault.Fault } {
+    let width = z.part.shape.size()
+    let from = z.part.conn.slice(e * width, (e + 1) * width).map { id => g.rep(id) }
+    let to = ids.map { id => g.rep(id) }
+    if from != to && turns(z.comps) { fail fault.of(.Unsupported, "REDU : composantes en repere local et element ${z.part.shape.name()} numerote autrement") }
+    let .Some(order) = point_order(z.part.shape, z.place, z.points, from, to) else { fail fault.of(.Unsupported, "REDU : points d'un element ${z.part.shape.name()} numerote autrement") }
+    let data: Vec<f64> = []
+    for q in order {
+        for c in 0..z.comps.len() { data.push(z.value(e, q, c)) }
+    }
+    data
+}
+
+/// The values on the elements of `parts`, matched by shape and surviving points.
+/// Each zone of the field gives one zone per matching part, on the elements and
+/// node order of that part, so that its model finds it. Elements of a zone that
+/// `ELIM` made one must hold the same values.
+pub fn ElementField.restricted(f: ElementField, g: mesh.Geometry, parts: Vec<mesh.Part>) -> ElementField fails { fault.Fault } {
+    let zones: Vec<FieldZone> = []
+    for z in f.zones {
+        let width = z.part.shape.size()
+        let found: Map<str, Vec<u64>> = Map.new()
+        for e in 0..z.part.count() {
+            let key = mesh.signature(g, z.part.shape, z.part.conn.slice(e * width, (e + 1) * width).map { id => id })
+            let same = found.lookup(key) ?? []
+            same.push(e)
+            found.insert(key, same)
+        }
+        let used: Set<u64> = Set.new()
+        for p in parts {
+            if p.shape != z.part.shape { continue }
+            let conn: Vec<u64> = []
+            let data: Vec<f64> = []
+            for k in 0..p.count() {
+                let ids = p.conn.slice(k * width, (k + 1) * width).map { id => id }
+                let key = mesh.signature(g, p.shape, ids.clone())
+                let .Some(same) = found.lookup(key) else { continue }
+                if !used.insert(same[0]) { continue }
+                let low = z.renumbered(g, same[0], ids.clone())?
+                let high = low.clone()
+                for j in 1..same.len() {
+                    let more = z.renumbered(g, same[j], ids.clone())?
+                    for i in 0..more.len() {
+                        low[i] = std.f64.min(low[i], more[i])
+                        high[i] = std.f64.max(high[i], more[i])
+                    }
+                }
+                for i in 0..low.len() {
+                    if low[i] != high[i] { fail fault.of(.Value, "REDU : valeurs differentes de '${z.comps[i % z.comps.len()]}' sur des elements ${p.shape.name()} confondus : ${format.real(low[i])} et ${format.real(high[i])}") }
+                }
+                conn.append_copy(ids)
+                data.append_copy(low)
+            }
+            if conn.is_empty() { continue }
+            zones.push(FieldZone { part: mesh.Part { shape: p.shape, conn }, comps: z.comps.clone(), points: z.points, place: z.place, data, traction: z.traction.clone(), offs: z.offs.clone() })
+        }
+    }
+    ElementField { zones }
+}
+
+/// A value and what is known of it. `x` is not rounded. `blur` is how far the
+/// truth may be from it. `floor` is an error that is nothing beside the forces, or
+/// motions, of the solution it comes from, infinite for a real of the script.
+/// `least` is the same beside the smallest number the script added: 0.01 added to a
+/// reaction of 1e17 must not be lost, however little it is there.
+/// All follow the value through every operation: multipliers of 1e30 may leave a
+/// force of 250 once added, and only that sum tells whether it is known.
+pub struct Fine { x: algebra.Exact, blur: f64, floor: f64, least: f64 = std.f64.INFINITY }
+
+/// A real of the script. A computed one says nothing of what matters beside it: it
+/// may be the rounding of zero.
+pub fn Fine.given(x: f64) -> Fine {
+    if x == 0.0 { return Fine { x: algebra.Exact.of(x), blur: 0.0, floor: std.f64.INFINITY } }
+    if format.written(x) is .None { return Fine { x: algebra.Exact.of(x), blur: algebra.given_error(x), floor: std.f64.INFINITY } }
+    Fine { x: algebra.Exact.meant(x), blur: 0.0, floor: std.f64.INFINITY, least: SETTLED * x.abs() }
+}
+
+/// A number of the script. A computed one matters as much as a written one, once it
+/// is told from the rounding of zero.
+pub fn Fine.of(n: algebra.Number) -> Fine {
+    if n.written { return Fine.given(n.x) }
+    let told = n.x != 0.0 && n.error <= SETTLED * n.x.abs()
+    Fine { x: algebra.Exact.of(n.x), blur: n.error, floor: std.f64.INFINITY, least: if told { SETTLED * n.x.abs() } else { std.f64.INFINITY } }
+}
+
+/// What `SAUV` keeps: the value, `blur`, `floor` and `least`.
+pub fn Fine.parts(a: Fine) -> (algebra.Exact, f64, f64, f64) { (a.x.clone(), a.blur, a.floor, a.least) }
+
+/// The number `parts` gave, for `REST`.
+pub fn Fine.restored(move x: algebra.Exact, blur: f64, floor: f64, least: f64) -> Fine { Fine { x, blur, floor, least } }
+
+/// Rounded.
+pub fn Fine.real(a: Fine) -> f64 { a.x.round() }
+
+pub fn Fine.unsure(a: Fine) -> f64 { a.blur + a.x.lost }
+
+fn Fine.limit(a: Fine) -> f64 { std.f64.min(a.floor, a.least) }
+
+/// An error that is nothing wherever the number is used.
+fn Fine.harmless(a: Fine) -> bool { a.unsure().is_finite() && a.unsure() <= a.limit() }
+
+/// How far the real that shows the value is from it.
+fn Fine.cut(a: Fine) -> f64 { a.x.plus(algebra.Exact.of(-a.real())).round().abs() }
+
+/// A sum of terms met at one unknown: what is nothing there is so for all.
+pub fn Fine.plus(a: Fine, b: Fine) -> Fine { Fine { x: a.x.plus(b.x), blur: a.blur + b.blur, floor: std.f64.min(a.floor, b.floor), least: std.f64.min(a.least, b.least) } }
+
+/// Zero times a floor that does not exist is no floor either.
+priv fn stretched(floor: f64, k: f64) -> f64 { if floor.is_finite() && k.is_finite() { floor * k.abs() } else { std.f64.INFINITY } }
+
+/// `k` times the value, for a factor that is just this real.
+pub fn Fine.by(a: Fine, k: f64) -> Fine {
+    if k == 0.0 { return Fine.given(0.0) }
+    Fine { x: a.x.by(k), blur: a.blur * k.abs(), floor: stretched(a.floor, k), least: stretched(a.least, k) }
+}
+
+/// The value times or over a factor of the script.
+pub fn Fine.scaled(a: Fine, factor: Fine, divide: bool) -> Fine {
+    let k = factor.real().abs()
+    let doubt = factor.unsure()
+    if k == 0.0 && doubt == 0.0 { return Fine.given(0.0) }
+    // As in `times`, a factor that rounding hides tells nothing of what matters.
+    let size: f64 = if doubt > SETTLED * k { std.f64.INFINITY } else if divide { 1.0 / k } else { k }
+    let x = if divide { a.x.divided(factor.x) } else { a.x.times(factor.x) }
+    let blur = if divide { if doubt < k { (a.blur + x.round().abs() * doubt) / (k - doubt) } else { std.f64.INFINITY } } else { a.blur * (k + doubt) + a.x.round().abs() * doubt }
+    Fine { x, blur, floor: stretched(a.floor, size), least: stretched(a.least, size) }
+}
+
+pub fn Fine.times(a: Fine, b: Fine) -> Fine {
+    // A factor that rounding hides tells nothing of how small a product matters.
+    let x = if a.unsure() > SETTLED * a.x.round().abs() { std.f64.INFINITY } else { a.x.round() }
+    let y = if b.unsure() > SETTLED * b.x.round().abs() { std.f64.INFINITY } else { b.x.round() }
+    // The scale of a result comes from solutions if it can: a real is a factor.
+    let (p, q) = (a.floor.is_finite(), b.floor.is_finite())
+    let least = if p == q { std.f64.min(stretched(a.least, y), stretched(b.least, x)) } else if p { stretched(a.least, y) } else { stretched(b.least, x) }
+    Fine { x: a.x.times(b.x), blur: a.x.round().abs() * b.unsure() + b.x.round().abs() * a.unsure() + a.unsure() * b.unsure(), floor: std.f64.min(stretched(a.floor, y), stretched(b.floor, x)), least }
+}
+
+/// The sum of `terms`, whatever their order. Each step brings the running sum
+/// back towards zero while terms of both signs are left, the largest first, so
+/// that nothing overflows unless the whole does.
+priv fn Fine.total(terms: Vec<Fine>) -> Fine {
+    let order = terms.clone()
+    order.sort_by { a, b =>
+        let (x, y) = (a.x.round().abs(), b.x.round().abs())
+        if x != y { return if x > y { .Less } else { .Greater } }
+        if a.blur != b.blur { return if a.blur > b.blur { .Less } else { .Greater } }
+        .Equal
+    }
+    let up: Vec<Fine> = []
+    let down: Vec<Fine> = []
+    for t in order { if t.x.round() < 0.0 { down.push(t.clone()) } else { up.push(t.clone()) } }
+    let (i, j) = (0u64, 0u64)
+    let sum: Option<Fine> = .None
+    while i < up.len() || j < down.len() {
+        let above = if sum is .Some(s) { s.x.round() >= 0.0 } else { false }
+        let next = if j < down.len() && (above || i == up.len()) {
+            j += 1
+            down[j - 1].clone()
+        } else {
+            i += 1
+            up[i - 1].clone()
+        }
+        sum = .Some(if sum is .Some(s) { s.plus(next) } else { next })
+    }
+    sum ?? Fine.given(0.0)
+}
+
+/// One value known two ways: the larger doubt and the stricter scales, whichever
+/// of the two comes first.
+fn Fine.either(a: Fine, b: Fine) -> Fine {
+    let worse = if a.unsure() >= b.unsure() { a.clone() } else { b.clone() }
+    Fine { x: worse.x.clone(), blur: worse.blur, floor: std.f64.min(a.floor, b.floor), least: std.f64.min(a.least, b.least) }
+}
+
+/// Refuses a value that its terms do not tell: large ones cancelled in it.
+fn Fine.check(a: Fine, comp: str) fails { fault.Fault } {
+    let x = a.x.round()
+    if !x.is_finite() || !(a.unsure() <= SETTLED * x.abs() || a.harmless()) { fail fault.of(.Value, "precision insuffisante, composante $comp connue a ${format.exponent(a.unsure(), 1, 1)} pres") }
+}
+
+/// One component on some points. `fine` completes each value, or is empty for
+/// plain reals. Those may have `slips`, what operations rounded off each: it counts
+/// once they meet finer values. Whatever changes `values` changes all three.
+pub struct NodalPart {
+    pub comp: str
+    pub nodes: Vec<u64>
+    pub values: Vec<f64>
+    pub fine: Vec<Fine> = []
+    pub slips: Vec<f64> = []
+}
+
+/// What is known of the value at rank `i`. A real is what the script gave, but no
+/// multiplier is: one held as a real lost its other digits.
+pub fn NodalPart.known(p: NodalPart, i: u64) -> Fine {
+    if !p.fine.is_empty() { return p.fine[i].clone() }
+    if p.comp == MULTIPLIER { Fine { x: algebra.Exact.of(p.values[i]), blur: GIVEN * p.values[i].abs(), floor: 0.0 } } else {
+        if p.slip(i) == 0.0 { return Fine.given(p.values[i]) }
+        Fine { x: algebra.Exact.of(p.values[i]), blur: p.slip(i), floor: std.f64.INFINITY }
+    }
+}
+
+pub fn NodalPart.slip(p: NodalPart, i: u64) -> f64 { if p.slips.is_empty() { 0.0 } else { p.slips[i] } }
+
+/// How far the real at rank `i` is from what it stands for.
+pub fn NodalPart.off(p: NodalPart, i: u64) -> f64 { if p.slip(i) == 0.0 { algebra.given_error(p.values[i]) } else { p.slip(i) } }
+
+/// Tells what rounding the real at rank `i` left out.
+pub fn NodalPart.slipped(mut p: NodalPart, i: u64, by: f64) {
+    if by == 0.0 && p.slips.is_empty() { return }
+    while p.slips.len() < p.values.len() { p.slips.push(0.0) }
+    p.slips[i] = by
+}
+
+/// Completes the values, so that `set` and `push` may be used.
+fn NodalPart.refine(mut p: NodalPart) {
+    if !p.fine.is_empty() { return }
+    let all = Vec.from_fn(p.nodes.len()) { i => p.known(i) }
+    p.fine = all
+    p.slips = []
+}
+
+fn NodalPart.set(mut p: NodalPart, i: u64, x: Fine) fails { fault.Fault } {
+    x.check(p.comp)?
+    p.values[i] = x.x.round()
+    p.fine[i] = x.clone()
+}
+
+/// Adds a value at a point the part does not have yet.
+pub fn NodalPart.push(mut p: NodalPart, node: u64, x: Fine) fails { fault.Fault } {
+    x.check(p.comp)?
+    p.hold(node, x)
+}
+
+/// The same, for a value that is only told if it is used.
+fn NodalPart.hold(mut p: NodalPart, node: u64, x: Fine) {
+    p.nodes.push(node)
+    p.values.push(x.x.round())
+    p.fine.push(x.clone())
+}
+
+/// The same number at each point.
+pub fn NodalPart.uniform(comp: str, nodes: Vec<u64>, x: Fine) -> NodalPart {
+    let real = x.real()
+    NodalPart { comp: comp.clone(), nodes: nodes.clone(), values: Vec.filled(nodes.len(), real), fine: if x.is_plain() { [] } else { Vec.filled(nodes.len(), x.clone()) } }
+}
+
+/// A decimal, or an exact real that shows as one, needs nothing beside it.
+priv fn Fine.is_plain(x: Fine) -> bool {
+    let real = x.real()
+    x.unsure() == 0.0 && format.written(real) is .Some(_) && algebra.Exact.meant(real).minus(x.x).round() == 0.0
+}
+
+/// One number for each point, in order.
+pub fn NodalPart.listed(comp: str, nodes: Vec<u64>, numbers: Vec<algebra.Number>) -> NodalPart {
+    let all = numbers.map { n => Fine.of(n) }
+    let values = all.map { x => x.real() }
+    let plain = !all.any { x => !x.is_plain() }
+    NodalPart { comp: comp.clone(), nodes: nodes.clone(), values, fine: if plain { [] } else { all } }
+}
+
+/// Appends the value at rank `i` of `from`, on point `node`.
+priv fn NodalPart.take(mut p: NodalPart, from: NodalPart, i: u64, node: u64) {
+    p.nodes.push(node)
+    p.values.push(from.values[i])
+    if !from.fine.is_empty() { p.fine.push(from.fine[i].clone()) }
+    if !from.slips.is_empty() { p.slips.push(from.slips[i]) }
+}
+
+/// What the field holds on the points `wanted`, which are surviving points, each
+/// once. A component with no value there is left out. Where `ELIM` merged points
+/// that both had a value, loads add up and other values must agree. The result
+/// does not depend on which of those points comes first.
+pub fn NodalField.restricted(f: NodalField, g: mesh.Geometry, wanted: Set<u64>, op: str) -> NodalField fails { fault.Fault } {
+    let out = NodalField { parts: [] }
+    for p in f.parts {
+        let load = Dof.from_dual(p.comp) is .Some(_)
+        let kept = NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+        let seen: Map<u64, u64> = Map.new()
+        // What is known at the ranks of `kept` that merged points share: every
+        // term of a load, or the one value of anything else.
+        let merged: Map<u64, Vec<Fine>> = Map.new()
+        for i in 0..p.nodes.len() {
+            let node = g.rep(p.nodes[i])
+            if !wanted.contains(node) { continue }
+            let .Some(at) = seen.lookup(node) else {
+                seen.insert(node, kept.nodes.len())
+                kept.take(p, i, node)
+                continue
+            }
+            let terms = merged.lookup(at) ?? [kept.known(at)]
+            let was = terms[0].clone()
+            let more = p.known(i)
+            if !load && (p.values[i] != kept.values[at] || more.x.minus(was.x).round() != 0.0) {
+                fail fault.of(.Value, "$op : valeurs differentes de '${p.comp}' sur des noeuds confondus au noeud ${node + 1} : ${format.real(kept.values[at])} et ${format.real(p.values[i])}")
+            }
+            if load { terms.push(more) } else { terms[0] = was.either(more) }
+            merged.insert(at, terms)
+        }
+        if kept.nodes.is_empty() { continue }
+        for at in 0..kept.nodes.len() {
+            let .Some(terms) = merged.lookup(at) else { continue }
+            kept.refine()
+            // Only a whole sum is checked.
+            if load { kept.set(at, Fine.total(terms))? } else { kept.fine[at] = terms[0].clone() }
+        }
+        out.parts.push(kept)
+    }
+    out
+}
+
+/// The real at rank `i`, with how far it is from the true value.
+pub fn NodalPart.number(p: NodalPart, i: u64) -> algebra.Number {
+    let x = p.values[i]
+    if !p.fine.is_empty() { return algebra.Number.within(x, p.fine[i].unsure() + p.fine[i].cut()) }
+    if p.slip(i) == 0.0 && p.comp != MULTIPLIER { Fine.given(x).number(x) } else { algebra.Number.within(x, p.known(i).unsure()) }
+}
+
+priv fn Fine.number(a: Fine, x: f64) -> algebra.Number { if a.unsure() == 0.0 { algebra.Number.of(x) } else { algebra.Number.within(x, a.unsure()) } }
+
+/// The part times or over a number of the script. Decimals and their quotients
+/// have no end in reals: nothing is rounded.
+pub fn NodalPart.scale(mut p: NodalPart, k: Fine, divide: bool) fails { fault.Fault } {
+    p.refine()
+    for i in 0..p.values.len() { p.set(i, p.fine[i].scaled(k, divide))? }
+}
+
+/// Absolute values, which round nothing.
+pub fn NodalPart.unsign(mut p: NodalPart) fails { fault.Fault } {
+    for i in 0..p.values.len() {
+        if p.values[i] >= 0.0 { continue }
+        if p.fine.is_empty() { p.values[i] = -p.values[i] } else { p.set(i, p.fine[i].by(-1.0))? }
+    }
+}
+
+/// Replaces each value by its image. The error follows the slope of `image`, and
+/// the image itself is a real: its rounding is nothing only if that of the value is.
+/// `scale` is the size of the numbers it is computed from, `rough` the error of the
+/// image itself beyond its rounding.
+/// `image` gives nothing where it is not defined, which no value may be.
+pub fn NodalPart.map(mut p: NodalPart, scale: f64, rough: f64 -> f64, image: f64 -> Option<f64>) {
+    for i in 0..p.values.len() {
+        let x = p.values[i]
+        let y = image(x) ?? std.f64.NAN
+        p.values[i] = y
+        let was = if p.fine.is_empty() { Fine { x: algebra.Exact.of(x), blur: p.slip(i), floor: std.f64.INFINITY } } else { p.fine[i].clone() }
+        let spread: Vec<f64> = []
+        for by in [was.unsure() + (if p.fine.is_empty() { 0.0 } else { GIVEN * x.abs() }), was.limit()] {
+            let most = 0.0
+            if by == 0.0 || !by.is_finite() {
+                spread.push(by)
+                continue
+            }
+            for z in [x - by, x + by] {
+                let .Some(there) = image(z) else { continue }
+                most = std.f64.max(most, (there - y).abs())
+            }
+            spread.push(most)
+        }
+        let ordinary = GIVEN * x.abs() <= was.limit()
+        let own = GIVEN * std.f64.max(y.abs(), scale)
+        if p.fine.is_empty() {
+            p.slipped(i, spread[0] + own + rough(x))
+            continue
+        }
+        p.fine[i] = Fine { x: algebra.Exact.of(y), blur: spread[0] + own + rough(x), floor: std.f64.max(spread[1], if ordinary { 4.0 * own } else { 0.0 }) }
+    }
+}
+
+/// The sum of all values, at one point.
+pub fn NodalPart.total(p: NodalPart, at: u64) -> NodalPart fails { fault.Fault } {
+    if p.fine.is_empty() {
+        let sum = 0.0
+        let slip = 0.0
+        for i in 0..p.values.len() {
+            slip += p.off(i) + algebra.sum_error(sum, p.values[i])
+            sum += p.values[i]
+        }
+        return NodalPart { comp: p.comp.clone(), nodes: [at], values: [sum], slips: [slip] }
+    }
+    let sum = Fine.given(0.0)
+    let floors = 0.0
+    let leasts = 0.0
+    for x in p.fine {
+        sum = sum.plus(x)
+        if x.floor.is_finite() { floors += x.floor }
+        if x.least.is_finite() { leasts += x.least }
+    }
+    // What is nothing at each point is so of their sum.
+    if sum.floor.is_finite() { sum.floor = floors }
+    if sum.least.is_finite() { sum.least = leasts }
+    let out = NodalPart { comp: p.comp.clone(), nodes: [], values: [] }
+    out.push(at, sum)?
+    out
+}
+
+pub struct NodalField { pub parts: Vec<NodalPart> }
+
+/// Whether some value has a known error, or more digits than a real.
+pub fn NodalField.is_marked(f: NodalField) -> bool { f.parts.any { p => !p.fine.is_empty() || !p.slips.is_empty() } }
+
+/// Whether some value has more digits than a real.
+pub fn NodalField.is_fine(f: NodalField) -> bool { f.parts.any { p => !p.fine.is_empty() } }
+
+/// Component of a Lagrange multiplier, and of the imposed value that goes with it.
+pub const MULTIPLIER: str = "LX"
+pub const IMPOSED: str = "FLX"
+
+pub fn NodalField.value(f: NodalField, g: mesh.Geometry, comp: str, node: u64) -> Option<f64> { f.number(g, comp, node).map { move n => n.x } }
+
+pub fn NodalField.number(f: NodalField, g: mesh.Geometry, comp: str, node: u64) -> Option<algebra.Number> {
+    let wanted = g.rep(node)
+    for p in f.parts {
+        if p.comp == comp {
+            for i in 0..p.nodes.len() {
+                if g.rep(p.nodes[i]) == wanted { return .Some(p.number(i)) }
+            }
+        }
+    }
+    .None
+}
+
+/// The same field, computed in reals from others: each value may have lost a few
+/// roundings of the largest of its component, even one that looks written.
+pub fn NodalField.computed(move f: NodalField) -> NodalField {
+    for p in mut f.parts {
+        let most = 0.0
+        for v in p.values { most = std.f64.max(most, v.abs()) }
+        for i in 0..p.nodes.len() { p.slipped(i, 4.0 * GIVEN * most) }
+    }
+    f
+}
+
+/// Whether `error` hides a number of the script.
+priv fn hides(error: f64, x: f64) -> bool { x != 0.0 && error > SETTLED * x.abs() && format.written(x) is .Some(_) }
+
+/// Whether a real would forget one of two numbers it sums, written by the script:
+/// it leaves out some of it, or no longer tells that so small a number matters.
+priv fn swallowed(a: f64, b: f64) -> bool {
+    let small = std.f64.min(a.abs(), b.abs())
+    small > 0.0 && (algebra.sum_error(a, b) > SETTLED * small || small < SETTLED * (a + b).abs()) && format.written(if a.abs() < b.abs() { a } else { b }) is .Some(_)
+}
+
+/// Whether the sum of two decimals shows a much larger number than one of them, and so
+/// tells no more what an error must be small beside.
+priv fn dwarfed(x: f64, y: f64) -> bool { x != 0.0 && y != 0.0 && std.f64.min(x.abs(), y.abs()) < 0.25 * (x + y).abs() && format.written(x) is .Some(_) && format.written(y) is .Some(_) }
+
+/// Whether the sum of two decimals is not the decimal that its real shows.
+priv fn unwritten(a: f64, b: f64) -> bool {
+    if a == 0.0 || b == 0.0 || (algebra.given_error(a) == 0.0 && algebra.given_error(b) == 0.0 && algebra.sum_error(a, b) == 0.0) { return false }
+    if format.written(a) is .None || format.written(b) is .None { return false }
+    format.written(a + b) is .None || algebra.Exact.meant(a).plus(algebra.Exact.meant(b)).minus(algebra.Exact.meant(a + b)).round() != 0.0
+}
+
+/// `a + k * b`, on the union of their points.
+pub fn NodalField.plus(move a: NodalField, k: f64, b: NodalField, g: mesh.Geometry) -> NodalField fails { fault.Fault } {
+    for part in b.parts {
+        let q = part.clone()
+        let host = a.parts.len()
+        for i in 0..a.parts.len() {
+            if a.parts[i].comp == q.comp { host = i }
+        }
+        if host == a.parts.len() { a.parts.push(NodalPart { comp: q.comp.clone(), nodes: [], values: [] }) }
+        let place: Map<u64, u64> = Map.new()
+        for i in 0..a.parts[host].nodes.len() { place.insert(g.rep(a.parts[host].nodes[i]), i) }
+        let fine = !q.fine.is_empty() || !a.parts[host].fine.is_empty()
+        // A real cannot hold two numbers of the script as far apart as 1e17 and 1.
+        if !fine {
+            for i in 0..q.nodes.len() {
+                let .Some(at) = place.lookup(g.rep(q.nodes[i])) else { continue }
+                let more = k * q.values[i]
+                let error = a.parts[host].slip(at) + k.abs() * q.slip(i)
+                if swallowed(a.parts[host].values[at], more) || hides(error, a.parts[host].values[at]) || hides(error, more) || a.parts[host].slip(at) == 0.0 && q.slip(i) == 0.0 && (unwritten(a.parts[host].values[at], more) || dwarfed(a.parts[host].values[at], more)) { fine = true }
+            }
+        }
+        if fine { a.parts[host].refine() }
+        for i in 0..q.nodes.len() {
+            let node = g.rep(q.nodes[i])
+            match place.lookup(node) {
+                .Some(at) => if fine {
+                    a.parts[host].set(at, a.parts[host].fine[at].plus(q.known(i).by(k)))?
+                } else {
+                    let was = a.parts[host].values[at]
+                    let more = k * q.values[i]
+                    // Two decimals left as reals: their sum is the decimal it shows.
+                    let whole = a.parts[host].slip(at) == 0.0 && q.slip(i) == 0.0 && format.written(was) is .Some(_) && format.written(more) is .Some(_)
+                    let off = a.parts[host].off(at) + k.abs() * q.off(i) + algebra.product_error(q.values[i], k) + algebra.sum_error(was, more)
+                    a.parts[host].values[at] += more
+                    a.parts[host].slipped(at, if whole { 0.0 } else { off })
+                },
+                .None => {
+                    place.insert(node, a.parts[host].nodes.len())
+                    if fine {
+                        a.parts[host].push(node, q.known(i).by(k))?
+                        continue
+                    }
+                    a.parts[host].nodes.push(node)
+                    a.parts[host].values.push(k * q.values[i])
+                    if !a.parts[host].slips.is_empty() { a.parts[host].slips.push(0.0) }
+                    a.parts[host].slipped(a.parts[host].values.len() - 1, k.abs() * q.slip(i) + algebra.product_error(q.values[i], k))
+                },
+            }
+        }
+    }
+    a
+}
+
+/// Dense matrix of one element; the unknowns are `dofs` at each point in turn.
+pub struct Block {
+    pub nodes: Vec<u64>
+    pub dofs: Vec<Dof>
+    pub k: Vec<f64>
+}
+
+/// `dof` at `node` is imposed; `multiplier` is the point that carries the
+/// imposed value (`DEPI`) and, once solved, the reaction.
+@derive(Copy)
+pub struct Constraint {
+    pub multiplier: u64
+    pub node: u64
+    pub dof: Dof
+}
+
+/// One weighted unknown of a relation. `doubt` is how far the factor may be from
+/// what it stands for, once the largest of the relation is taken as it is.
+@derive(Copy)
+pub struct Term { pub node: u64, pub dof: Dof, pub factor: f64, pub doubt: f64 = 0.0 }
+
+/// How a relation compares its sum with the imposed value.
+@derive(Copy, Eq)
+pub enum Sense { Equal, AtMost, AtLeast }
+
+/// `sum factor * unknown`, equal to a value (`RELA`) or bounded by it (`BLOQ`
+/// or `RELA` with `MAXI` or `MINI`). `multiplier` is as in `Constraint`.
+pub struct Relation {
+    pub multiplier: u64
+    pub terms: Vec<Term>
+    pub sense: Sense
+    /// Relative error of its largest factor, which an imposed value then bears.
+    pub rough: f64 = 0.0
+}
+
+pub struct Stiffness {
+    pub blocks: Vec<Block>
+    pub constraints: Vec<Constraint>
+    pub relations: Vec<Relation> = []
+}
+
+/// The point that carries each imposed value, blockings first.
+pub fn Stiffness.carriers(k: Stiffness) -> Vec<u64> {
+    let out = k.constraints.map { c => c.multiplier }
+    for r in k.relations { out.push(r.multiplier) }
+    out
+}
+
+/// Refuses a number that enters a matrix, where errors are not followed, unless it is
+/// known to a small share of itself. Zero may come from a difference that rounds.
+pub fn sure(x: f64, error: f64, what: str) fails { fault.Fault } {
+    if !(error <= SETTLED * x.abs() || (x.abs() <= NOTHING && error <= NOTHING)) { fail fault.of(.Value, "$what : precision insuffisante, valeur connue a ${format.exponent(error, 1, 1)} pres") }
+}
+
+/// Rounding of zero, for a property of a material.
+const NOTHING: f64 = 1.0e-12
+
+/// The same for the constants of a material.
+fn ElementField.sure(f: ElementField) fails { fault.Fault } {
+    for z in f.zones {
+        if z.offs.is_empty() { continue }
+        for i in 0..z.data.len() { sure(z.data[i], z.off(i % z.comps.len()), "propriete '${z.comps[i % z.comps.len()]}'")? }
+    }
+}
+
+/// Refuses relations where only blockings are computed.
+pub fn Stiffness.only_blocked(k: Stiffness, op: str) fails { fault.Fault } {
+    if !k.relations.is_empty() { fail fault.of(.Unsupported, "$op : relations (RELA) et blocages unilateraux (MAXI, MINI), seul RESO les traite") }
+}

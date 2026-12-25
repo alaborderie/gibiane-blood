@@ -1,0 +1,196 @@
+/// Quadratic elements and pressure against closed-form solutions.
+namespace quadratic_tests
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        let scale = if want[i] == 0.0 { largest } else { want[i].abs() }
+        if !((got[i] - want[i]).abs() <= tol * scale) { return false }
+    }
+    true
+}
+
+test "SEG3 bars and conduction" {
+    let line = "OPTI DIME 1 ELEM SEG3; A = POIN 0.; B = POIN 2.; L = DROI 2 A B; "
+    assert agree(numbers("$line M = MODE L MECANIQUE BARR; P = MATE M YOUN 10. SECT 0.5; U = RESO ((RIGI M P) ET (BLOQ UX A)) (FORC FX 3. B); G = SIGM M P U; MESS (NBNO L) (NBEL L) (EXTR U UX B) (EXTR U UX (L POIN PROC (POIN 0.5))) (EXTR G EFFX 1 2 2) (MAXI (VMIS M G P));"), [5.0, 2.0, 1.2, 0.3, 3.0, 6.0], 1.0e-12)
+    assert agree(numbers("$line M = MODE L THERMIQUE; X = BLOQ T A; U = RESO ((COND M (MATE M K 4.)) ET X) ((MANU CHPO B 1 Q 2.) ET (DEPI X 7.)); MESS (EXTR U T B) (EXTR (GRAD M U) 'T,X' 1 1 2);"), [8.0, 0.5], 1.0e-12)
+    assert failure("$line M = MODE L MECANIQUE POUT;") == "TYPE"
+}
+
+test "pure bending is exact on one layer of quadratic elements" {
+    // sigma = 1000 (2 y - 1) at x = 4 on a strip of height 1: v = -(1000 2 / E) x^2 / 2
+    // along the axis, where the strip is held. The pressure is linear in y.
+    for shape in ["QUA8", "TRI6"] {
+        let got = numbers("OPTI DIME 2 ELEM $shape MODE PLAN CONT; A = 0. 0.; B = 4. 0.; C = 4. 1.; D0 = 0. 1.; R = DROI 1 B C; G = DROI 1 D0 A; S = DALL (DROI 3 A B) R (DROI 3 C D0) G; M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 2.E6 NU 0.3; Y = COOR 2 R; F = PRES 'MASS' M (IPOL Y (PROG 0. 1.) (PROG 1000. -1000.)) R; K = (RIGI M P) ET (BLOQ UX G) ET (BLOQ UY (G POIN PROC (0. 0.5))); U = RESO K F; T = SIGM M P U; H = CHAN 'CHPO' M T; MESS (EXTR U UY (R POIN PROC (4. 0.5))) (EXTR U UX C) (EXTR H SMXX C) (EXTR H SMXX B);")
+        assert agree(got, [-8.0e-3, 2.0e-3, 1000.0, -1000.0], 1.0e-9)
+    }
+}
+
+test "patch test: every solid shape carries a uniform stress" {
+    // Unit cube cut in 2 along x, pulled by a pressure of -5 on its end.
+    let tail = "G = V POIN PLAN A (0. 1. 0.) (0. 0. 1.); E = ENVE V; H = E ELEM 'APPU' (E POIN PLAN B (1. 1. 0.) (1. 0. 1.)); M = MODE V MECANIQUE ELASTIQUE; P = MATE M YOUN 100. NU 0.3; K = (RIGI M P) ET (BLOQ UX G) ET (BLOQ UY UZ A) ET (BLOQ UZ (V POIN PROC (0. 1. 0.))); U = RESO K (PRES 'MASS' M -5. H); T = SIGM M P U; MESS (MINI (EXCO T SMXX)) (MAXI (EXCO T SMXX)) (MAXI (VMIS M T)) (EXTR U UX B) (EXTR U UY (V POIN PROC (1. 1. 1.)));"
+    for shape in ["CUB8", "CU20", "PRI6", "PR15"] {
+        let flat = match shape { "PRI6" => "TRI3", "PR15" => "TRI6", s => s }
+        let got = numbers("OPTI DIME 3 ELEM $flat; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 2 A B) TRAN 2 (0. 1. 0.); V = S VOLU 2 TRAN (0. 0. 1.); $tail")
+        assert agree(got, [5.0, 5.0, 5.0, 0.05, -0.015], 1.0e-9)
+    }
+    // A cube in six tetrahedra around its diagonal.
+    let corners = "A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D0 = 0. 1. 0.; E1 = 0. 0. 1.; F1 = 1. 0. 1.; G1 = 1. 1. 1.; H1 = 0. 1. 1.;"
+    let cut = "V = MANU TET4 A B C G1 A C D0 G1 A D0 H1 G1 A H1 E1 G1 A E1 F1 G1 A F1 B G1;"
+    for curved in ["", "V = CHAN 'QUAD' V;"] {
+        let got = numbers("OPTI DIME 3; $corners $cut $curved $tail")
+        assert agree(got, [5.0, 5.0, 5.0, 0.05, -0.015], 1.0e-9)
+    }
+}
+
+test "quadratic volumes reproduce a quadratic displacement" {
+    // Pure bending of a square bar: every component is quadratic in x y z.
+    for shape in ["CU20", "TRI6"] {
+        let got = numbers("OPTI DIME 3 ELEM $shape; A = 0. 0. 0.; B = 2. 0. 0.; S = (DROI 2 A B) TRAN 1 (0. 1. 0.); V = S VOLU 1 TRAN (0. 0. 1.); M = MODE V MECANIQUE ELASTIQUE; P = MATE M YOUN 10. NU 0.25; X = COOR 1 V; Y = COOR 2 V; Z = COOR 3 V; N = MOTS SCAL; XX = PSCA X X N N; YY = PSCA Y Y N N; ZZ = PSCA Z Z N N; U = (NOMC UX (PSCA X Y N N)) ET (NOMC UY (COLI XX -0.5 YY -0.125 ZZ 0.125)) ET (NOMC UZ (-0.25 * (PSCA Y Z N N))); T = CHAN 'CHPO' M (SIGM M P U); C = V POIN PROC (2. 1. 1.); MESS (EXTR T SMXX C) (EXTR T SMXX A) (EXTR T SMYY C) (EXTR T SMYZ C); R = (RIGI M P) ET (BLOQ UX UY UZ V); W = RESO ((RIGI M P) ET (BLOQ UX UY UZ (ENVE V))) (0. * (FORC FX 1. A)); MESS (MAXI W ABS);")
+        assert got.len() == 5 && agree(got.slice(0, 4), [10.0, 0.0, 0.0, 0.0], 1.0e-12) && got[4] == 0.0
+    }
+}
+
+test "pressure in a thick cylinder, on a mesh turned about the origin" {
+    // Lame, plane strain: a = 1, b = 2, p = 3; E = 100, nu = 0.3.
+    let e = 100.0
+    let nu = 0.3
+    let ua = 3.0 * (1.0 + nu) / e * (1.0 / 3.0) * ((1.0 - 2.0 * nu) + 4.0)
+    let got = numbers("OPTI DIME 2 ELEM QUA8 MODE PLAN DEFO; O = 0. 0.; A = 1. 0.; B = 2. 0.; L = DROI 4 A B; S = L ROTA 8 90. O; H = COTE 3 S; I = COTE 4 S; M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 100. NU 0.3; F = PRES 'MASS' M 3. I; U = RESO ((RIGI M P) ET (BLOQ UY L) ET (BLOQ UX H)) F; T = CHAN 'CHPO' M (SIGM M P U); R = RESU F; MESS (EXTR U UX A) (EXTR T SMYY A) (MAXI (EXCO FX R)) (MAXI (EXCO FY R));")
+    assert got.len() == 4
+    assert (got[0] / ua - 1.0).abs() < 1.0e-4
+    // Hoop stress at the bore: p (b2 + a2) / (b2 - a2) = 5.
+    assert (got[1] / 5.0 - 1.0).abs() < 0.02
+    assert (got[2] / 3.0 - 1.0).abs() < 1.0e-4 && (got[3] / 3.0 - 1.0).abs() < 1.0e-4
+}
+
+test "pressure pushes into the solid whatever the direction of its sides" {
+    let plate = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; L = DROI 2 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; "
+    for side in ["L", "(DROI 2 B A)"] {
+        // Nodes in the same places, hence merged first.
+        assert agree(numbers("$plate Q = $side; ELIM 1.E-6 (S ET Q); F = PRES 'MASS' M 6. Q; MESS (EXTR F FY A) (EXTR F FY B) (MAXI (EXCO FY (RESU F))) (MAXI F ABS AVEC FX);"), [3.0, 3.0, 12.0, 0.0], 1.0e-13)
+    }
+    // A linear pressure alone, on the sides whose points all carry it.
+    assert agree(numbers("$plate F = PRES 'MASS' M (MANU CHPO L 1 SCAL 6.); MESS (MAXI (EXCO FY (RESU F)));"), [12.0], 1.0e-13)
+    assert failure("$plate F = PRES 'MASS' M 6. (DROI 1 A (1. 1.));") == "VALEUR"
+    assert failure("$plate F = PRES 'MASS' M 6. ((MANU SEG2 (L POIN 2) (S POIN PROC (1. 1.))));") == "VALEUR"
+    assert failure("$plate F = PRES 'MASS' M 6. S;") == "TYPE"
+    // Quadratic face: corners take -1/12 of the total each, sides 1/3.
+    let face = numbers("OPTI DIME 3 ELEM CU20; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 1 A B) TRAN 1 (0. 1. 0.); V = S VOLU 1 TRAN (0. 0. 1.); M = MODE V MECANIQUE ELASTIQUE; F = PRES 'MASS' M 12. S; MESS (EXTR F FZ A) (EXTR F FZ (S POIN PROC (0.5 0. 0.))) (MAXI (EXCO FZ (RESU F)));")
+    assert agree(face, [-1.0, 4.0, 12.0], 1.0e-12)
+}
+
+test "a solid model needs the plane or space" {
+    // Stresses across a line are undefined in dimension 1: it takes BARR.
+    assert failure("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 2 A B; M = MODE L MECANIQUE ELASTIQUE;") == "TYPE"
+}
+
+test "POUT in the plane needs neither NU nor INRY nor TORS" {
+    let got = numbers("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 0.3 0.; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE ISOTROPE POUT; P = MATE M YOUN 210E9 SECT 1.E-5 INRZ (0.01 * (0.001 ** 3) / 12.); U = RESO ((BLOQ DEPL ROTA A) ET (RIGI M P)) (FORC FY -1. B); MESS (EXTR U UY B);")
+    assert agree(got, [-0.05142857142857143], 1.0e-10)
+}
+
+/// Corners of the unit simplex, square, cube or prism, then the two ends of
+/// each side, in the order of the connectivity.
+priv fn unit_element(name: str) -> (Vec<(f64, f64, f64)>, Vec<(u64, u64)>) {
+    let square: Vec<(f64, f64, f64)> = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+    let triangle: Vec<(f64, f64, f64)> = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
+    match name {
+        "SEG3" => ([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], [(0, 0), (0, 1), (1, 1)]),
+        "TRI6" => (triangle, [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0)]),
+        "QUA8" => (square, [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0)]),
+        "TE10" => {
+            triangle.push((0.0, 0.0, 1.0))
+            (triangle, [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0), (0, 3), (1, 3), (2, 3), (3, 3)])
+        },
+        "PR15" => {
+            for (x, y, _) in triangle.clone() { triangle.push((x, y, 1.0)) }
+            (triangle, [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0), (0, 3), (1, 4), (2, 5), (3, 3), (3, 4), (4, 4), (4, 5), (5, 5), (5, 3)])
+        },
+        _ => {
+            for (x, y, _) in square.clone() { square.push((x, y, 1.0)) }
+            (square, [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0), (0, 4), (1, 5), (2, 6), (3, 7), (4, 4), (4, 5), (5, 5), (5, 6), (6, 6), (6, 7), (7, 7), (7, 4)])
+        },
+    }
+}
+
+/// How assembling one element ends when the middle of side `moved` sits at
+/// `at` of its length; `mirror` turns the element over.
+priv fn assembled(name: str, moved: u64, at: f64, mirror: bool, thermal: bool) -> str {
+    let (corners, nodes) = unit_element(name)
+    let dim: u64 = if name is "TE10" | "PR15" | "CU20" { 3 } else { 2 }
+    let points = ""
+    for k in 0..nodes.len() {
+        let (i, j) = nodes[k]
+        let w = if k == moved { at } else { 0.5 }
+        let (a, b) = (corners[i], corners[j])
+        let x = a.0 + w * (b.0 - a.0)
+        if mirror { x = -x }
+        points = "$points ($x ${a.1 + w * (b.1 - a.1)}${if dim == 3 { " ${a.2 + w * (b.2 - a.2)}" } else { "" }})"
+    }
+    let law = if thermal { "M = MODE S THERMIQUE; K = COND M (MATE M K 1.);" } else if name == "SEG3" { "M = MODE S MECANIQUE BARR; K = RIGI M (MATE M YOUN 1. SECT 1.);" } else { "M = MODE S MECANIQUE; K = RIGI M (MATE M YOUN 1. NU 0.3);" }
+    failure("OPTI DIME $dim; S = MANU $name $points; $law")
+}
+
+test "a quadratic element folded near a node is refused" {
+    // The mapping turns over at a corner once a mid-side node passes a quarter
+    // of its side, well before any Gauss point sees it.
+    for name in ["SEG3", "TRI6", "QUA8", "TE10", "PR15", "CU20"] {
+        let (_, nodes) = unit_element(name)
+        for thermal in [false, true] {
+            for mirror in [false, true] {
+                for k in 0..nodes.len() {
+                    if nodes[k].0 == nodes[k].1 { continue }
+                    for at in [0.26f64, 0.5, 0.74] { assert assembled(name, k, at, mirror, thermal) == "" }
+                    for at in [0.24f64, 0.25, 0.75, 0.76, 1.5] { assert assembled(name, k, at, mirror, thermal) == "VALEUR" }
+                }
+            }
+        }
+    }
+}
+
+/// A bar pulled at one end, with its middle at x = `c`.
+priv fn bar(c: str) -> str {
+    "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = $c 0.; L = MANU SEG3 A C B; M = MODE L MECANIQUE BARR; U = RESO ((RIGI M (MATE M YOUN 1. SECT 1.)) ET (BLOQ UX A) ET (BLOQ UY L)) (FORC FX 1. B); MESS (EXTR U UX B);"
+}
+
+test "a folded bar gives no displacement" {
+    assert failure(bar("1.5")) == "VALEUR"
+    assert agree(numbers(bar("0.5")), [1.0], 1.0e-12)
+}
+
+/// A unit square with its third corner at `p`.
+priv fn quad(p: str) -> str {
+    "OPTI DIME 2; S = MANU QUA4 (0. 0.) (1. 0.) $p (0. 1.); M = MODE S MECANIQUE; K = RIGI M (MATE M YOUN 1. NU 0.3);"
+}
+
+test "linear elements must not fold at a corner either" {
+    assert failure(quad("(0.6 0.6)")) == ""
+    // Concave, then with three points in line.
+    assert failure(quad("(0.4 0.4)")) == "VALEUR"
+    assert failure(quad("(0.5 0.5)")) == "VALEUR"
+}

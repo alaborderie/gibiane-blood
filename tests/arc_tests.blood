@@ -1,0 +1,364 @@
+/// `CERC` and `POIN` on a `CHPOINT`.
+namespace arc_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn refused(src: str, kind: str, part: str) -> bool {
+    let got = play(src)
+    got.starts_with(kind) && got.contains(part)
+}
+
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in play(src).replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        try {
+            out.push(std.num.parse_f64(w)?)
+        } catch { _ => return [] }
+    }
+    out
+}
+
+const PLANE: str = "OPTI DIME 2 ELEM SEG2; O = 1. 2.; A = 4. 2.; B = 1. 5.; M = -2. 2.;"
+const QUADRATIC: str = "OPTI DIME 2 ELEM SEG3; O = 1. 2.; A = 4. 2.; B = 1. 5.; M = -2. 2.;"
+const SPACE: str = "OPTI DIME 3 ELEM SEG2; O = 1. 1. 1.; A = 3. 1. 1.; B = 1. 1. 3.; M = -1. 1. 1.; Z = 1. 2. 1.;"
+const CURVED: str = "OPTI DIME 3 ELEM SEG3; O = 1. 1. 1.; A = 3. 1. 1.; B = 1. 1. 3.; M = -1. 1. 1.; Z = 1. 2. 1.;"
+
+/// Checks that `L` has the nodes `want`, in order of use.
+priv fn lies_on(setup: str, line: str, dim: u64, want: Vec<(f64, f64, f64)>) -> bool {
+    lies_within(setup, line, dim, want, 1.0e-12)
+}
+
+/// The same, to `slack` on every coordinate.
+priv fn lies_within(setup: str, line: str, dim: u64, want: Vec<(f64, f64, f64)>, slack: f64) -> bool {
+    let src = "$setup L = $line; MESS (NBNO L);"
+    for i in 1..=want.len() {
+        for d in 1..=dim { src.push(" MESS (COOR (POIN L $i) $d);") }
+    }
+    let got = numbers(src)
+    if got.len() != 1 + want.len() * dim || got[0] != want.len().to_f64() { return false }
+    let at: u64 = 1
+    for p in want {
+        for d in 0..dim {
+            let x = match d { 0 => p.0, 1 => p.1, _ => p.2 }
+            if !((got[at] - x).abs() <= slack) { return false }
+            at += 1
+        }
+    }
+    true
+}
+
+/// `count` points of the circle of radius `r` about `(cx, cy, cz)`, from angle
+/// `0` to `sweep` degrees in the plane of the unit vectors `u` and `v`.
+priv fn circle(c: (f64, f64, f64), r: f64, u: (f64, f64, f64), v: (f64, f64, f64), sweep: f64, count: u64) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    for i in 0..count {
+        let t = sweep * 0.017_453_292_519_943_295 * i.to_f64() / (count - 1).to_f64()
+        let (a, b) = (r * t.cos(), r * t.sin())
+        out.push((c.0 + a * u.0 + b * v.0, c.1 + a * u.1 + b * v.1, c.2 + a * u.2 + b * v.2))
+    }
+    out
+}
+
+const X: (f64, f64, f64) = (1.0, 0.0, 0.0)
+const Y: (f64, f64, f64) = (0.0, 1.0, 0.0)
+const Z: (f64, f64, f64) = (0.0, 0.0, 1.0)
+const FLAT: (f64, f64, f64) = (1.0, 2.0, 0.0)
+const HIGH: (f64, f64, f64) = (1.0, 1.0, 1.0)
+
+test "CERC from its centre puts every node on the arc, evenly" {
+    for line in ["CERC 8 A O B", "CERC 8 'CENTR' A O B", "A CERC 8 O B", "A C 8 'CENT' O B"] {
+        assert lies_on(PLANE, line, 2, circle(FLAT, 3.0, X, Y, 90.0, 9))
+        assert lies_on(QUADRATIC, line, 2, circle(FLAT, 3.0, X, Y, 90.0, 17))
+    }
+    // Clockwise is the shorter way from B to A.
+    assert lies_on(PLANE, "CERC 2 B O A", 2, circle(FLAT, 3.0, Y, X, 90.0, 3))
+    assert lies_on(QUADRATIC, "CERC 1 A O B", 2, circle(FLAT, 3.0, X, Y, 90.0, 3))
+    assert lies_on(SPACE, "CERC 8 A O B", 3, circle(HIGH, 2.0, X, Z, 90.0, 9))
+    assert lies_on(CURVED, "A CERC 1 O B", 3, circle(HIGH, 2.0, X, Z, 90.0, 3))
+    assert play("$PLANE L = CERC 8 A O B; MESS (NBEL L) (EGA (POIN L 'INIT') A) (EGA (POIN L 'FINA') B);") == "8 VRAI VRAI"
+    // Without a count, the densities of the ends give it: arc 4.71 over 1.5.
+    assert play("OPTI DIME 2 ELEM SEG2; DENS 1.5; O = 0. 0.; A = 3. 0.; B = 0. 3.; L = CERC A O B; MESS (NBEL L);") == "3"
+}
+
+test "CERC 'PASS' goes through the middle point, either way round" {
+    for line in ["CERC 4 'PASS' A B M", "A CERC 4 'PASS' B M"] {
+        assert lies_on(PLANE, line, 2, circle(FLAT, 3.0, X, Y, 180.0, 5))
+        assert lies_on(QUADRATIC, line, 2, circle(FLAT, 3.0, X, Y, 180.0, 9))
+    }
+    // More than half a turn: A to B through M, clockwise, is 270 degrees.
+    assert lies_on(PLANE, "CERC 3 'PASS' A M B", 2, circle(FLAT, 3.0, X, (0.0, -1.0, 0.0), 270.0, 4))
+    assert lies_on(SPACE, "CERC 4 'PASS' A B M", 3, circle(HIGH, 2.0, X, Z, 180.0, 5))
+    assert lies_on(CURVED, "CERC 1 'PASS' A B M", 3, circle(HIGH, 2.0, X, Z, 180.0, 3))
+    for bad in ["(0. 0.) (1. 1.) (2. 2.)", "(0. 0.) (2. 2.) (1. 1.)"] {
+        assert refused("OPTI DIME 2 ELEM SEG2; L = CERC 4 'PASS' $bad;", "VALEUR", "alignes")
+    }
+    assert refused("$PLANE L = CERC 4 'PASS' A B A;", "VALEUR", "confondus")
+    assert refused("$SPACE L = CERC 4 'PASS' A O M;", "VALEUR", "alignes")
+}
+
+test "CERC chains with lines" {
+    assert play("$PLANE L = A CERC 2 O B D 3 O; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') O);") == "5 6 VRAI"
+    assert play("$PLANE L = O D 1 A CERC 2 O B C 2 O M; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') M);") == "5 6 VRAI"
+    assert play("$PLANE L = CERC (O D 1 A) 2 O B; MESS (NBEL L);") == "3"
+}
+
+test "CERC refuses what defines no arc" {
+    assert refused("$PLANE L = CERC 4 A O (1. 6.);", "VALEUR", "meme distance")
+    assert refused("$PLANE L = CERC 4 A O M;", "VALEUR", "180 degres")
+    assert refused("$SPACE L = CERC 4 A O M;", "VALEUR", "180 degres")
+    assert refused("$PLANE L = CERC 4 A O A;", "VALEUR", "confondues")
+    assert refused("$PLANE L = CERC 4 A O (7. 2.);", "VALEUR", "meme distance")
+    assert refused("$PLANE L = CERC 4 O O B;", "VALEUR", "rayon nul")
+    assert refused("$PLANE L = CERC 0 A O B;", "NON SUPPORTE", "nombre d'elements 0")
+    assert refused("$PLANE L = CERC -2 A O B;", "NON SUPPORTE", "nombre d'elements -2")
+    assert refused("$PLANE L = CERC 4 A O B 'DINI' 0.1 'DFIN' 0.2;", "NON SUPPORTE", "DINI/DFIN")
+    assert refused("$PLANE L = CERC A O B;", "VALEUR", "densite")
+    assert refused("OPTI DIME 1; L = CERC 4 (POIN 0.) (POIN 1.) (POIN 2.);", "VALEUR", "dimension 1")
+}
+
+test "CERC 'ROTA' turns a point by the right-hand rule" {
+    let up: (f64, f64, f64) = (0.0, -1.0, 0.0)
+    assert lies_on(PLANE, "CERC 2 'ROTA' 90. A O", 2, circle(FLAT, 3.0, X, Y, 90.0, 3))
+    assert lies_on(QUADRATIC, "CERC 2 'ROTA' -90 A O", 2, circle(FLAT, 3.0, X, up, 90.0, 5))
+    // About +y, x turns towards -z. The axis need not pass through the centre.
+    assert lies_on("$SPACE U = 1. -4. 1.; V = 1. 9. 1.;", "CERC 4 'ROTA' 90. A U V", 3, circle(HIGH, 2.0, X, (0.0, 0.0, -1.0), 90.0, 5))
+    assert lies_on(CURVED, "CERC 2 'ROTA' -90. A O Z", 3, circle(HIGH, 2.0, X, Z, 90.0, 5))
+    assert lies_on(CURVED, "A CERC 2 'ROTA' 270. O Z 'ELIM'", 3, circle(HIGH, 2.0, X, (0.0, 0.0, -1.0), 270.0, 5))
+}
+
+test "CERC 'ROTA' of a full turn closes on its first point" {
+    for angle in ["360.", "-360", "360. 'ELIM'"] {
+        let line = if angle.ends_with("'ELIM'") { "CERC 8 'ROTA' 360. A O 'ELIM'" } else { "CERC 8 'ROTA' $angle A O" }
+        assert play("$PLANE L = $line; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A) (NBEL (CONT (SURF L)));") .starts_with("8 8 VRAI")
+        assert play("$QUADRATIC L = $line; MESS (NBEL L) (NBNO L) (EGA (POIN L 'FINA') A);") == "8 16 VRAI"
+    }
+    // The line of the zenodo-16934400 deck, in a mode with quadratic solids.
+    assert play("OPTI DIME 3 ELEM CU20; P6 = 1050. 900. 0.; P7 = 1125. 900. 0.; p11 = P7 PLUS (0. 0. -1.); N2 = 30; cin = CERC N2 'ROTA' 360. P6 P7 p11 'ELIM'; MESS (NBEL cin) (NBNO cin);") == "30 60"
+    assert play("$PLANE L = CERC 2 'ROTA' 360. A O; MESS (NBEL L) (NBNO L);") == "2 2"
+    assert play("OPTI DIME 2 ELEM SEG2; DENS 100.; L = CERC 'ROTA' 360. (1. 0.) (0. 0.); MESS (NBEL L) (NBNO L);") == "3 3"
+    assert refused("$PLANE L = CERC 1 'ROTA' 360. A O;", "VALEUR", "au moins 2")
+}
+
+test "CERC 'ROTA' refuses a degenerate axis, radius or angle" {
+    assert refused("$PLANE L = CERC 4 'ROTA' 90. O O;", "VALEUR", "sur l'axe")
+    assert refused("$SPACE L = CERC 4 'ROTA' 90. A O O;", "VALEUR", "confondus")
+    assert refused("$SPACE L = CERC 4 'ROTA' 90. Z O Z;", "VALEUR", "sur l'axe")
+    assert refused("$PLANE L = CERC 4 'ROTA' 0. A O;", "VALEUR", "angle")
+    assert refused("$PLANE L = CERC 4 'ROTA' 361. A O;", "VALEUR", "angle")
+    assert refused("$PLANE L = CERC 4 'ROTA' A O;", "TYPE", "angle attendu")
+    assert refused("$PLANE L = CERC 0 'ROTA' 90. A O;", "NON SUPPORTE", "nombre d'elements 0")
+    assert refused("$SPACE L = CERC 4 'ROTA' 90. A O;", "TYPE", "POINT")
+}
+
+/// The three forms on a circle of radius `r` about `(0, 0, h)`, in the XY plane.
+priv fn arcs_at(r: str, h: str, dim: u64) -> bool {
+    let size = try { std.num.parse_f64(r)? } catch { _ => return false }
+    let height = try { std.num.parse_f64(h)? } catch { _ => return false }
+    let z = if dim == 3 { " $h" } else { "" }
+    let setup = "OPTI DIME $dim ELEM SEG3; O = 0. 0.$z; A = $r 0.$z; B = 0. $r$z; M = -$r 0.$z;"
+    let turn = if dim == 3 { "O (O PLUS (0. 0. 1.))" } else { "O" }
+    let c: (f64, f64, f64) = (0.0, 0.0, height)
+    let down: (f64, f64, f64) = (0.0, -1.0, 0.0)
+    let slack = 1.0e-12 * size
+    let forms: Vec<(str, (f64, f64, f64), f64)> = [
+        ("CERC 2 A O B", Y, 90.0),
+        ("CERC 2 'PASS' A B M", Y, 180.0),
+        ("CERC 2 'PASS' A M B", down, 270.0),
+        ("CERC 2 'ROTA' 90. A $turn", Y, 90.0),
+        ("CERC 2 'ROTA' -270. A $turn", down, 270.0),
+    ]
+    for (line, v, sweep) in forms {
+        if !lies_within(setup, line, dim, circle(c, size, X, v, sweep, 5), slack) { return false }
+    }
+    true
+}
+
+test "CERC works at every scale of radius" {
+    for r in ["1.E-150", "1.E-120", "1.E-8", "1.E62", "1.E120", "1.E150"] {
+        assert arcs_at(r, "0.", 2)
+        assert arcs_at(r, "0.", 3)
+    }
+}
+
+test "CERC takes no rounding from an axis its plane does not lean on" {
+    for h in ["1.E6", "1.E12", "-1.E12"] {
+        assert arcs_at("1.E-8", h, 3)
+        assert refused("OPTI DIME 3 ELEM SEG3; L = CERC 2 (1.E-8 0. $h) (0. 0. $h) (0. 1.1E-8 $h);", "VALEUR", "meme distance")
+        // The same with the constant coordinate on x, then on y.
+        assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 2 ($h 1.E-8 0.) ($h 0. 0.) ($h 0. 1.1E-8);", "VALEUR", "meme distance")
+        assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 2 (0. $h 1.E-8) (0. $h 0.) (1.1E-8 $h 0.);", "VALEUR", "meme distance")
+        assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 2 'PASS' (0. 0. $h) (1.E-8 1.E-8 $h) (2.E-8 2.E-8 $h);", "VALEUR", "alignes")
+        assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 2 'ROTA' 90. (0. 0. $h) (0. 0. $h) (0. 0. 0.);", "VALEUR", "sur l'axe")
+    }
+}
+
+test "CERC in a tilted plane" {
+    // The plane of x and (0, 0.6, 0.8), radius 1e-8, at a constant x = 0.
+    let setup = "OPTI DIME 3 ELEM SEG3; O = 0. 0. 0.; A = 1.E-8 0. 0.; B = 0. 6.E-9 8.E-9; M = -1.E-8 0. 0.; N = 0. -8.E-9 6.E-9;"
+    let v: (f64, f64, f64) = (0.0, 0.6, 0.8)
+    let c: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    assert lies_within(setup, "CERC 2 A O B", 3, circle(c, 1.0e-8, X, v, 90.0, 5), 1.0e-20)
+    assert lies_within(setup, "CERC 2 'PASS' A B M", 3, circle(c, 1.0e-8, X, v, 180.0, 5), 1.0e-20)
+    assert lies_within(setup, "CERC 2 'ROTA' 90. A O N", 3, circle(c, 1.0e-8, X, v, 90.0, 5), 1.0e-20)
+    assert refused("$setup L = CERC 2 A O (0. 6.6E-9 8.8E-9);", "VALEUR", "meme distance")
+    // A plane x = h, tilted in y and z: h adds nothing.
+    for h in ["1.E6", "1.E12"] {
+        let far = "OPTI DIME 3 ELEM SEG2; O = $h 0. 0.; A = $h 6.E-9 8.E-9; B = $h -8.E-9 6.E-9;"
+        assert play("$far L = CERC 2 A O B; L = CERC 2 'PASS' A B (O PLUS (O MOIN A)); MESS (NBEL L);") == "2"
+        assert refused("$far L = CERC 2 A O ($h -8.8E-9 6.6E-9);", "VALEUR", "meme distance")
+    }
+}
+
+test "CERC still refuses what rounding decides" {
+    // Here the circle leans on the axis of the large coordinates.
+    assert refused("OPTI DIME 3 ELEM SEG2; L = CERC 2 'PASS' (1.E16 0. 0.) (1.E16 1. 0.) (1.E16 2. 0.);", "VALEUR", "alignes")
+    assert refused("OPTI DIME 2 ELEM SEG2; L = CERC 2 (10000000000000002. 0.) (1.E16 0.) (1.E16 2.);", "VALEUR", "rayon nul")
+    assert refused("OPTI DIME 2 ELEM SEG2; L = CERC 2 'ROTA' 90. (10000000000000002. 0.) (1.E16 0.);", "VALEUR", "sur l'axe")
+    assert refused("OPTI DIME 2 ELEM SEG2; L = CERC 2 'PASS' (1.E16 0.) (10000000000000002. 0.) (1.E16 3.);", "VALEUR", "confondus")
+}
+
+/// Four points on a line with the values x = -3, -1, 1, 3.
+const FIELD: str = "OPTI DIME 2 ELEM SEG2; A = -3. 0.; B = -1. 0.; C = 1. 0.; D0 = 3. 0.; L = A D 1 B D 1 C D 1 D0; F = COOR 1 L;"
+
+/// The x of the points `test` selects, in order.
+priv fn chosen(rule: str) -> Vec<f64> {
+    let count = numbers("$FIELD S = F POIN $rule; MESS (NBNO S);")
+    if count.len() != 1 { return [-99.0] }
+    let src = "$FIELD S = POIN F $rule;"
+    for i in 1..=count[0].to_u64() { src.push(" MESS (COOR (POIN S $i) 1);") }
+    numbers(src)
+}
+
+test "POIN selects the points of a CHPOINT by value" {
+    assert chosen("'SUPE' 1.") == [3.0]
+    assert chosen("'EGSUPE' 1.") == [1.0, 3.0]
+    assert chosen("'EGSU' 1") == [1.0, 3.0]
+    assert chosen("'INFE' -1.") == [-3.0]
+    assert chosen("'EGINFE' -1.") == [-3.0, -1.0]
+    assert chosen("'EGIN' -1.") == [-3.0, -1.0]
+    assert chosen("'EGAL' 1.") == [1.0]
+    assert chosen("'EGAL' 1.1") == []
+    assert chosen("'EGAL' 1.1 0.2") == [1.0]
+    assert chosen("'DIFF' 1.") == [-3.0, -1.0, 3.0]
+    assert chosen("'DIFF' 0. 2.") == [-3.0, 3.0]
+    assert chosen("'COMPRIS' -1. 1.") == [-1.0, 1.0]
+    assert chosen("'COMP' 1. -1.") == [-1.0, 1.0]
+    assert chosen("'MAXI'") == [3.0]
+    assert chosen("'MINI'") == [-3.0]
+    assert chosen("'MAXI' 'ABS'") == [-3.0, 3.0]
+    assert chosen("'ABS' 'MINI'") == [-1.0, 1.0]
+    assert chosen("'SUPE' 'ABS' 2.") == [-3.0, 3.0]
+    assert chosen("'ABS' 'EGAL' 1.") == [-1.0, 1.0]
+    assert chosen("'SUPE' 9.") == []
+}
+
+test "POIN on a CHPOINT counts merged points once and can find none" {
+    assert play("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1. 0.; L = (D 1 A B) ET (D 1 C (2. 0.)); F = COOR 1 L; ELIM 0.001 L; S = F POIN 'EGAL' 1.; MESS (NBNO S) (NBEL S);") == "1 1"
+    assert play("$FIELD S = F POIN 'SUPE' 9.; MESS (NBEL S) (VIDE S);") == "0 VRAI"
+    assert play("$FIELD S = (VIDE 'CHPOINT') POIN 'MAXI'; MESS (NBEL S);") == "0"
+    // The deck line of dem-crack-surface-mesher.
+    assert play("$FIELD po = (L COOR 1) POIN 'EGSUPE' -5000000.; MESS (NBNO po);") == "4"
+}
+
+test "POIN on a CHPOINT refuses what it cannot compare" {
+    assert refused("$FIELD S = F POIN;", "TYPE", "attendu")
+    assert refused("$FIELD S = F POIN 'PROC' A;", "NON SUPPORTE", "PROC")
+    assert refused("$FIELD S = F POIN 'SUPE';", "TYPE", "FLOTTANT")
+    assert refused("$FIELD S = F POIN 'COMPRIS' 1.;", "TYPE", "FLOTTANT")
+    assert refused("$FIELD S = F POIN 'SUPE' 1. 2.;", "TYPE", "non utilisable")
+    assert refused("$FIELD S = F POIN 'MAXI' 1.;", "TYPE", "non utilisable")
+    assert refused("$FIELD S = F POIN 'EGAL' 1. -1.;", "VALEUR", "tolerance")
+    // A non-finite number cannot be written at all.
+    assert refused("$FIELD S = F POIN 'SUPE' 1.E999;", "SYNTAXE", "hors limites")
+    assert refused("$PLANE L = CERC 4 'ROTA' 1.E999 A O;", "SYNTAXE", "hors limites")
+    assert refused("$FIELD G = (NOMC UX F) ET (NOMC UY F); S = G POIN 'MAXI';", "VALEUR", "EXCO")
+    assert play("$FIELD G = (NOMC UX F) ET (NOMC UY F); S = (EXCO UX G) POIN 'MAXI'; MESS (NBNO S);") == "1"
+}
+
+test "POIN keeps its other forms" {
+    assert play("$FIELD MESS (COOR (POIN L 2) 1) (COOR (POIN L 'INIT') 1) (COOR (L POIN 'FINA') 1) (COOR (L POIN 'PROC' (0.9 0.)) 1) (NBNO (L POIN 'DROI' A B)) (COOR (POIN 5. 6.) 2);") == "-1.00000000000000E+00 -3.00000000000000E+00 3.00000000000000E+00 1.00000000000000E+00 4 6.00000000000000E+00"
+}
+
+test "CERC from its centre never loosens radius equality with the offset" {
+    for h in ["0.", "1.E6", "1.E12"] {
+        let setup = "OPTI DIME 3 ELEM SEG2; O = $h $h $h; A = O PLUS (0.015625 0. 0.); B = O PLUS (0. 0.017578125 0.); C = O PLUS (0. 0.015625 0.);"
+        assert refused("$setup L = CERC 2 'CENTR' A O B;", "VALEUR", "meme distance")
+        assert play("$setup L = CERC 2 'CENTR' A O C; MESS (NBEL L);") == "2"
+    }
+}
+
+test "CERC 'ROTA' counts the rounding of both axis points" {
+    let far = "OPTI DIME 3 ELEM SEG2; O = 1.E12 1.E12 1.E12; A = O PLUS (1. 2. 3.);"
+    // A, O and N are meant aligned: only the rounding of O and N separates them.
+    assert refused("$far N = O PLUS (0.001 0.002 0.003); L = CERC 2 'ROTA' 180. A O N;", "VALEUR", "sur l'axe")
+    // An axis shorter than the rounding of its ends has no direction.
+    assert refused("$far N = O PLUS (0.001 0. 0.); L = CERC 2 'ROTA' 180. A O N;", "VALEUR", "confondus")
+    // A long axis, or a start square to a short one, keeps its circle.
+    assert play("$far N = O PLUS (0. 0. 1.); L = CERC 2 'ROTA' 180. A O N; MESS (NBEL L);") == "2"
+    assert play("$far N = O PLUS (0. 0. 1.); B = O PLUS (1. 0. 0.); L = CERC 2 'ROTA' 180. B O N; MESS (NBEL L);") == "2"
+    assert play("$far N = O PLUS (0. 0. 0.015625); B = O PLUS (1. 0. 0.); L = CERC 2 'ROTA' 180. B O N; MESS (NBEL L);") == "2"
+    for s in ["1.E-150", "1.E150"] {
+        let setup = "OPTI DIME 3 ELEM SEG2; O = 0. 0. 0.; N = 0. 0. $s; A = $s 0. $s; B = 0. 0. $s;"
+        assert play("$setup L = CERC 2 'ROTA' 180. A O N; MESS (NBEL L);") == "2"
+        assert refused("$setup L = CERC 2 'ROTA' 180. B O N;", "VALEUR", "sur l'axe")
+    }
+}
+
+const MERGED: str = "noeuds confondus"
+
+/// `L = CERC ...` from `A` about the axis `O N`, with `O` at `h` on every axis.
+priv fn turned(shape: str, h: str, line: str) -> str {
+    "OPTI DIME 3 ELEM $shape; O = $h $h $h; N = O PLUS (0. 0. 1.); A = O PLUS (0.015625 0. 0.); L = $line; MESS (NBEL L) (NBNO L);"
+}
+
+test "CERC 'ROTA' refuses steps finer than the coordinates resolve" {
+    assert refused(turned("SEG2", "1.E12", "CERC 4 'ROTA' 1. A O N"), "VALEUR", MERGED)
+    assert refused(turned("SEG3", "1.E12", "CERC 2 'ROTA' 1. A O N"), "VALEUR", MERGED)
+    assert play(turned("SEG2", "0.", "CERC 4 'ROTA' 1. A O N")) == "4 5"
+    assert play(turned("SEG3", "0.", "CERC 2 'ROTA' 1. A O N")) == "2 5"
+    // The end rounds onto the start: a tiny turn, and one just short of full.
+    for angle in ["1.E-6", "359.999999"] {
+        assert refused(turned("SEG2", "1.E12", "CERC 4 'ROTA' $angle A O N"), "VALEUR", MERGED)
+        assert refused(turned("SEG3", "1.E12", "CERC 4 'ROTA' $angle A O N"), "VALEUR", MERGED)
+    }
+    assert play(turned("SEG2", "0.", "CERC 4 'ROTA' 359.999999 A O N")) == "4 5"
+    // A full turn still closes, unless its own steps are too fine.
+    assert play(turned("SEG2", "1.E12", "CERC 4 'ROTA' 360. A O N")) == "4 4"
+    assert refused(turned("SEG2", "1.E12", "CERC 2000 'ROTA' 360. A O N"), "VALEUR", MERGED)
+}
+
+test "CERC 'CENTR' and 'PASS' refuse steps finer than the coordinates resolve" {
+    for (h, fine) in [("1.E12", false), ("0.", true)] {
+        for shape in ["SEG2", "SEG3"] {
+            let setup = "OPTI DIME 3 ELEM $shape; O = $h $h $h; A = O PLUS (0.015625 0. 0.); B = O PLUS (0. 0.015625 0.); M = O PLUS (-0.015625 0. 0.);"
+            for line in ["CERC 1000 A O B", "CERC 1000 'PASS' A B M"] {
+                let got = play("$setup L = $line; MESS (NBEL L);")
+                assert if fine { got == "1000" } else { got.starts_with("VALEUR") && got.contains(MERGED) }
+            }
+            assert play("$setup L = CERC 2 A O B; MESS (NBEL L);") == "2"
+        }
+    }
+}
+
+test "CERC keeps fine arcs at every scale of radius" {
+    for r in ["1.E-150", "1.E150"] {
+        for shape in ["SEG2", "SEG3"] {
+            let setup = "OPTI DIME 2 ELEM $shape; O = 0. 0.; A = $r 0.; B = 0. $r; M = -$r 0.;"
+            for line in ["CERC 500 A O B", "CERC 500 'PASS' A B M", "CERC 500 'ROTA' 1.E-6 A O", "CERC 500 'ROTA' 360. A O"] {
+                assert play("$setup L = $line; MESS (NBEL L);") == "500"
+            }
+        }
+    }
+}

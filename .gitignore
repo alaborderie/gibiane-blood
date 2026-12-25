@@ -1,0 +1,35 @@
+__pycache__/
+.blood/
+/build/
+
+# CEA Cast3M is proprietary: never commit its binaries, libraries, sources or examples.
+/oracle/vendor/
+/oracle/cache/
+/oracle/examples/
+/oracle/releases/
+/CAST3M*/
+/Cast3M*/
+/castem*/
+*.tar
+*.tar.*
+*.tgz
+*.zip
+*.run
+*.so
+*.so.*
+*.a
+*.o
+esope*
+
+# local run outputs
+/runs/
+
+# Private calculations and generated transcripts
+/.tools/
+/private/
+/runs/
+.DS_Store
+__pycache__/
+*.tgz
+*.tar*
+*.sauv

@@ -1,0 +1,35 @@
+* Orthotropic plane strain tension across material axis 1.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'DEFO';
+P1 = 0. 0.;
+P2 = 1.2 0.;
+P3 = 1.2 6.E-1;
+P4 = 0. 6.E-1;
+BAS = DROI 4 P1 P2;
+DRT = DROI 3 P2 P3;
+HAU = DROI 4 P3 P4;
+GAU = DROI 3 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'ORTHOTROPE';
+* Material axis 1 is global Y, load is along material axis 2
+MA1 = MATE MO1 'DIRECTION' (0. 1.) 'PARALLELE'
+      'YG1' 1.8E11 'YG2' 6.E10 'YG3' 2.5E10
+      'NU12' 2.8E-1 'NU23' 3.5E-1 'NU13' 2.E-1
+      'G12' 2.E10;
+RI1 = RIGI MO1 MA1;
+CLX = BLOQ 'UX' GAU;
+CLY = BLOQ 'UY' BAS;
+PL = POIN DRT 'PROC' (1.2 0.);
+FR = (FORC 'FX' 5.E6 PL);
+PL = POIN DRT 'PROC' (1.2 2.E-1);
+FR = FR ET (FORC 'FX' 1.E7 PL);
+PL = POIN DRT 'PROC' (1.2 4.E-1);
+FR = FR ET (FORC 'FX' 1.E7 PL);
+PL = POIN DRT 'PROC' (1.2 6.E-1);
+FR = FR ET (FORC 'FX' 5.E6 PL);
+U1 = RESO (RI1 ET CLX ET CLY) FR;
+UX = EXTR U1 'UX' P3;
+UY = EXTR U1 'UY' P3;
+MESS 'RESULT_UX_P3' UX;
+MESS 'RESULT_UY_P3' UY;
+FIN;

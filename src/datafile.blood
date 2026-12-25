@@ -1,0 +1,70 @@
+/// Data files a script may read: only regular files under the directory the
+/// user named with `--data-dir`. No component below it may be a link. The
+/// checks assume nobody else rearranges that directory during the run.
+namespace run
+
+/// Largest data file read, in bytes.
+pub const MAX_DATA_BYTES: u64 = 67_108_864
+
+/// The components of a relative file name. Absolute names and `..` are refused.
+fn components(name: str) -> Vec<str> fails { fault.Fault } {
+    if name.is_empty() { fail fault.of(.Value, "LIRE : nom de fichier vide") }
+    if name.starts_with("/") { fail fault.of(.Io, "LIRE : chemin absolu refuse : '$name' (nom relatif a --data-dir attendu)") }
+    let parts: Vec<str> = []
+    for p in name.split("/") {
+        let part = p.clone()
+        if part == ".." { fail fault.of(.Io, "LIRE : '..' refuse dans le nom de fichier '$name'") }
+        if !part.is_empty() && part != "." { parts.push(part) }
+    }
+    if parts.is_empty() || name.ends_with("/") { fail fault.of(.Value, "LIRE : '$name' ne nomme pas un fichier") }
+    parts
+}
+
+priv fn refused(name: str, why: str) -> fault.Fault { fault.of(.Io, "LIRE : $why : '$name'") }
+
+/// The whole content of `name`, looked up under `root`.
+pub fn data_bytes(root: Option<str>, name: str) -> Vec<u8> needs { std.sys.Fs } fails { fault.Fault } {
+    let .Some(base) = root else {
+        fail fault.of(.Io, "LIRE : lecture de '$name' refusee, aucun repertoire de donnees autorise (option --data-dir REPERTOIRE)")
+    }
+    let parts = components(name)?
+    let path = std.sys.Fs.resolve(base) catch {
+        std.sys.IoError { .. } => fail fault.of(.Io, "LIRE : repertoire de donnees illisible : '$base'"),
+    }
+    let seen: Option<std.sys.Stat> = .None
+    for i in 0..parts.len() {
+        path = "$path/${parts[i]}"
+        let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail refused(name, "fichier absent du repertoire de donnees") }
+        if info.kind is .Symlink { fail refused(name, "lien symbolique refuse") }
+        if i + 1 < parts.len() {
+            if !(info.kind is .Dir) { fail refused(name, "composant qui n'est pas un repertoire") }
+        } else {
+            seen = .Some(info)
+        }
+    }
+    // Refused before opening: a pipe or a device is never read.
+    let .Some(entry) = seen else { fail refused(name, "fichier absent du repertoire de donnees") }
+    if !(entry.kind is .File) { fail refused(name, "ce n'est pas un fichier ordinaire") }
+    // A second name of the same file may lie outside the directory.
+    if entry.nlink > 1 { fail refused(name, "fichier a plusieurs liens physiques, refuse") }
+    if entry.len > MAX_DATA_BYTES { fail fault.of(.Limit, "LIRE : '$name' depasse $MAX_DATA_BYTES octets") }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => fail refused(name, "ouverture impossible") }
+    defer std.sys.Fs.close_quiet(move fd)
+    slurp(fd, name, entry)?
+}
+
+priv fn slurp(fd: view std.os.Fd, name: str, entry: std.sys.Stat) -> Vec<u8> needs { std.sys.Fs } fails { fault.Fault } {
+    let info = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => fail refused(name, "lecture impossible") }
+    if !(info.kind is .File) || info.inode != entry.inode || info.dev != entry.dev {
+        fail refused(name, "fichier remplace pendant son ouverture")
+    }
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Fs.read_some_max(fd, mut bytes, 65536) catch { std.sys.IoError { .. } => fail refused(name, "lecture impossible") }
+        if bytes.len() > MAX_DATA_BYTES { fail fault.of(.Limit, "LIRE : '$name' depasse $MAX_DATA_BYTES octets") }
+        if got == 0 { break }
+    }
+    let out: Vec<u8> = []
+    for b in bytes.view_of() { out.push(b) }
+    out
+}

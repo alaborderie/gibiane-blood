@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "generated": "2026-12-24",
+  "scope": "Third-party open-source Cast3M/Gibiane .dgibi compositions verified via repository/dataset metadata only. No source code cloned; no Cast3M implementation source read; no paywalled/login content bypassed.",
+  "http_status_policy": "HTTP status recorded from scripted GET (redirects followed) on 2026-12-24; cc-by/github pages 200. CEA official PDFs/pages returned 403 and were not bypassed.",
+  "source_count": 8,
+  "total_dgibi_files_catalogued": 110,
+  "sources": [
+    {
+      "id": "zenodo-cradis",
+      "name": "CraDis - 3D mesoscale simulation tool coupling Dislocations dynamics with Crack propagation",
+      "url": "https://zenodo.org/records/8207501",
+      "doi": "10.5281/zenodo.8207501",
+      "http_status": 200,
+      "license": "CC-BY-4.0",
+      "license_source": "Zenodo API metadata license.id=cc-by-4.0",
+      "kind": "Zenodo dataset",
+      "dgibi_count": 1,
+      "dgibi_files": [
+        "microKIc_MF.dgibi"
+      ],
+      "file_urls": [
+        "https://zenodo.org/api/records/8207501/files/microKIc_MF.dgibi/content"
+      ],
+      "file_http_status": 200,
+      "domains": [
+        "fracture",
+        "XFEM",
+        "crack_tip_plasticity",
+        "dislocation_dynamics_coupling"
+      ],
+      "notes": "One 82,357-byte .dgibi file; multiple dislocation/crack interaction test cases controlled by PARAMETRES section."
+    },
+    {
+      "id": "zenodo-laje-cast3m",
+      "name": "Modelagem em elementos finitos de uma laje no Cast3M: fundamentos e aplica\u00e7\u00e3o did\u00e1tica",
+      "url": "https://zenodo.org/records/16934400",
+      "doi": "10.5281/zenodo.16934400",
+      "http_status": 200,
+      "license": "CC-BY-4.0",
+      "license_source": "Zenodo API metadata license.id=cc-by-4.0",
+      "kind": "Zenodo dataset",
+      "dgibi_count": 1,
+      "dgibi_files": [
+        "Laje_III_SBPEC.dgibi"
+      ],
+      "file_urls": [
+        "https://zenodo.org/api/records/16934400/files/Laje_III_SBPEC.dgibi/content"
+      ],
+      "file_http_status": 200,
+      "domains": [
+        "plates_shells_slabs",
+        "didactic_examples"
+      ],
+      "notes": "One 6,257-byte .dgibi file; slab (laje) finite-element modeling teaching material."
+    },
+    {
+      "id": "github-pleiades-cast3m-components",
+      "name": "thelfer/Pleiades-Cast3M-components",
+      "url": "https://github.com/thelfer/Pleiades-Cast3M-components",
+      "http_status": 200,
+      "license": "GPL-3.0",
+      "license_source": "GitHub API license.spdx_id=GPL-3.0; LICENSE",
+      "kind": "GitHub repository",
+      "dgibi_count": 80,
+      "sample_dgibi_paths": [
+        "tests/CZM/czm.dgibi",
+        "tests/FiniteStrain/IncompressibleMooneyRivlin/IncompressibleMooneyRivlinUniaxialTesting.dgibi",
+        "tests/FiniteStrain/LogarithmicStrainPlasticity/LogarithmicStrainPlasticity-ssna303-PASAPAS.dgibi",
+        "tests/SmallStrain/implicitnorton.dgibi",
+        "tests/unit-tests-increpl/t1_Contact.dgibi",
+        "tests/unit-tests-increpl/t1_Frottement.dgibi",
+        "tests/PTest/pipe1D-increpl.dgibi"
+      ],
+      "domains": [
+        "nonlinear_plasticity",
+        "finite_strain_hyperelasticity",
+        "contact_friction",
+        "cohesive_zone_CZM",
+        "pipes_1D",
+        "small_strain_linear_elasticity"
+      ],
+      "notes": "80 .dgibi test drivers under tests/ covering CZM, finite strain, plasticity, contact/friction, pipes and small-strain unit tests; advanced Cast3M mechanical resolution procedures."
+    },
+    {
+      "id": "github-fz-cast3m",
+      "name": "Funz/fz-Cast3M",
+      "url": "https://github.com/Funz/fz-Cast3M",
+      "http_status": 200,
+      "license": "BSD-3-Clause",
+      "license_source": "GitHub API license.spdx_id=BSD-3-Clause; LICENSE",
+      "kind": "GitHub repository",
+      "dgibi_count": 3,
+      "dgibi_files": [
+        "examples/Cast3m/outvar.dgibi",
+        "examples/Cast3m/poutre.dgibi",
+        "examples/Cast3m/poutre_parametric.dgibi"
+      ],
+      "domains": [
+        "beams",
+        "linear_elasticity",
+        "parametric_scripts",
+        "plugin_examples"
+      ],
+      "notes": "Funz plugin examples: beam (poutre) and parametric beam scripts plus output-variable example."
+    },
+    {
+      "id": "github-kd-railway",
+      "name": "lekhuong/KD-Railway",
+      "url": "https://github.com/lekhuong/KD-Railway",
+      "http_status": 200,
+      "license": "CC0-1.0",
+      "license_source": "GitHub API license.spdx_id=CC0-1.0; LICENSE",
+      "kind": "GitHub repository",
+      "dgibi_count": 4,
+      "dgibi_files": [
+        "KD_Envelope.dgibi",
+        "KD_ModeModal.dgibi",
+        "KD_TimeHistory_Trains.dgibi",
+        "KD_TimeHistory_Velocities.dgibi"
+      ],
+      "domains": [
+        "dynamics_modal",
+        "dynamics_time_history",
+        "structural_dynamics",
+        "railway_bridge"
+      ],
+      "notes": "High-speed railway bridge finite-element studies based on Cast3M: modal, envelope and train/velocity time-history drivers."
+    },
+    {
+      "id": "github-dem-crack-mesher",
+      "name": "onajjar/dem-crack-surface-mesher",
+      "url": "https://github.com/onajjar/dem-crack-surface-mesher",
+      "http_status": 200,
+      "license": "MIT",
+      "license_source": "GitHub API license.spdx_id=MIT; LICENSE",
+      "kind": "GitHub repository",
+      "dgibi_count": 4,
+      "dgibi_files": [
+        "source_codes/castem_tool.dgibi",
+        "source_codes/fuite_fissure.dgibi",
+        "examples/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi",
+        "examples/multiple-holes/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi"
+      ],
+      "domains": [
+        "meshing",
+        "crack_surface_reconstruction",
+        "cfd_meshing",
+        "geometry_processing"
+      ],
+      "notes": "Cast3M tool scripts for crack-surface meshing and leakage/crack geometry; includes generated example inputs."
+    },
+    {
+      "id": "github-ms207",
+      "name": "baristelmen/ms207",
+      "url": "https://github.com/baristelmen/ms207",
+      "http_status": 200,
+      "license": "GPL-3.0",
+      "license_source": "GitHub API license.spdx_id=GPL-3.0; LICENSE",
+      "kind": "GitHub repository",
+      "dgibi_count": 2,
+      "dgibi_files": [
+        "data_files/castem/plaqueEnTension.dgibi",
+        "data_files/castem/plaqueEnTensionMFS103.dgibi"
+      ],
+      "domains": [
+        "plates",
+        "linear_elasticity",
+        "cross_code_verification"
+      ],
+      "notes": "Teaching/validation case of a plate in tension with Cast3M inputs paired with FEniCSx/Dolfinx scripts."
+    },
+    {
+      "id": "github-tfel",
+      "name": "thelfer/tfel (MFront)",
+      "url": "https://github.com/thelfer/tfel",
+      "http_status": 200,
+      "license": "GPL-3.0 with CeCILL-A/legacy COPYING statement (GitHub reports Other)",
+      "license_source": "Repository has LICENCE-GNU-GPL (GPLv3 text), LICENCE-CECILL-A-EN/FR and COPYING; GitHub API reports NOASSERTION/Other. Verify per-file terms before reuse.",
+      "kind": "GitHub repository",
+      "dgibi_count": 15,
+      "dgibi_files": [
+        "docs/mfront/mfront/GetEvol.dgibi",
+        "docs/mfront/mfront/SICCreepBehaviour.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/CompressibleNeoHookeanBehaviour.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/ImplicitSimoMieheElastoPlasticity-ssna303.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/ImplicitSimoMieheElastoPlasticityUniaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressibleMooneyRivlinUniaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressGornetDesmoratBehaviourBiaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressGornetDesmoratBehaviourShearTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressGornetDesmoratBehaviourUniaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressMooneyRivlinBiaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressMooneyRivlinShear.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/IncompressiblePlaneStressMooneyRivlinUniaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/LogarithmicStrainNortonCreepUniaxialTesting.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/LogarithmicStrainPlasticity-ssna303.dgibi",
+        "mfront/tests/behaviours/castem/dgibi/pipe3D.dgibi"
+      ],
+      "domains": [
+        "nonlinear_constitutive_laws",
+        "plasticity",
+        "creep",
+        "hyperelasticity",
+        "finite_strain",
+        "plane_stress",
+        "pipes_3D",
+        "UMAT_interface"
+      ],
+      "notes": "MFront-generated Cast3M behaviour test drivers; license files are explicit but multi-licensed/legacy so check per-file terms."
+    }
+  ],
+  "auxiliary_licensed_resources": [
+    {
+      "name": "charles-zablit/gibiane-vscode",
+      "url": "https://github.com/charles-zablit/gibiane-vscode",
+      "http_status": 200,
+      "license": "MIT",
+      "note": "VS Code Gibiane extension: syntax highlighting, Go-To-Definition, docs-completion; no standalone .dgibi corpus."
+    },
+    {
+      "name": "ClementPhan/vscode-castemtools",
+      "url": "https://github.com/ClementPhan/vscode-castemtools",
+      "http_status": 200,
+      "license": "MIT",
+      "note": "Archived VS Code syntax highlighting for Castem; no .dgibi corpus."
+    },
+    {
+      "name": "fea2/compas_fea2_castem",
+      "url": "https://github.com/fea2/compas_fea2_castem",
+      "http_status": 200,
+      "license": "MIT",
+      "note": "Python backend generating Cast3M models; no .dgibi files."
+    },
+    {
+      "name": "marcio-antonio/NumericalModeling_wingPlane",
+      "url": "https://github.com/marcio-antonio/NumericalModeling_wingPlane",
+      "http_status": 200,
+      "license": "MIT",
+      "note": "Jupyter notebooks for wing-plane numerical modeling with Cast3M; no .dgibi files."
+    }
+  ],
+  "domain_coverage": {
+    "linear_elasticity": [
+      "github-pleiades-cast3m-components",
+      "github-fz-cast3m",
+      "github-ms207"
+    ],
+    "beams_shells_plates": [
+      "github-fz-cast3m",
+      "github-ms207",
+      "zenodo-laje-cast3m",
+      "github-pleiades-cast3m-components"
+    ],
+    "thermal": [],
+    "nonlinear_plasticity": [
+      "github-pleiades-cast3m-components",
+      "github-tfel",
+      "zenodo-cradis"
+    ],
+    "dynamics": [
+      "github-kd-railway"
+    ],
+    "contact": [
+      "github-pleiades-cast3m-components"
+    ],
+    "meshing": [
+      "github-dem-crack-mesher"
+    ],
+    "fracture_crack": [
+      "zenodo-cradis",
+      "github-dem-crack-mesher"
+    ],
+    "pipes_1d_3d": [
+      "github-pleiades-cast3m-components",
+      "github-tfel"
+    ]
+  },
+  "gaps": [
+    {
+      "domain": "thermal",
+      "status": "no_open_licensed_third_party_source_found",
+      "note": "No explicit-license third-party .dgibi thermal corpus located in this scan. Official CEA pages/examples include thermal cases but are not open-licensed (and CEA site returned 403 here); read-only local corpus-v1/thermal_1d.dgibi exists as a clean-room local reference, not a third-party benchmark."
+    },
+    {
+      "domain": "thermal",
+      "status": "other_scope_limit",
+      "note": "Official Cast3M examples/case-tests and the 1,300 GitHub cast3m/cast3m metadata entries are not catalogued as authorized open-source corpus; see inventory/dgibi_catalog_meta.json for the metadata-reference status verified_compact_read_only_reference; entry execution/oracle status remains blocked per catalog-v1."
+    }
+  ],
+  "exclusions": [
+    "Any competing Rust implementation repository was excluded from inspection by rule.",
+    "Repositories without an explicit license were not catalogued as corpus sources (e.g., unlicensed teaching/example collections).",
+    "Official CEA Cast3M mirror/repository contents were not downloaded or used as third-party open-source corpus."
+  ]
+}

@@ -1,0 +1,394 @@
+/// `MESU`, `EXCO`, `PRIN`, `CHAN 'CHPO'` and list `ET` item.
+namespace postproc_tests
+
+/// What a script prints, or `KIND message` when it stops on an error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn kind(src: str) -> str { play(src).split(" ")[0].clone() }
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for w in play(src).replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        out.push(std.num.parse_f64(w) catch { _ => return [] })
+    }
+    out
+}
+
+/// Each value within `tol` of what is wanted, relative to the largest wanted.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * largest) { return false } }
+    true
+}
+
+/// `MESU` of the mesh `S` that `script` builds.
+priv fn measures(script: str, want: f64, tol: f64) -> bool { agree(numbers("$script MESS (MESU S);"), [want], tol) }
+
+const PI: f64 = 3.14159265358979323846
+
+/// The unit square, or unit box, of each element family.
+priv fn flat(shape: str) -> str { "OPTI DIME 2 ELEM $shape; S = (DROI 2 (0. 0.) (1. 0.)) TRAN 2 (0. 1.);" }
+priv fn solid(shape: str) -> str { "OPTI DIME 3 ELEM $shape; L = (DROI 2 (0. 0. 0.) (1. 0. 0.)) TRAN 2 (0. 1. 0.); S = L VOLU 2 'TRAN' (0. 0. 1.);" }
+/// Half of a ring between the radii 1 and 2, and the same raised to height 3.
+priv fn ring(shape: str) -> str { "OPTI DIME 2 ELEM $shape; O = 0. 0.; L = DROI 4 (1. 0.) (2. 0.); S = L ROTA 8 180. O;" }
+priv fn shell(shape: str) -> str { "OPTI DIME 3 ELEM $shape; O = 0. 0. 0.; L = DROI 2 (1. 0. 0.) (2. 0. 0.); H = L ROTA 8 180. O (0. 0. 1.); S = H VOLU 1 'TRAN' (0. 0. 3.);" }
+
+test "MESU: lines, straight and curved" {
+    assert measures("OPTI DIME 3 ELEM SEG2; S = DROI 3 (0. 0. 0.) (3. 4. 0.);", 5.0, 1.0e-14)
+    let half = "O = 0. 0.; A = 2. 0.; S = CERC 6 'ROTA' 180. A O;"
+    assert measures("OPTI DIME 2 ELEM SEG3; $half", 2.0 * PI, 1.0e-4)
+    // Chords fall short, so the curved elements do integrate the arc.
+    assert !measures("OPTI DIME 2 ELEM SEG2; $half", 2.0 * PI, 1.0e-3)
+}
+
+test "MESU: surfaces and volumes of every family" {
+    for shape in ["TRI3", "TRI6", "QUA4", "QUA8"] { assert measures(flat(shape), 1.0, 1.0e-13) }
+    for shape in ["CUB8", "CU20"] { assert measures(solid(shape), 1.0, 1.0e-13) }
+    // Prisms come from sweeping triangles.
+    for shape in ["TRI3", "TRI6"] { assert measures(solid(shape), 1.0, 1.0e-13) }
+    let tet = "OPTI DIME 3 ELEM TET4; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; D = 0. 0. 1.; S = MANU 'TET4' A B C D;"
+    assert measures(tet, 1.0 / 6.0, 1.0e-14)
+    assert measures("$tet S = CHAN 'QUADRATIQUE' S;", 1.0 / 6.0, 1.0e-13)
+    for shape in ["TRI6", "QUA8"] { assert measures(ring(shape), 1.5 * PI, 1.0e-4) }
+    for shape in ["TRI6", "QUA8"] { assert measures(shell(shape), 4.5 * PI, 1.0e-4) }
+    // A surface bent in space.
+    assert measures("OPTI DIME 3 ELEM QUA8; O = 0. 0. 0.; S = (DROI 2 (1. 0. 0.) (1. 0. 1.)) ROTA 8 90. O (0. 0. 1.);", 0.5 * PI, 1.0e-5)
+}
+
+test "MESU: numbering either way counts positive" {
+    let pts = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 0. 1.;"
+    assert measures("$pts S = MANU 'TRI3' A C B;", 0.5, 1.0e-15)
+    assert measures("$pts S = (MANU 'TRI3' A C B) ET (MANU 'TRI3' A B C);", 1.0, 1.0e-15)
+}
+
+test "MESU: very small and very large coordinates" {
+    let cases: [(str, f64); 2] = [("1.E-42", 1.0e-42), ("1.E100", 1.0e100)]
+    for (side, unit) in cases {
+        let cube = "OPTI DIME 3; A = 0. 0. 0.; B = $side 0. 0.; C = $side $side 0.; D = 0. $side 0.; E = 0. 0. $side; F = $side 0. $side; G = $side $side $side; H = 0. $side $side;"
+        assert measures("$cube S = MANU 'CUB8' A B C D E F G H;", unit * unit * unit, 1.0e-13)
+        assert measures("$cube S = MANU 'QUA4' A B C D;", unit * unit, 1.0e-13)
+        assert measures("$cube S = MANU 'SEG2' A G;", 1.7320508075688772 * unit, 1.0e-13)
+    }
+}
+
+test "MESU: edges of very different lengths" {
+    let tet = "OPTI DIME 3; S = MANU 'TET4' (0. 0. 0.) (1.E100 0. 0.) (0. 1.E-42 0.) (0. 0. 1.E-42);"
+    assert measures(tet, 1.6666666666666667e15, 1.0e-14)
+    let slab = "OPTI DIME 3; S = MANU 'TET4' (0. 0. 0.) (1.E150 0. 0.) (0. 1.E150 0.) (0. 0. 1.E-200);"
+    assert measures(slab, 1.6666666666666667e99, 1.0e-14)
+    let pts = "OPTI DIME 2; A = 0. 0.; B = 1.E100 0.; C = 1.E100 1.E-42; D = 0. 1.E-42;"
+    assert measures("$pts S = MANU 'TRI3' A B C;", 5.0e57, 1.0e-14)
+    assert measures("$pts S = MANU 'QUA4' A B C D;", 1.0e58, 1.0e-14)
+}
+
+/// `MESU` of one element is `want` under each numbering of `orders`.
+priv fn every_order(head: str, shape: str, orders: Vec<str>, want: f64) -> bool {
+    for order in orders {
+        if !measures("$head S = MANU '$shape' $order;", want, 1.0e-14) { return false }
+    }
+    true
+}
+
+test "MESU: the numbering does not change what very unequal extents give" {
+    // Every order of the three corners, cyclic and reversed.
+    let tri = "OPTI DIME 2; A = 0. 0.; B = 1.E150 0.; C = 1.E150 1.E-200;"
+    assert every_order(tri, "TRI3", ["A B C", "B C A", "C A B", "A C B", "C B A", "B A C"], 5.0e-51)
+    let slab = "OPTI DIME 3; A = 0. 0. 0.; B = 1.E150 0. 0.; C = 0. 1.E150 0.; D = 0. 0. 1.E-200;"
+    let names = ["A", "B", "C", "D"]
+    let orders: Vec<str> = []
+    for i in 0..4 {
+        for j in 0..4 {
+            for k in 0..4 {
+                if i != j && i != k && j != k { orders.push("${names[i]} ${names[j]} ${names[k]} ${names[6 - i - j - k]}") }
+            }
+        }
+    }
+    assert orders.len() == 24
+    assert every_order(slab, "TET4", orders, 1.6666666666666667e99)
+}
+
+test "MESU: very unequal extents in the other families" {
+    let pts = "OPTI DIME 3; A = 0. 0. 0.; B = 1.E150 0. 0.; C = 1.E150 1.E150 0.; D = 0. 1.E150 0.; E = 0. 0. 1.E-200; F = 1.E150 0. 1.E-200; G = 1.E150 1.E150 1.E-200; H = 0. 1.E150 1.E-200;"
+    let brick = "$pts S = MANU 'CUB8' A B C D E F G H;"
+    assert measures(brick, 1.0e100, 1.0e-13)
+    assert measures("$brick S = CHAN 'QUADRATIQUE' S;", 1.0e100, 1.0e-13)
+    let prism = "$pts S = MANU 'PRI6' A B D E F H;"
+    assert measures(prism, 5.0e99, 1.0e-13)
+    assert measures("$prism S = CHAN 'QUADRATIQUE' S;", 5.0e99, 1.0e-13)
+    assert measures("$pts S = CHAN 'QUADRATIQUE' (MANU 'TET4' A B D E);", 1.6666666666666667e99, 1.0e-13)
+    // A wall standing on a long side: its area lies across the two extents.
+    let walls: [(str, f64); 2] = [("QUA4", 1.0e-50), ("TRI3", 5.0e-51)]
+    for (shape, want) in walls {
+        let face = if shape == "QUA4" { "A B F E" } else { "A B F" }
+        assert measures("$pts S = MANU '$shape' $face;", want, 1.0e-13)
+        assert measures("$pts S = CHAN 'QUADRATIQUE' (MANU '$shape' $face);", want, 1.0e-13)
+    }
+}
+
+test "MESU: tilted elements, near the origin and far from it" {
+    // Sides 5, 10 and 2, turned in the x-y plane, then moved by 1e12.
+    for (x, y, z) in [("0.", "0.", "0."), ("1.E12", "-1.E12", "1.E12")] {
+        let pts = "OPTI DIME 3; O = $x $y $z; A = O PLUS (0. 0. 0.); B = O PLUS (3. 4. 0.); D = O PLUS (-8. 6. 0.); E = O PLUS (0. 0. 2.); C = O PLUS (-5. 10. 0.);"
+        assert every_order(pts, "TET4", ["A B D E", "E D B A", "D A E B"], 50.0 / 3.0)
+        assert measures("$pts S = MANU 'QUA4' A B C D;", 50.0, 1.0e-13)
+        assert measures("$pts S = MANU 'TRI3' A B E;", 5.0, 1.0e-13)
+    }
+    // A plane standing askew to all three axes.
+    assert measures("OPTI DIME 3; S = MANU 'TRI3' (1. 0. 0.) (0. 1. 0.) (0. 0. 1.);", 0.8660254037844386, 1.0e-14)
+}
+
+test "MESU: elements far from the origin" {
+    let pts = "OPTI DIME 2; A = 1.E12 1.E12; B = 1000000000001. 1.E12; C = 1000000000001. 1000000000001.; D = 1.E12 1000000000001.;"
+    assert measures("$pts S = MANU 'TRI3' A C B;", 0.5, 1.0e-15)
+    assert measures("$pts S = MANU 'QUA4' A B C D;", 1.0, 1.0e-13)
+    assert measures("$pts S = CHAN 'QUADRATIQUE' (MANU 'QUA4' A B C D);", 1.0, 1.0e-13)
+}
+
+test "MESU: what has no single measure is refused" {
+    let pts = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; L = MANU 'SEG2' A B; Q = MANU 'QUA4' A B C D;"
+    assert kind("$pts MESS (MESU (L ET Q));") == "VALEUR"
+    assert kind("$pts MESS (MESU (MANU 'POI1' A));") == "NON"
+    assert kind("$pts MESS (MESU (VIDE 'MAILLAGE'));") == "VALEUR"
+    let huge = "OPTI DIME 2; A = 0. 0.; B = 1.E200 0.; C = 1.E200 1.E200;"
+    assert kind("$huge MESS (MESU (MANU 'TRI3' A B C));") == "VALEUR"
+}
+
+/// One square with two nodal components and the stresses of a displacement.
+const FIELDS: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; S = MANU 'QUA4' A B C D; M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 1. NU 0.; X = COOR 1 S; Y = COOR 2 S; U = (NOMC 'UX' (2. * X)) ET (NOMC 'UY' (3. * Y)); G = SIGM M P U;"
+
+test "EXCO with LISTMOTS on a CHPOINT" {
+    let f = FIELDS
+    // Blanks and case do not count; the order is that of the list.
+    assert play("$f W = EXCO (MOTS 'UY ' 'ux') U; MESS (EXTR W 'COMP');") == "LISTMOTS"
+    assert play("$f W = EXCO (MOTS 'UY ' 'ux') U; L = EXTR W 'COMP'; MESS (EXTR L 1) (EXTR L 2);") == "UY ux"
+    assert agree(numbers("$f W = EXCO (MOTS 'UX' 'UY ') U (MOTS 'VX ' 'VY') 'NATU' 'DISCRET'; MESS (EXTR W VX C) (EXTR W VY C);"), [2.0, 3.0], 1.0e-15)
+    assert agree(numbers("$f W = 'EXCO' (MOTS 'UY') U (MOTS 'UY') 'NATU' 'DIFFUS'; MESS (EXTR W UY C) (DIME (EXTR W 'COMP'));"), [3.0, 1.0], 1.0e-15)
+    assert agree(numbers("$f W = EXCO (MOTS 'UZ' 'UX') U 'NOID'; MESS (EXTR W UX C) (DIME (EXTR W 'COMP'));"), [2.0, 1.0], 1.0e-15)
+    assert agree(numbers("$f W = EXCO 'UX' U 'NATU' 'INDETER'; MESS (EXTR W UX C);"), [2.0], 1.0e-15)
+    assert agree(numbers("$f W = EXCO 'UX' U 'T' 'NATU' 'DISCRET'; MESS (EXTR W T C);"), [2.0], 1.0e-15)
+    assert kind("$f W = EXCO (MOTS 'UZ' 'UX') U;") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'UX' 'UY') U (MOTS 'VX');") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'UX' 'UY') U (MOTS 'V' 'V ');") == "VALEUR"
+    // Targets differing only by case or blanks would give two columns one name.
+    assert kind("$f W = EXCO (MOTS 'UX' 'UY') U (MOTS 'A' 'a');") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'UX' 'UY') U (MOTS 'A ' 'a');") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'UX' 'ux ') U;") == "VALEUR"
+    assert kind("$f W = EXCO 'UX' U 'NATU' 'AUTRE';") == "VALEUR"
+    assert kind("$f W = EXCO 'UZ' U;") == "VALEUR"
+}
+
+test "EXCO with LISTMOTS on a MCHAML" {
+    let f = FIELDS
+    assert agree(numbers("$f W = EXCO (MOTS 'SMYY ' 'SMXX') G (MOTS 'V1' 'V2 ') 'NATU' 'DISCRET'; MESS (EXTR W V1 1 1 1) (EXTR W V2 1 1 1);"), [3.0, 2.0], 1.0e-14)
+    assert agree(numbers("$f W = EXCO (MOTS 'SMXX') G; MESS (EXTR W SMXX 1 1 1);"), [2.0], 1.0e-14)
+    assert agree(numbers("$f W = EXCO (MOTS 'NONE' 'SMYY') G 'NOID'; MESS (EXTR W SMYY 1 1 1);"), [3.0], 1.0e-14)
+    assert agree(numbers("$f W = EXCO 'SMXX' G 'Q'; MESS (EXTR W Q 1 1 1);"), [2.0], 1.0e-14)
+    assert kind("$f W = EXCO (MOTS 'SMXX' 'SMYY') G (MOTS 'A' 'a');") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'SMXX' 'NONE') G;") == "VALEUR"
+    assert kind("$f W = EXCO (MOTS 'SMXX' 'SMYY') G (MOTS 'A');") == "VALEUR"
+}
+
+test "EXCO of components named NATU or NOID, on a CHPOINT and a MCHAML" {
+    let f = FIELDS
+    for name in ["NATU", "NOID"] {
+        // UX is 2 everywhere, SMXX is 2 at the first point.
+        for (field, at) in [("(EXCO (MOTS 'UX') U (MOTS '$name'))", "C"), ("(EXCO (MOTS 'SMXX') G (MOTS '$name'))", "1 1 1")] {
+            let head = "$f F = $field;"
+            for call in ["EXCO '$name' F", "EXCO F '$name'", "EXCO '$name' F 'NOID'", "EXCO '$name' F 'NATU' 'DISCRET'", "EXCO '$name' F 'NOID' 'NATU' 'DISCRET'", "EXCO '$name' 'NATU' 'DISCRET' F 'NOID'"] {
+                assert agree(numbers("$head W = $call; MESS (EXTR W $name $at);"), [2.0], 1.0e-14)
+            }
+            // The second word is the new name.
+            assert agree(numbers("$head W = EXCO '$name' F 'T' 'NOID' 'NATU' 'DISCRET'; MESS (EXTR W T $at);"), [2.0], 1.0e-14)
+            for call in ["EXCO (MOTS '$name') F (MOTS 'V') 'NOID' 'NATU' 'DISCRET'", "EXCO 'NOID' 'NATU' 'DISCRET' (MOTS '$name') F (MOTS 'V')", "EXCO (MOTS '$name') 'NATU' 'DISCRET' F 'NOID' (MOTS 'V')"] {
+                assert agree(numbers("$head W = $call; MESS (EXTR W V $at);"), [2.0], 1.0e-14)
+            }
+        }
+    }
+    // NATU with no word after it is a name; the last pair is the option.
+    assert agree(numbers("$f W = EXCO 'UX' U 'NATU'; MESS (EXTR W NATU C);"), [2.0], 1.0e-15)
+    assert agree(numbers("$f W = EXCO 'UX' U 'NATU' 'NATU' 'DISCRET'; MESS (EXTR W NATU C);"), [2.0], 1.0e-15)
+}
+
+/// Principal values then directions at one point, for the stress `a` (xx, yy,
+/// zz, xy, xz, yz) times `young`: with NU = 0, the displacement `a x` gives it.
+priv fn principals(a: [f64; 6], young: str) -> Vec<f64> {
+    let (xx, yy, zz, xy, xz, yz) = (a[0], a[1], a[2], a[3], a[4], a[5])
+    let ux = "(NOMC 'UX' (((($xx) * X) + (($xy) * Y)) + (($xz) * Z)))"
+    let uy = "(NOMC 'UY' (((($xy) * X) + (($yy) * Y)) + (($yz) * Z)))"
+    let uz = "(NOMC 'UZ' (((($xz) * X) + (($yz) * Y)) + (($zz) * Z)))"
+    numbers("OPTI DIME 3 ELEM CUB8; S = (DROI 1 (0. 0. 0.) (1. 0. 0.)) TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); M = MODE V MECANIQUE ELASTIQUE; P = MATE M YOUN $young NU 0.; X = COOR 1 V; Y = COOR 2 V; Z = COOR 3 V; U = $ux ET $uy ET $uz; Q = PRIN (SIGM M P U) M; L = MOTS 'SI11' 'SI22' 'SI33' 'COX1' 'COY1' 'COZ1' 'COX2' 'COY2' 'COZ2' 'COX3' 'COY3' 'COZ3'; REPETER K 12; MESS (EXTR Q (EXTR L &K) 1 1 1); FIN K;")
+}
+
+/// The eigen relations of `r`, as `principals` gives them, for the tensor `a`.
+priv fn solves(r: Vec<f64>, a: [f64; 6], scale: f64) -> bool {
+    if r.len() != 12 { return false }
+    let (xx, yy, zz, xy, xz, yz) = (a[0], a[1], a[2], a[3], a[4], a[5])
+    let m: [[f64; 3]; 3] = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]
+    let size: f64 = 0.0
+    for x in a { size = std.f64.max(size, x.abs()) }
+    let trace: f64 = 0.0
+    let square: f64 = 0.0
+    for i in 0..3 {
+        let value = r[i] / scale
+        trace += value
+        square += value * value
+        for j in 0..3 {
+            let dot: f64 = 0.0
+            let image: f64 = 0.0
+            for k in 0..3 {
+                dot += r[3 + 3 * i + k] * r[3 + 3 * j + k]
+                image += m[j][k] * r[3 + 3 * i + k]
+            }
+            if !((dot - if i == j { 1.0 } else { 0.0 }).abs() < 1.0e-12) { return false }
+            if !((image - value * r[3 + 3 * i + j]).abs() <= 1.0e-12 * size) { return false }
+        }
+    }
+    let frobenius: f64 = 0.0
+    for i in 0..3 { for j in 0..3 { frobenius += m[i][j] * m[i][j] } }
+    let turn = r[3] * (r[7] * r[11] - r[8] * r[10]) - r[4] * (r[6] * r[11] - r[8] * r[9]) + r[5] * (r[6] * r[10] - r[7] * r[9])
+    r[0] >= r[1] && r[1] >= r[2] && (turn - 1.0).abs() < 1.0e-12 && (trace - (xx + yy + zz)).abs() <= 1.0e-12 * size && (square - frobenius).abs() <= 1.0e-12 * size * size
+}
+
+/// Eigenvalues 5, 2 and -3 along axes turned twice.
+const TURNED: [f64; 6] = [0.5299290263582632, 1.5612625948693886, 1.9088083787723487, -0.803103433147566, -3.4185267951878267, -1.867549699808823]
+
+test "PRIN: a rotated stress in space, at any scale" {
+    let cases: [(str, f64); 3] = [("1.", 1.0), ("1.E-42", 1.0e-42), ("1.E100", 1.0e100)]
+    for (young, scale) in cases {
+        let r = principals(TURNED, young)
+        assert solves(r, TURNED, scale)
+        assert agree([r[0] / scale, r[1] / scale, r[2] / scale], [5.0, 2.0, -3.0], 1.0e-12)
+    }
+}
+
+test "PRIN: repeated, hydrostatic, zero and plane stresses" {
+    let cases: [[f64; 6]; 5] = [[7.0, 7.0, 7.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [3.0, 3.0, 1.0, 0.0, 0.0, 0.0], [2.0, 2.0, 2.0, 1.0, 1.0, 1.0], [1.0, 4.0, 9.0, 0.0, 0.0, 0.0]]
+    for a in cases {
+        assert solves(principals(a, "1."), a, 1.0)
+    }
+    // In the plane the stress across the thickness stays third; `TRID` sorts it
+    // with the others.
+    for mode in ["CONT", "DEFO"] {
+        let stressed = "OPTI DIME 2 ELEM QUA4 MODE PLAN $mode; S = MANU 'QUA4' (0. 0.) (1. 0.) (1. 1.) (0. 1.); M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 1. NU 0.; U = (NOMC 'UX' (-2. * (COOR 1 S))) ET (NOMC 'UY' (-5. * (COOR 2 S))); G = SIGM M P U;"
+        let shown = "MESS (EXTR Q SI11 1 1 1) (EXTR Q SI22 1 1 1) (EXTR Q SI33 1 1 1) (EXTR Q COX1 1 1 1) (EXTR Q COY2 1 1 1) (EXTR Q COZ3 1 1 1);"
+        assert agree(numbers("$stressed Q = PRIN G M; $shown"), [-2.0, -5.0, 0.0, 1.0, 1.0, 1.0], 1.0e-13)
+        let all = "MESS (EXTR Q SI11 1 1 1) (EXTR Q SI22 1 1 1) (EXTR Q SI33 1 1 1) (EXTR Q COZ1 1 1 1) (EXTR Q COX2 1 1 1) (EXTR Q COY3 1 1 1);"
+        assert agree(numbers("$stressed Q = PRIN G M 'TRID'; $all"), [0.0, -2.0, -5.0, 1.0, 1.0, 1.0], 1.0e-13)
+    }
+    // In space all three are sorted without `TRID`.
+    let r = principals([-2.0, -5.0, 0.0, 0.0, 0.0, 0.0], "1.")
+    assert agree([r[0], r[1], r[2]], [0.0, -2.0, -5.0], 1.0e-13)
+}
+
+/// Two squares made apart and then merged, the second three times as stiff,
+/// both stretched by `ux = x`: SMXX is 1 on the left and 3 on the right.
+const PAIR: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; S1 = MANU 'QUA4' (0. 0.) (1. 0.) (1. 1.) (0. 1.); S2 = MANU 'QUA4' (1. 0.) (2. 0.) (2. 1.) (1. 1.); S = S1 ET S2; ELIM 1.E-8 S; M1 = MODE S1 MECANIQUE ELASTIQUE; M2 = MODE S2 MECANIQUE ELASTIQUE; M = M1 ET M2; P = (MATE M1 YOUN 1. NU 0.) ET (MATE M2 YOUN 3. NU 0.); U = (NOMC 'UX' (COOR 1 S)) ET (NOMC 'UY' (0. * (COOR 1 S))); G = SIGM M P U; L = S1 POIN 'PROC' (0. 0.); C = S1 POIN 'PROC' (1. 0.); R = S2 POIN 'PROC' (2. 1.);"
+
+test "CHAN CHPO: the mean at each merged node, every component, either order" {
+    for order in ["M G", "G M"] {
+        assert agree(numbers("$PAIR H = CHAN 'CHPO' $order; MESS (NBNO S) (EXTR H SMXX L) (EXTR H SMXX C) (EXTR H SMXX R) (EXTR H SMXY C) (DIME (EXTR H 'COMP'));"), [6.0, 1.0, 2.0, 3.0, 0.0, 4.0], 1.0e-13)
+    }
+}
+
+test "CHAN CHPO: a stress that varies across the elements" {
+    // ux = x**2/2 on QUA8 gives SMXX = x.
+    let got = numbers("OPTI DIME 2 ELEM QUA8 MODE PLAN CONT; S = (DROI 2 (0. 0.) (2. 0.)) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 1. NU 0.; X = COOR 1 S; U = (NOMC 'UX' (0.5 * (PSCA X X (MOTS SCAL) (MOTS SCAL)))) ET (NOMC 'UY' (0. * X)); H = CHAN 'CHPO' M (SIGM M P U); MESS (EXTR H SMXX (S POIN 'PROC' (0. 0.))) (EXTR H SMXX (S POIN 'PROC' (0.5 1.))) (EXTR H SMXX (S POIN 'PROC' (1. 0.))) (EXTR H SMXX (S POIN 'PROC' (2. 1.)));")
+    assert agree(got, [0.0, 0.5, 1.0, 2.0], 1.0e-12)
+}
+
+test "ET: one item joins a list at either end" {
+    assert agree(numbers("L = (0.5 ET ((PROG 1.) ET 2.)) ET 3; REPETER K (DIME L); MESS (EXTR L &K); FIN K;"), [0.5, 1.0, 2.0, 3.0], 0.0)
+    assert agree(numbers("L = PROG; L = L ET 4.; MESS (DIME L) (EXTR L 1);"), [1.0, 4.0], 0.0)
+    assert play("L = 1 ET ((LECT 2) ET 3); MESS (TYPE L) (EXTR L 1) (EXTR L 2) (EXTR L 3);") == "LISTENTI 1 2 3"
+    assert play("L = 'a' ET ((MOTS 'b') ET 'c'); MESS (DIME L) (EXTR L 1) (EXTR L 2) (EXTR L 3);") == "3 a b c"
+    assert kind("L = (LECT 1) ET 2.;") == "TYPE"
+    assert kind("L = (PROG 1.) ET 'a';") == "TYPE"
+}
+
+/// `Laje_III_SBPEC.dgibi` from the points to `FIN`, on a coarse mesh. `N2 = 4`
+/// with `NQ = 1` would fold an element against the column, so `N2 = 8`.
+const SLAB: str = """
+OPTI DIME 3 ELEM CU20;
+L1 = 1800.; esp = 130.; N1 = 2; N2 = 8; NQ = 1; RA = 75.; PILAR = 150.;
+P1 = 0. 0. 0.; P2 = L1 0. 0.; P3 = L1 L1 0.; P4 = 0. L1 0.; P5 = (L1/2) (L1/2) 0.;
+P6 = P5 PLUS ((PILAR) 0. 0.); P7 = P6 PLUS (RA 0. 0.);
+PQ1 = P5 PLUS (((-1)*PILAR/2) (PILAR/2) 0.); PQ2 = P5 PLUS ((PILAR/2) (PILAR/2) 0.);
+PQ3 = P5 PLUS ((PILAR/2) ((-1)*PILAR/2) 0.); PQ4 = P5 PLUS (((-1)*PILAR/2) ((-1)*PILAR/2) 0.);
+p11 = P7 PLUS (0. 0. -1.);
+cin = CERC N2 'ROTA' 360. P6 P7 p11 'ELIM';
+CEX = ('DROI' N1 P1 P2) ET ('DROI' N1 P2 P3) ET ('DROI' N1 P3 P4) ET ('DROI' N1 P4 P1);
+COLUMN = ('DROI' NQ PQ1 PQ2) ET ('DROI' NQ PQ2 PQ3) ET ('DROI' NQ PQ3 PQ4) ET ('DROI' NQ PQ4 PQ1);
+SUFPILEX = SURF COLUMN 'PLAN'; SUFPILIN = SURF (INVE COLUMN) 'PLAN';
+S1 = SURF (cin ET CEX ET COLUMN) 'PLAN';
+VOLPIN = SUFPILIN VOLU 6 'TRAN ' (0. 0. esp); VOLPEX = SUFPILEX VOLU 6 'TRAN ' (0. 0. ((-2)*esp));
+VOLTOT = (S1 VOLU 6 'TRAN ' (0. 0. esp)) ET VOLPEX ET VOLPIN;
+ELIM 1.E-10 VOLTOT; VOLU2 = REGE VOLTOT;
+MOD1 = MODE VOLU2 MECANIQUE ELASTIQUE; MAT1 = MATE MOD1 YOUN 21287 NU 0.2;
+MATOT = MAT1; MODTOT = MOD1; RIG1 = RIGI MATOT MODTOT;
+SS1 = ENVE VOLU2; ARE1 = ARET VOLU2;
+ZCORD = COOR 3 SS1; LIST RESU ZCORD;
+SUCON = SS1 ELEM 'APPU ' 'STRI ' (ZCORD POIN 'EGAL ' -260.);
+TRAC 'FACE ' (SUCON COUL 'TURQ ') ARE1;
+RIG1 = RIG1 ET (BLOQ DEPLA ROTA SUCON);
+ELECHAR = SS1 ELEM 'APPU ' 'STRI ' ((COOR 3 SS1) POIN 'EGAL ' 130.);
+PRESS1 = (648 * (9.81 * 1000.)) / (MESU ELECHAR);
+CARRQ = PRES 'MASS ' MOD1 PRESS1 ELECHAR;
+TRAC (VECT CARRQ 'FORC ' 'VERT ' 5.E-3) (ARE1);
+RES1 = RESO RIG1 CARRQ;
+LMOTS1 = MOTS 'UZ';
+ZZ1 = 'EXCO' LMOTS1 RES1 LMOTS1 'NATU' 'DISCRET';
+TRAC ZZ1 VOLU2;
+def61 = DEFO VOLU2 RES1 4. 'ROUG'; TRAC 'CACH' def61;
+SIG1 = SIGM MODTOT MATOT RES1;
+def61a = DEFO VOLU2 RES1 4. 'NOIR'; TRAC SIG1 MODTOT def61a ARE1;
+CHAM2 = PRIN SIG1 MODTOT;
+LMOTS2 = MOTS 'SI11'; SIGMA11 = 'EXCO' LMOTS2 CHAM2 LMOTS2; TRAC SIGMA11 MODTOT def61a ARE1;
+LMOTS2 = MOTS 'SI22'; SIGMA22 = 'EXCO' LMOTS2 CHAM2 LMOTS2; TRAC SIGMA22 MODTOT def61a ARE1;
+LMOTS2 = MOTS 'SI33'; SIGMA33 = 'EXCO' LMOTS2 CHAM2 LMOTS2; TRAC SIGMA33 MODTOT def61a ARE1;
+POI1 = (0. (L1/2) 0.); POI2 = (L1 (L1/2) 0.); POI3 = (L1 (L1/2) esp);
+LMOTS2 = (MOTS 'COX1' 'COY1' 'COZ1' 'COX2' 'COY2' 'COZ2' 'COX3' 'COY3' 'COZ3');
+COSDIRX1 = 'EXCO' LMOTS2 CHAM2 LMOTS2;
+CHP2 = CHAN 'CHPO' MODTOT COSDIRX1;
+ESCALA = 2.E+1;
+VECSG11 = VECT CHP2 ESCALA (MOTS 'COX1' 'COY1' 'COZ1');
+VECSIG22 = VECT CHP2 ESCALA (MOTS 'COX2' 'COY2' 'COZ2');
+VECSIG33 = VECT CHP2 ESCALA (MOTS 'COX3' 'COY3' 'COZ3');
+OEIL1 = ((L1/2) -4000. 1000.);
+TRAC (VECSG11 COUL 'BLEU ') VOLU2 OEIL1 'SECT' POI1 POI2 POI3;
+TRAC (VECSIG22 COUL 'VERT ') VOLU2 OEIL1 'SECT' POI1 POI2 POI3;
+TRAC (VECSIG33 COUL 'ROUG ') VOLU2 OEIL1 'SECT' POI1 POI2 POI3;
+R = RESU (REAC RIG1 RES1);
+MESS (MESU SUCON) (MESU ELECHAR) (MAXI (EXCO 'FZ' (RESU CARRQ))) (MAXI (EXCO 'FZ' R)) (MINI (EXCO 'UZ' RES1)) (NBNO (EXTR CHP2 'MAIL')) (NBNO VOLU2);
+FIN;
+"""
+
+test "the coarse Laje slab runs from its points to FIN" {
+    let out = play(SLAB)
+    let lines = out.split("\n")
+    let got: Vec<f64> = []
+    for w in lines[lines.len() - 1].split(" ") {
+        if !w.is_empty() { got.push(std.num.parse_f64(w) catch { _ => -1.0 }) }
+    }
+    assert got.len() == 7
+    // The clamped foot of the column, and the loaded top less the round hole.
+    assert agree([got[0]], [22500.0], 1.0e-12)
+    assert agree([got[1]], [1800.0 * 1800.0 - PI * 75.0 * 75.0], 1.0e-4)
+    // The pressure carries the whole weight, down, and the foot returns it.
+    assert agree([got[2], got[3]], [-6356880.0, 6356880.0], 1.0e-8)
+    assert got[4] < 0.0 && got[4] > -100.0
+    assert got[5] == got[6]
+}

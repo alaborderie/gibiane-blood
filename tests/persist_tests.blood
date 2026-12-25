@@ -1,0 +1,543 @@
+/// `SAUV` and `REST`: what one run keeps for the next, and the directories they
+/// are confined to. A FIFO cannot be made here: `tests/test_persist_fifo.py`.
+namespace persist_tests
+
+/// What a script prints with `dir` as data and output directory, or its error.
+priv fn play(dir: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, dir.clone(), dir.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn run_in(root: str, src: str) -> str needs { std.sys.Fs } { play(.Some(root.clone()), src) }
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/persist/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+const SAVE: str = "OPTI 'SAUV' 's'; "
+const LOAD: str = "OPTI 'REST' 's'; REST; "
+
+/// Writes what `make` builds with a `SAUV` of everything, then checks that a new
+/// run prints the same with `show`, and writes the same file again.
+priv fn same_after(name: str, make: str, show: str, again: str) needs { std.sys.Fs } {
+    let root = fresh(name)
+    let first = run_in(root, "$make $SAVE SAUV; $show")
+    let kept = read("$root/s")
+    assert kept.starts_with("GIBIANE-BLOOD-SAUV-V1\n")
+    assert kept.ends_with("\nend\n")
+    let second = run_in(root, "$again $LOAD $show OPTI 'SAUV' 't'; SAUV;")
+    if second != first { dbg("${first}\n--\n${second}"); }
+    assert second == first
+    assert read("$root/t") == kept
+}
+
+test "scalars, words, logicals and lists" {
+    provide { std.sys.SystemFs } {
+        let make = "I = -9223372036854775807; X = 0.1; Y = 1. / 3.; B = (0.1 + 0.2) - 0.3; W = 'a b \"q\" \\ e'; V = ''; U = 'é ∑'; K = VRAI; L = PROG 0. 0.1 1.E300; M = (1. / 3.) * L; N = LECT 4 -5 6; O = MOTS 'UX' 'a b'; E = PROG;"
+        let show = "MESS I X Y B; MESS W; MESS V U K; LIST L; LIST M; LIST N; LIST O; MESS (DIME E) (TYPE I) (TYPE X) (TYPE E);"
+        same_after("scalars", make, show, "")
+    }
+}
+
+test "a word keeps its newlines" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("newline")
+        // A script cannot write a newline in a word: the file can.
+        put("$root/s", "GIBIANE-BLOOD-SAUV-V1\nspace 0 1\npoints 0\ntables 0\nobjects 1\n\"W\" MOT \"a\\nb\\r\\\"c\\\\\" \nend\n")
+        assert run_in(root, "$LOAD MESS W; OPTI 'SAUV' 't'; SAUV;") == "a\nb\r\"c\\"
+        assert read("$root/t") == read("$root/s")
+    }
+}
+
+/// A bar held at A, as in the refusals of blurred imposed values.
+const BAR: str = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE BARR; E = MATE M YOUN 2.1E7 SECT 1.; H = (BLOQ UX A) ET (BLOQ UY L); "
+const PULL: str = "Q = BLOQ UX B; U = RESO ((RIGI M E) ET H ET Q) ((DEPI Q D) ET (FORC FX 21000. B) ET (FORC FX 0.0005 B)); MESS (EXTR (REAC Q U) FX B);"
+
+test "a blurred real is refused after REST as before SAUV" {
+    provide { std.sys.SystemFs } {
+        for (name, d, fine) in [("blurred", "(1000000.001 - 1000000.)", false), ("written", "0.001", true)] {
+            let root = fresh(name)
+            let _ = run_in(root, "$BAR D = $d; $SAVE SAUV D A B L M E;")
+            let after = run_in(root, "$LOAD H = (BLOQ UX A) ET (BLOQ UY L); $PULL")
+            let before = run_in(root, "$BAR D = $d; $PULL")
+            assert after == before
+            assert after.contains("precision insuffisante") != fine
+        }
+    }
+}
+
+test "a CHPOINT keeps the digits that reals have not" {
+    provide { std.sys.SystemFs } {
+        // 1e17 - 1e17 + 1: the 1 is lost in reals alone.
+        let make = "OPTI DIME 2; P = 0. 0.; F = (FORC FX 1.E17 P) ET (FORC FX 1. P); G = (FORC FY (1. / 3.) P); "
+        same_after("fine", make, "MESS (EXTR (F ET (FORC FX -1.E17 P)) FX P) (EXTR G FY P); LIST F;", "")
+        let root = "build/persist/fine"
+        assert run_in(root, "$LOAD MESS (EXTR (F ET (FORC FX -1.E17 P)) FX P);") == "1.00000000000000E+00"
+    }
+}
+
+test "points keep what ELIM merged and what rounding blurred" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2; DENS 0.25; A = 1. 2.; B = 1. 2.; C = (1. / 3.) 7.; T = TABLE; T . A = 'a'; T . B = 'b'; ELIM (A ET B) 1.E-6; R = (C ET A) TOUR 30. (0. 0.); "
+        let show = "MESS (NBNO (A ET B)) (T . A) (T . B) (COOR 1 A) (COOR 2 C) (COOR 1 (R POIN 1)); MESS (NBEL (DROI A C));"
+        same_after("points", make, show, "")
+        // The blur is in the file.
+        assert read("build/persist/points/s").contains("p ")
+    }
+}
+
+test "linear, quadratic and multi-part meshes, colours and sides" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 3. 0.; C = 3. 2.; D = 0. 2.; S = DALL (DROI 3 A B) (DROI 2 B C) (DROI 3 C D) (DROI 2 D A); OPTI ELEM QUA8; Q = (DROI 2 A B) TRAN 1 (0. -1.); G = S ET (DROI 2 C D) ET (MANU POI1 A) ET Q; R = COUL G ROUG; "
+        let show = "LIST 'RESU' R; MESS (MAXI (COOR 1 R)) (MINI (COOR 2 R)); MESS (NBNO G) (NBEL G) (MESU S) (MESU Q) (NBEL (COTE S 2)) (MESU (COTE S 3));"
+        same_after("meshes", make, show, "")
+    }
+}
+
+test "tables keep their keys, their sharing and their cycles" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2; P = 1. 1.; T = TABLE; T . 1 = 10; T . 'mot' = TABLE; T . VRAI = 'oui'; X = 2.5; T . X = P; T . P = 'point'; T . 'moi' = T; T . 'mot' . 'retour' = T; U = T . 'mot'; "
+        let show = "MESS (DIME T) (T . 1) (T . VRAI) (T . X EGA P) (T . P) (T . 'moi' . 'moi' . 1) (U . 'retour' . 1); U . 'x' = 5; MESS (T . 'mot' . 'x'); OUBL U 'x';"
+        same_after("tables", make, show, "")
+    }
+}
+
+const BEAM: str = "OPTI DIME 2 ELEM SEG2; P1 = 0. 0.; P2 = 2. 0.; L = DROI 10 P1 P2; MO = MODE L MECANIQUE ELASTIQUE ISOTROPE POUT; MA = (MATE MO YOUN 210.E9 NU 0.3) ET (CARA MO SECT 0.01 INRY 8.E-6 INRZ 8.E-6 TORS 1.6E-5); F = FORC FY 1000. P2; CL = BLOQ DEPL ROTA P1; U = RESO ((RIGI MO MA) ET CL) F; SIG1 = SIGM MO MA U; EV = EVOL 'MANU' 'T' (PROG 0. 1. 2.) 'F' (PROG 0. (1. / 3.) 1.); T = TABLE; T . MODELE = MO; T . CARACTERISTIQUES = MA; "
+
+test "a saved model, fields and curve give the same results in a new run" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("beam")
+        let show = "V = RESO ((RIGI (T . MODELE) (T . CARACTERISTIQUES)) ET (BLOQ DEPL ROTA P1)) F; MESS (EXTR V UY P2) (MAXI U) (MESU L) (EXTR (SIGM MO MA V) MOMZ 1 1 1) (EXTR SIG1 MOMZ 1 1 1) (IPOL 0.5 EV);"
+        let first = run_in(root, "$BEAM $SAVE SAUV P1 L MO MA F U SIG1 EV T P2; $show")
+        assert first.starts_with("1.58730158730")
+        let second = run_in(root, "$LOAD $show OPTI 'SAUV' 't'; SAUV P1 L MO MA F U SIG1 EV T P2;")
+        assert second == first
+        assert read("$root/t") == read("$root/s")
+    }
+}
+
+test "plasticity: a traction curve comes back with its material" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; S = (DROI 1 A B) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; E = MATE M YOUN 200.E9 NU 0.3 TRAC (EVOL MANU (PROG 0. 0.001 0.01) (PROG 0. 200.E6 300.E6)); "
+        same_after("plastic", make, "LIST E;", "")
+    }
+}
+
+test "REST into a session that has its own points and tables collides with none" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("merge")
+        let _ = run_in(root, "OPTI DIME 2; A = 0. 0.; B = 1. 0.; L = DROI 2 A B; T = TABLE; T . A = 'sauve'; T . 1 = TABLE; T . 1 . 1 = L; $SAVE SAUV L T A;")
+        let mine = "OPTI DIME 2; P = 5. 5.; Q = 6. 5.; K = DROI 3 P Q; T0 = TABLE; T0 . P = 'ici'; T0 . 1 = TABLE; T0 . 1 . 1 = K; "
+        let show = "MESS (NBNO K) (NBNO L) (NBNO (K ET L)) (T0 . P) (T . A) (NBEL (T0 . 1 . 1)) (NBEL (T . 1 . 1)) (COOR 1 (L POIN 'FINA')) (COOR 1 (K POIN 'FINA'));"
+        assert run_in(root, "$mine $LOAD $show MESS (EXIS T P) (EXIS T0 A);") == "4 3 7 ici sauve 3 2 1.00000000000000E+00 6.00000000000000E+00\n FAUX FAUX"
+        // Twice: two copies, independent, and the second takes the names.
+        assert run_in(root, "$LOAD K1 = L; T1 = T; REST; T . 1 . 'x' = 2; MESS (NBNO (K1 ET L)) (EXIS (T1 . 1) 'x');") == "6 FAUX"
+        // The dimension of saved points may not change under them.
+        assert run_in(root, "OPTI DIME 3; $LOAD").starts_with("VALEUR REST : objets sauves en dimension 2")
+    }
+}
+
+test "what is saved, and how it is asked for" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("options")
+        let one = "X = 1; "
+        for options in ["OPTI 'SAUV' 'FORM' 'f';", "OPTI 'SAUV' 'f' 'FORMAT';", "OPTI SAUV 'FORMAT' 'f';", "OPTI 'SAUV' 'f'; OPTI 'ECHO' 0;"] {
+            assert run_in(root, "$one $options SAUV 'FORM' X; OPTI 'REST' 'f' 'FORM'; REST 'FORMAT'; MESS X;") == "1"
+        }
+        assert run_in(root, "$one OPTI 'SAUV' 'formation'; SAUV FORM; OPTI 'REST' 'FORMAT' 'formation'; REST; MESS X;") == "1"
+        assert read("$root/formation") != "(absent)"
+        assert run_in(root, "OPTI 'SAUV' 'XDR';").starts_with("NON SUPPORTE SAUV/REST : format binaire")
+        assert run_in(root, "OPTI 'REST' 'f' 'BINA';").starts_with("NON SUPPORTE")
+        assert run_in(root, "$one SAUV X;") == "VALEUR SAUV : nom de fichier absent (OPTI 'SAUV' 'nom')"
+        assert run_in(root, "REST;") == "VALEUR REST : nom de fichier absent (OPTI 'REST' 'nom')"
+        assert run_in(root, "$SAVE SAUV ZZZ;") == "VALEUR SAUV : l'objet ZZZ n'existe pas"
+        assert run_in(root, "$one $SAVE SAUV 'X';").starts_with("TYPE SAUV : nom d'objet attendu")
+        assert run_in(root, "$one $SAVE SAUV (X + 1);").starts_with("TYPE SAUV : seuls des objets nommes")
+        assert run_in(root, "OPTI 'REST' 'f'; REST X;").starts_with("TYPE")
+        // Only the names asked for.
+        assert run_in(root, "X = 1; Y = 2; $SAVE SAUV Y; $LOAD MESS Y (TYPE X);") == "2 ENTIER"
+        assert !read("$root/s").contains("\"X\"")
+        // An empty session saves nothing but reads back.
+        assert run_in(root, "$SAVE SAUV; $LOAD MESS 'ok';") == "ok"
+    }
+}
+
+test "objects the format does not hold are refused by name, or left out" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("unsupported")
+        let stiff = "$BAR K = BLOQ UX B; T = TABLE; T . 1 = K; "
+        for name in ["K", "T"] {
+            assert run_in(root, "$stiff $SAVE SAUV L $name;") == "NON SUPPORTE SAUV : l'objet $name contient un RIGIDITE, que le format GIBIANE-BLOOD-SAUV-V1 ne garde pas"
+        }
+        assert read("$root/s") == "(absent)"
+        assert run_in(root, "$stiff $SAVE SAUV; $LOAD MESS (NBNO L);") == "2"
+        assert !read("$root/s").contains("RIGIDITE")
+        assert !read("$root/s").contains("\"T\"")
+    }
+}
+
+priv fn save_to(out: str, name: str) -> str needs { std.sys.Fs } { play(.Some(out.clone()), "X = 1; OPTI 'SAUV' '$name'; SAUV X;") }
+
+priv fn load_from(dir: str, name: str) -> str needs { std.sys.Fs } { play(.Some(dir.clone()), "OPTI 'REST' '$name'; REST; MESS X;") }
+
+test "nothing is written or read without the directory, or outside it" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("confined")
+        let out = "$root/out"
+        assert play(.None, "X = 1; $SAVE SAUV;").starts_with("ENTREE-SORTIE SAUV : ecriture de 's' refusee, aucun repertoire de sortie")
+        assert play(.None, "$LOAD").starts_with("ENTREE-SORTIE REST : lecture de 's' refusee, aucun repertoire de donnees")
+        let good = "GIBIANE-BLOOD-SAUV-V1\nspace 0 1\npoints 0\ntables 0\nobjects 1\n\"X\" ENTIER 7 \nend\n"
+        let made = try {
+            std.sys.Fs.make_dir_all("$out/sub")?
+            std.sys.Fs.make_dir_all("$root/elsewhere")?
+            std.sys.write_text("$root/victim", good)?
+            std.sys.write_text("$out/plain", good)?
+            std.sys.Fs.symlink("../victim", "$out/link")?
+            std.sys.Fs.symlink("../elsewhere", "$out/away")?
+            std.sys.Fs.symlink("plain", "$out/inner")?
+            std.sys.Fs.link_os(std.path.OsPath.from_str("$root/victim"), std.path.OsPath.from_str("$out/hard"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert load_from(out, "plain") == "7"
+        for name in ["../victim", "sub/../../victim", "/etc/passwd"] {
+            assert save_to(out, name).starts_with("ENTREE-SORTIE SAUV : ")
+            assert load_from(out, name).starts_with("ENTREE-SORTIE REST : ")
+        }
+        for name in ["plain/", "plain/.", "sub/", "."] {
+            assert save_to(out, name).contains("ne nomme pas un fichier")
+            assert load_from(out, name).contains("ne nomme pas un fichier")
+        }
+        for name in ["link", "inner", "away/x"] {
+            assert save_to(out, name) == "ENTREE-SORTIE SAUV : lien symbolique refuse : '$name'"
+        }
+        for name in ["link", "inner"] {
+            assert load_from(out, name) == "ENTREE-SORTIE REST : lien symbolique refuse : '$name'"
+        }
+        assert load_from(out, "away/x").starts_with("ENTREE-SORTIE REST : lien symbolique refuse")
+        assert save_to(out, "hard").contains("plusieurs liens physiques")
+        assert load_from(out, "hard").contains("plusieurs liens physiques")
+        assert save_to(out, "sub").contains("pas un fichier ordinaire")
+        assert load_from(out, "sub").contains("pas un fichier ordinaire")
+        // A device stands for every file that is not regular; nothing is opened.
+        assert save_to("/dev", "null").contains("pas un fichier ordinaire")
+        assert load_from("/dev", "null").contains("pas un fichier ordinaire")
+        assert load_from(out, "absent") == "ENTREE-SORTIE REST : fichier absent du repertoire de donnees : 'absent'"
+        // Ignoring errors does not turn a refused file into a result.
+        assert play(.None, "OPTI ERRE IGNORE; $LOAD MESS 'suite';").starts_with("ENTREE-SORTIE")
+        assert read("$root/victim") == good
+        assert read("$root/elsewhere/x") == "(absent)"
+        // Links left in the package would stop `blood test` from loading it.
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+/// Runs `REST` on `content` in a session that must come out of it unchanged.
+priv fn refused(root: str, content: str) -> str needs { std.sys.Fs } {
+    put("$root/bad", content)
+    let out = run_in(root, "OPTI DIME 2 ERRE IGNORE; X = 5; P = 0. 0.; OPTI 'REST' 'bad'; REST; Q = 1. 1.; T = TABLE; MESS X P Q (TYPE Y) (TYPE Z);")
+    // The same numbers for the next point, and no name from the file.
+    assert out.ends_with("5 POINT 1 POINT 2 MOT MOT")
+    out
+}
+
+const HEAD: str = "GIBIANE-BLOOD-SAUV-V1\n"
+const ONE_POINT: str = "space 2 1\npoints 1\np 0 0 0 0 0 0 0 \n"
+
+/// A file of one object after `before`.
+priv fn file(points: str, tables: str, object: str) -> str { "$HEAD$points$tables objects 2\n\"Y\" ENTIER 1 \n\"Z\" $object \nend\n" }
+
+test "a damaged file is refused whole and changes nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("damaged")
+        let inf = "9218868437227405312"
+        let nan = "9221120237041090560"
+        let none = "tables 0\n"
+        let cases = [
+            ("", "en-tete"),
+            ("CASTEM\n\nend\n", "en-tete"),
+            ("GIBIANE-BLOOD-SAUV-V2\nspace 0 1\npoints 0\ntables 0\nobjects 0\nend\n", "en-tete"),
+            (file("space 0 1\npoints 1\np 0 0 0 0 0 0 0 \n", none, "POINT 0"), "sans dimension"),
+            (file(ONE_POINT, none, "POINT 1"), "hors limites"),
+            (file(ONE_POINT, none, "TABLE 0"), "hors limites"),
+            (file(ONE_POINT, none, "MAILLAGE \"DEFA\" 1 SEG2 2 0 9 0"), "hors limites"),
+            (file(ONE_POINT, none, "MAILLAGE \"DEFA\" 1 SEG2 1 0 0"), "incomplet"),
+            (file(ONE_POINT, none, "MAILLAGE \"DEFA\" 1 HEXA 0 0"), "inconnu"),
+            (file(ONE_POINT, none, "LISTENTI 99999999 1"), "trop court"),
+            (file(ONE_POINT, none, "ENTIER 99999999999999999999"), "entier attendu"),
+            (file(ONE_POINT, none, "ENTIER x"), "entier attendu"),
+            (file(ONE_POINT, none, "FLOTTANT $nan 0 0"), "non finie"),
+            (file(ONE_POINT, none, "FLOTTANT $inf 0 0"), "non finie"),
+            (file(ONE_POINT, none, "FLOTTANT 0 $nan 0"), "borne"),
+            (file(ONE_POINT, none, "LOGIQUE 2"), "hors limites"),
+            (file(ONE_POINT, none, "RIGIDITE 0"), "inconnu"),
+            (file(ONE_POINT, none, "MOT \"a\\q\""), "echappement"),
+            (file(ONE_POINT, none, "MOT \"open"), "chaine non terminee"),
+            (file(ONE_POINT, none, "EVOLUTIO 1 \"\" \"\" \"\" 1 0 = 0"), "courbe"),
+            (file(ONE_POINT, none, "CHPOINT 1 \"UX\" 1 0 0 0 0"), "incoherente"),
+            (file(ONE_POINT, none, "MCHAML 1 POI1 1 0 1 \"SM\" 1 1 0 0 0"), "incoherente"),
+            (file(ONE_POINT, none, "MMODEL 1 POI1 1 0 9 2 1 0 0"), "hors limites"),
+            (file("space 2 1\npoints 1\na 0 \n", none, "POINT 0"), "hors limites"),
+            (file("space 2 1\npoints 3\np 0 0 0 0 0 0 0 \na 0 \na 1 \n", none, "POINT 0"), "alias"),
+            (file("space 2 1\npoints 1\np $nan 0 0 0 0 0 0 \n", none, "POINT 0"), "non finie"),
+            (file(ONE_POINT, "tables 1\n2\nENTIER 1 ENTIER 1 \nENTIER 1 ENTIER 2 \n", "TABLE 0"), "repete"),
+            (file(ONE_POINT, "tables 1\n1\nENTIER 1 TABLE 1 \n", "TABLE 0"), "hors limites"),
+            (file(ONE_POINT, "tables 1\n1\nMAILLAGE \"DEFA\" 0 0 ENTIER 1 \n", "TABLE 0"), "indice de table"),
+            ("$HEAD${ONE_POINT}tables 0\nobjects 2\n\"Y\" ENTIER 1 \n\"Y\" ENTIER 2 \nend\n", "repete"),
+            ("$HEAD${ONE_POINT}tables 0\nobjects 1\n\"Y\" ENTIER 1 \n\"Z\" ENTIER 2 \nend\n", "'end' attendu"),
+            ("$HEAD${ONE_POINT}tables 0\nobjects 0\nend\nplus\nend\n", "apres 'end'"),
+        ]
+        for (content, why) in cases {
+            let out = refused(root, content)
+            assert out.starts_with("***** ERREUR [VALEUR] ligne:1 : REST : ")
+            assert out.contains(why)
+        }
+        let bytes = std.bytes.of_str(file(ONE_POINT, none, "MOT \"?\""))
+        for i in 0..bytes.len() { if bytes[i] == '?' { bytes[i] = 255 } }
+        let wrote = try {
+            std.sys.Fs.write("$root/bad", bytes)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert wrote
+        assert run_in(root, "OPTI 'REST' 'bad'; REST;") == "VALEUR REST : fichier invalide : UTF-8 attendu"
+    }
+}
+
+// Four corners of a square, then the objects under test.
+const SQUARE: str = "space 2 1\npoints 4\np 0 0 0 0 0 0 0 \np 4607182418800017408 0 0 0 0 0 0 \np 4607182418800017408 4607182418800017408 0 0 0 0 0 \np 0 4607182418800017408 0 0 0 0 0 \n"
+
+test "a model MODE could not build is refused and changes nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("model")
+        // shape and points, then law, dimension, mode, plastic, orthotropic.
+        let cases = [
+            "POI1 1 0 3 2 0 0 0",                // shell on a point
+            "SEG2 2 0 1 4 2 0 0 0",              // massive element on a line
+            "QUA4 4 0 1 2 3 1 2 0 0 0",          // beam on a surface
+            "QUA4 4 0 1 2 3 2 2 0 0 0",          // Timoshenko beam on a surface
+            "QUA4 4 0 1 2 3 0 2 0 0 0",          // bar on a surface
+            "QUA4 4 0 1 2 3 3 2 0 0 0",          // shell in the plane
+            "TRI3 3 0 1 2 3 3 0 0 0",            // shell on a triangle
+            "SEG2 2 0 1 1 1 0 0 0",              // beam in one dimension
+            "QUA4 4 0 1 2 3 4 3 0 0 0",          // surface as a 3D massive
+            "QUA4 4 0 1 2 3 4 0 0 0 0",          // no dimension
+            "TET4 4 0 1 2 3 5 2 0 0 0",          // volume conducting in the plane
+            "QUA4 4 0 1 2 3 6 2 0 0 0",          // convection through a surface
+            "SEG2 2 0 1 0 2 2 0 0",              // bar in revolution
+            "QUA4 4 0 1 2 3 4 3 2 0 0",          // revolution in 3D
+            "SEG2 2 0 1 1 2 0 1 0",              // plastic beam
+            "QUA4 4 0 1 2 3 5 2 0 1 0",          // plastic conduction
+            "SEG2 2 0 1 0 2 0 0 1",              // orthotropic bar
+            "QUA4 4 0 1 2 3 4 2 0 1 1",          // orthotropic and plastic
+            "QUA4 0 4 2 0 0 0",                  // no element
+        ]
+        for zone in cases {
+            let out = refused(root, file(SQUARE, "tables 0\n", "MMODEL 1 $zone"))
+            assert out.contains("MMODEL : elements ")
+        }
+        // Its neighbours that MODE builds are read.
+        for zone in ["QUA4 4 0 1 2 3 4 2 0 1 0", "QUA4 4 0 1 2 3 3 3 0 0 0", "SEG2 2 0 1 0 2 0 1 0", "SEG2 2 0 1 1 2 0 0 0", "POI1 1 0 6 1 0 0 0"] {
+            put("$root/good", "$HEAD${SQUARE}tables 0\nobjects 1\n\"M\" MMODEL 1 $zone \nend\n")
+            assert run_in(root, "OPTI 'REST' 'good'; REST; MESS (TYPE M);") == "MMODEL"
+        }
+        let axis = "space 3 2\npoints 0\n"
+        assert refused(root, file(axis, "tables 0\n", "ENTIER 1")).contains("MODE AXIS demande la dimension 2")
+    }
+}
+
+test "a CHPOINT whose real is not its exact value is refused and changes nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("twofold")
+        let one = "4607182418800017408"
+        let two = "4611686018427387904"
+        let inf = "9218868437227405312"
+        // Value 0, then 2, beside an exact 1.
+        for value in ["0", two] {
+            let part = "CHPOINT 1 \"FX\" 1 0 1 $value 1 1 $one 0 0 0 $inf $inf 0"
+            assert refused(root, file(ONE_POINT, "tables 0\n", part)).contains("forme exacte")
+        }
+        put("$root/good", "$HEAD${ONE_POINT}tables 0\nobjects 1\n\"F\" CHPOINT 1 \"FX\" 1 0 1 $one 1 1 $one 0 0 0 $inf $inf 0 \nend\n")
+        assert run_in(root, "OPTI 'REST' 'good'; REST; MESS (MAXI (F ET F));") == "2.00000000000000E+00"
+    }
+}
+
+test "element values that do not fit their support, and unsorted curves, are refused" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("support")
+        let one = "4607182418800017408"
+        // points, support (constant, Gauss, nodes), values.
+        for zone in ["2 0 2 0 0 ", "7 1 7 0 0 0 0 0 0 0 ", "2 1 2 0 0 ", "1 2 1 0 "] {
+            let out = refused(root, file(SQUARE, "tables 0\n", "MCHAML 1 QUA4 4 0 1 2 3 1 \"A\" $zone 0 0"))
+            assert out.contains("MCHAML : zone incoherente")
+        }
+        let curve = "EVOLUTIO 1 \"\" \"\" \"\" 3 0 = $one = 0 = 3 0 = 0 = 0 ="
+        assert refused(root, file(ONE_POINT, "tables 0\n", curve)).contains("non ordonnees")
+    }
+}
+
+test "a file cut anywhere is refused" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("cut")
+        let _ = run_in(root, "OPTI DIME 2; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; T = TABLE; T . 'a b' = L; F = FORC FX 1. B; X = 0.5; $SAVE SAUV;")
+        let whole = read("$root/s")
+        assert whole.len() > 200
+        for n in 0..whole.len() {
+            if !whole.is_char_boundary(n) { continue }
+            put("$root/cut", whole[0..n].clone())
+            assert run_in(root, "OPTI 'REST' 'cut'; REST;").starts_with("VALEUR REST : ")
+        }
+    }
+}
+
+test "points keep where their doubt comes from" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2; X = (1. - 0.1) - 0.9; A = X 0.; B = 1. 0.; C = X X; D = 1. 0.;"
+        let show = "L = MANU 'SEG2' A B; M = MANU 'SEG2' C D; F = MANU 'CHPO' (MANU 'POI1' A B C D) 'SCAL' (PROG 0. 1.E18 1. 1.E18); Q = 0. 0.; G = INT_COMP (L ET M) F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+        let root = fresh("origins")
+        let first = run_in(root, "$make $SAVE SAUV; $show")
+        let second = run_in(root, "$LOAD $show")
+        assert first.contains("valeurs differentes")
+        assert second.contains("valeurs differentes")
+    }
+}
+
+/// One point whose x is off by `off`, of which its origin says `told` and `terms`.
+priv fn lineage(off: str, told: str, terms: str) -> str {
+    file("space 2 1\npoints 1\nq 0 0 0 $off 0 0 0 $told 0 0 $terms 0 0 \n", "tables 0\n", "POINT 0")
+}
+
+test "a malformed origin is refused, changes nothing and takes no tag" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        let root = fresh("lineage")
+        // A doubt, twice it, and the reals that are not numbers or not finite.
+        let d = "4363988046127772729"
+        let twice = "4368491645755143225"
+        let nan = "9221120237041090560"
+        let inf = "9218868437227405312"
+        // The smallest real, the smallest normal one and the largest.
+        let least = "1"
+        let normal = "4503599627370496"
+        let most = "9218868437227405311"
+        let cases = [
+            (lineage(d, d, "1 0 $d"), "etiquette 0 hors limites"),
+            (lineage(d, d, "1 99999999 $d"), "hors limites"),
+            (lineage(d, d, "1 9223372036854775808 $d"), "hors limites"),
+            (lineage(d, twice, "2 1 $d 1 $d"), "etiquette repetee"),
+            (lineage(d, d, "1 1 $nan"), "non finie"),
+            (lineage(d, d, "1 1 $inf"), "non finie"),
+            (lineage(d, d, "1 1 0"), "amplitude nulle"),
+            (lineage(d, d, "1 1 $twice"), "plus grandes"),
+            (lineage(d, d, "2 1 $d 2 $d"), "plus grandes"),
+            (lineage("0", d, "1 1 $d"), "coordonnee exacte"),
+            // A bound of zero explains no amplitude, however small.
+            (lineage("0", "0", "1 1 $least"), "plus grandes"),
+            (lineage("0", "0", "1 1 $normal"), "plus grandes"),
+            (lineage(d, "0", "1 1 $least"), "plus grandes"),
+            (lineage(least, least, "1 1 $normal"), "plus grandes"),
+            // Their sum overflows, as would the largest bound widened by a margin.
+            (lineage(most, most, "2 1 $most 2 $most"), "plus grandes"),
+            (lineage(inf, inf, "2 1 $most 2 $most"), "plus grandes"),
+            // A count of two with one term takes the next word for a tag.
+            (lineage(d, d, "2 1 $d"), "etiquette 0 hors limites"),
+            (file(ONE_POINT, "tables 0\n", "FLOTTANT 0 $d 2 0"), "etiquette 0 hors limites"),
+            (file(ONE_POINT, "tables 0\n", "FLOTTANT 0 0 2 1"), "FLOTTANT exact"),
+        ]
+        for (content, why) in cases {
+            let out = refused(root, content)
+            if !out.contains(why) { dbg(out.clone()); }
+            assert out.contains(why)
+            let m = run.Machine.new()
+            m.data_dir = .Some(root.clone())
+            let held = try {
+                m.run(syntax.parse("OPTI DIME 2; A = (1. / 3.) 0.; OPTI 'REST' 'bad';")?)?
+                true
+            } catch { _ => false }
+            assert held
+            let (tag, points) = (m.geo.next_tag(), m.geo.coords.len())
+            let rest = try {
+                m.run(syntax.parse("REST;")?)?
+                true
+            } catch { _ => false }
+            assert !rest
+            assert m.geo.next_tag() == tag && m.geo.coords.len() == points
+        }
+        // A sound file is read, and takes one tag.
+        for good in [lineage(d, d, "1 1 $d"), lineage(d, twice, "2 1 $d 2 $d"), lineage(most, most, "1 1 $most"), lineage("0", "0", "0")] {
+            put("$root/bad", good)
+            let m = run.Machine.new()
+            m.data_dir = .Some(root.clone())
+            let before = m.geo.next_tag()
+            let rest = try {
+                m.run(syntax.parse("OPTI 'REST' 'bad'; REST;")?)?
+                true
+            } catch { _ => false }
+            assert rest
+            assert m.geo.next_tag() != before
+        }
+    }
+}
+
+test "unknowns that cancel are not held, and SAUV writes what REST reads" {
+    provide { std.sys.SystemFs } {
+        let make = "OPTI DIME 2; X = (1. - 0.1) - 0.9; A = X 1.; B = A - A; C = A PLUS A; D = C MOIN A; E = A * 0.; F = A TOUR 90. (0. 0.);"
+        same_after("cancelled", make, "MESS (COOR 1 B) (COOR 1 D) (COOR 1 E) (COOR 1 F);", "")
+    }
+}
+
+test "a doubt among the smallest reals is written and read back" {
+    provide { std.sys.SystemFs } {
+        // Each amplitude rounds up to a whole step, their sum's bound does not.
+        let make = "OPTI DIME 2; A = (1. / 3.) 0.; B = (1. / 3.) 0.; D = (A PLUS B) * 2.E-307;"
+        same_after("least", make, "MESS (COOR 1 D);", "")
+        assert run_in("build/persist/least", "$LOAD MESS (COOR 1 D);") == "1.33333333333333E-307"
+        // Several unknowns are read in another order than they were minted in, so
+        // the file written again is compared through what it reads as.
+        let show = "MESS (COOR 1 D) (COOR 2 D) (COOR 1 F) (COOR 2 F);"
+        for scale in ["2.E-307", "1.E-308", "1.E-323", "5.E-324"] {
+            let root = fresh("least_sums")
+            let make = "OPTI DIME 2; A = (1. / 3.) (1. / 7.); B = (1. / 3.) (1. / 9.); C = (1. / 7.) (1. / 3.); S = (((A PLUS B) PLUS C) PLUS A) PLUS B; D = S * $scale; E = D TOUR 30. (0. 0.); F = (D PLUS E) PLUS (E * (1. / 3.));"
+            let first = run_in(root, "$make $SAVE SAUV; $show")
+            assert read("$root/s").contains("\nq ")
+            assert run_in(root, "$LOAD $show OPTI 'SAUV' 't'; SAUV;") == first
+            assert run_in(root, "OPTI 'REST' 't'; REST; $show") == first
+        }
+    }
+}
+
+/// A point times or over a number, saved and read back.
+priv fn scaled_point_read(name: str, scaled: str, shown: str) needs { std.sys.Fs } {
+    same_after(name, "OPTI DIME 2; A = 0.5 0.; D = A $scaled;", "MESS (COOR 1 D);", "")
+    assert run_in("build/persist/$name", "$LOAD MESS (COOR 1 D);") == shown
+}
+
+test "a huge factor is applied once to the doubt of a point" {
+    provide { std.sys.SystemFs } { scaled_point_read("times", "* 1.E307", "5.00000000000000E+306") }
+}
+
+test "a tiny divisor is not squared for the doubt of a point" {
+    provide { std.sys.SystemFs } { scaled_point_read("over", "/ 1.E-200", "5.00000000000000E+199") }
+}

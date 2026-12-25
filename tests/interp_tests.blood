@@ -1,0 +1,773 @@
+/// `INT_COMP`: a CHPOINT read on the nodes of another mesh.
+namespace interp_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn refused(src: str, why: str) -> bool {
+    let out = play(src)
+    out.starts_with("VALEUR INT_COMP") && out.contains(why)
+}
+
+/// The numbers a script prints.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let text = play(src).replace("\n", " ")
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        out.push(try { std.num.parse_f64(word)? } catch { _ => std.f64.INFINITY })
+    }
+    out
+}
+
+priv fn agree(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if !((got[i] - want[i]).abs() <= 1.0e-12) { return false }
+    }
+    true
+}
+
+/// `1 + 2x + 3y + 5z` on the mesh `S`, read at the points `Q` and `R`.
+const AFFINE3: str = "F = ((COOR S 1) * 2.) + ((COOR S 2) * 3.) + ((COOR S 3) * 5.) + (MANU 'CHPO' S 'SCAL' 1.); T = (MANU 'POI1' Q) ET (MANU 'POI1' R); G = INT_COMP S F T; MESS (EXTR G 'SCAL' Q); MESS (EXTR G 'SCAL' R);"
+/// `1 + 2x + 3y`.
+const AFFINE2: str = "F = ((COOR S 1) * 2.) + ((COOR S 2) * 3.) + (MANU 'CHPO' S 'SCAL' 1.); T = (MANU 'POI1' Q) ET (MANU 'POI1' R); G = INT_COMP S F T; MESS (EXTR G 'SCAL' Q); MESS (EXTR G 'SCAL' R);"
+
+test "an affine field is read back on lines, triangles and quadrangles of the plane" {
+    for elem in ["SEG2", "SEG3"] {
+        let src = "OPTI DIME 2 ELEM $elem; A = 0. 0.; B = 4. 2.; S = DROI 2 A B; Q = 1. 0.5; R = 3.4 1.7; $AFFINE2"
+        assert agree(numbers(src), [4.5, 12.9])
+    }
+    // A skewed quadrangle, and its quadratic form.
+    for elem in ["TRI3", "TRI6", "QUA4", "QUA8"] {
+        let src = "OPTI DIME 2 ELEM $elem; A = 0. 0.; B = 4. 0.5; C = 5. 3.; D = -0.5 2.; S = DALL (DROI 2 A B) (DROI 2 B C) (DROI 2 C D) (DROI 2 D A); Q = 1. 1.; R = 3.7 1.9; $AFFINE2"
+        assert agree(numbers(src), [6.0, 14.1])
+    }
+}
+
+test "an affine field is read back in tetrahedra, prisms and bricks" {
+    let box = "A = 0. 0. 0.; B = 2. 0.2 0.; L = DROI 2 A B; S = L TRAN 2 (0.3 2. 0.); V = S VOLU 2 'TRAN' (0.1 0.2 2.);"
+    let read = "S = V; Q = 1.1 1. 1.; R = 0.4 0.3 0.2; $AFFINE3"
+    for elem in ["QUA4", "QUA8", "TRI3", "TRI6"] {
+        assert agree(numbers("OPTI DIME 3 ELEM $elem; $box $read"), [11.2, 3.7])
+    }
+    let tet = "OPTI DIME 3 ELEM TET4; A = 0. 0. 0.; B = 2. 0. 0.; C = 0. 2. 0.; D = 0.3 0.2 2.; S = MANU 'TET4' A B C D;"
+    let at = "Q = 0.5 0.4 0.3; R = 0.1 1.2 0.2; $AFFINE3"
+    assert agree(numbers("$tet $at"), [4.7, 5.8])
+    assert agree(numbers("$tet S = CHAN 'QUADRATIQUE' S; $at"), [4.7, 5.8])
+}
+
+test "a quadratic field is exact on quadratic elements" {
+    let src = "OPTI DIME 2 ELEM SEG3; A = 0. 0.; B = 4. 0.; S = DROI 2 A B; F = MANU 'CHPO' S 'SCAL' (PROG 0. 1. 4. 9. 16.); Q = 0.5 0.; R = 3. 0.; T = (MANU 'POI1' Q) ET (MANU 'POI1' R); G = INT_COMP S F T; MESS (EXTR G 'SCAL' Q); MESS (EXTR G 'SCAL' R);"
+    assert agree(numbers(src), [0.25, 9.0])
+}
+
+/// A surface inclined in space, z = 1 + x/2 + y/4.
+const SLOPE: str = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 1.; B = 4. 0. 3.; C = 4. 4. 4.; D = 0. 4. 2.; S = DALL (DROI 4 A B) (DROI 4 B C) (DROI 4 C D) (DROI 4 D A);"
+
+test "dimension 2 reads a surface of space along z" {
+    let src = "$SLOPE F = COOR S 3; OPTI DIME 2; Q = 1.3 2.7; R = 4. 4.; T = (MANU 'POI1' Q) ET (MANU 'POI1' R); G = INT_COMP S F T; MESS (EXTR G 'SCAL' Q); MESS (EXTR G 'SCAL' R);"
+    assert agree(numbers(src), [2.325, 4.0])
+}
+
+test "dimension 3 reads only the points that lie on the surface" {
+    let on = "$SLOPE Q = 1. 2. 2.; R = 3. 1. 2.75; $AFFINE3"
+    assert agree(numbers(on), [19.0, 23.75])
+    assert refused("$SLOPE Q = 1. 2. 2.5; R = 3. 1. 2.75; $AFFINE3", "hors de GEO1")
+}
+
+test "the order of the nodes and of the elements does not count" {
+    let points = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; C = 2.5 1.5; D = 0. 1.; E = 4. 0.; H = 4. 2.;"
+    let values = "M = A ET B ET C ET D; F = MANU 'CHPO' (MANU 'POI1' A B C D E H) 'SCAL' (PROG 1. 7. -2. 4. 3. 9.);"
+    let meshes = ["S = (MANU 'QUA4' A B C D) ET (MANU 'QUA4' B E H C);", "S = (MANU 'QUA4' C H E B) ET (MANU 'QUA4' D C B A);", "S = (MANU 'QUA4' H C B E) ET (MANU 'QUA4' C D A B);"]
+    let read = "Q = 1.2 0.6; R = 2.25 0.75; T = (MANU 'POI1' Q) ET (MANU 'POI1' R); G = INT_COMP S F T; MESS (EXTR G 'SCAL' Q); MESS (EXTR G 'SCAL' R);"
+    let first = numbers("$points F = MANU 'CHPO' (MANU 'POI1' A B C D E H) 'SCAL' (PROG 1. 7. -2. 4. 3. 9.); ${meshes[0]} $read")
+    assert first.len() == 2
+    // Halfway along the shared edge BC.
+    assert agree([first[1]], [2.5])
+    for mesh in meshes {
+        assert agree(numbers("$points F = MANU 'CHPO' (MANU 'POI1' A B C D E H) 'SCAL' (PROG 1. 7. -2. 4. 3. 9.); $mesh $read"), first)
+    }
+}
+
+/// Two unit squares side by side, each with its own nodes on the shared edge.
+const TWINS: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; B2 = 1. 0.; C2 = 1. 1.; E = 2. 0.; H = 2. 1.; S = (MANU 'QUA4' A B C D) ET (MANU 'QUA4' B2 E H C2); N = MANU 'POI1' A B C D B2 E H C2;"
+const ASK: str = "Q = 1. 0.5; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+
+test "merged nodes must agree, as for REDU" {
+    assert agree(numbers("$TWINS F = MANU 'CHPO' N 'SCAL' (PROG 0. 2. 4. 0. 2. 0. 0. 4.); ELIM 1.E-6 S; $ASK"), [3.0])
+    assert play("$TWINS F = MANU 'CHPO' N 'SCAL' (PROG 0. 2. 4. 0. 5. 0. 0. 4.); ELIM 1.E-6 S; $ASK").starts_with("VALEUR INT_COMP : valeurs differentes de 'SCAL'")
+}
+
+test "superposed elements that disagree are refused in either order" {
+    // Without ELIM the two edges are superposed: equal values pass.
+    assert agree(numbers("$TWINS F = MANU 'CHPO' N 'SCAL' (PROG 0. 2. 4. 0. 2. 0. 0. 4.); $ASK"), [3.0])
+    let values = "F = MANU 'CHPO' N 'SCAL' (PROG 0. 2. 4. 0. 5. 0. 0. 4.);"
+    assert refused("$TWINS $values $ASK", "elements superposes")
+    assert refused("$TWINS $values S = (MANU 'QUA4' B2 E H C2) ET (MANU 'QUA4' A B C D); $ASK", "elements superposes")
+    // A tiny difference between constants is one all the same.
+    let near = "F = MANU 'CHPO' N 'SCAL' (PROG 1. 1. 1. 1. 1.000000001 1.000000001 1.000000001 1.000000001);"
+    assert refused("$TWINS $near $ASK", "elements superposes")
+}
+
+test "each component is read, on the nodes of GEO2 once each" {
+    let src = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; C = 2. 2.; D = 0. 2.; S = MANU 'QUA4' A B C D; F = MANU 'CHPO' S 2 'UX' (PROG 0. 2. 2. 0.) 'UY' (PROG 0. 0. 4. 4.); Q = 0.5 1.5; R = 0.5 1.5; T = (MANU 'POI1' Q) ET (MANU 'POI1' R); ELIM 1.E-9 T; G = INT_COMP S F T; MESS (NBNO (EXTR G 'MAIL')); MESS (EXTR G 'UX' R); MESS (EXTR G 'UY' R);"
+    assert agree(numbers(src), [1.0, 0.5, 3.0])
+}
+
+const SQUARE: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; S = MANU 'QUA4' A B C D; F = COOR S 1; Q = 0.5 0.5; T = MANU 'POI1' Q;"
+
+test "what cannot be read is refused whole" {
+    assert refused("$SQUARE R = 1.001 0.5; G = INT_COMP S F (T ET (MANU 'POI1' R));", "hors de GEO1")
+    assert refused("$SQUARE S2 = MANU 'QUA4' A C B D; G = INT_COMP S2 F T;", "degenere")
+    assert refused("$SQUARE E = 2. 0.; S2 = MANU 'TRI3' A B E; G = INT_COMP S2 (COOR S2 1) T;", "degenere")
+    assert refused("$SQUARE H = 0.8 0.1; S2 = MANU 'QUA4' A B H D; G = INT_COMP S2 (COOR S2 1) T;", "retourne")
+    assert refused("$SQUARE E = 2. 0.; H = 2. 1.; S2 = MANU 'QUA4' B E H C; G = INT_COMP (S ET S2) F T;", "absente du noeud")
+    assert refused("$SQUARE V = VIDE 'MAILLAGE'; G = INT_COMP V F T;", "GEO1 est vide")
+    assert refused("$SQUARE V = VIDE 'MAILLAGE'; G = INT_COMP S F V;", "GEO2 est vide")
+    assert play("$SQUARE G = INT_COMP T F S;").starts_with("TYPE INT_COMP : GEO1 porte des elements POI1")
+    assert play("$SQUARE G = INT_COMP S 1. T;").starts_with("TYPE")
+    assert play("$SQUARE G = INT_COMP S F T 'NOOP';").starts_with("TYPE")
+    // A solid has no extent in the plane.
+    let solid = "OPTI DIME 3; P = 0. 0. 1.; V = MANU 'TET4' A B C P; K = COOR V 1; OPTI DIME 2; G = INT_COMP V K T;"
+    assert refused("OPTI DIME 3 ELEM TET4; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; T = MANU 'POI1' A; $solid", "en dimension 2")
+}
+
+/// A unit segment from the origin and its middle, with `values` at its ends.
+priv fn segment(end: mesh.Vec3, doubt: mesh.Vec3) -> (mesh.Geometry, mesh.Mesh, mesh.Mesh) {
+    let g = mesh.Geometry.new()
+    let a = g.add(mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0)
+    let b = g.add_blurred(end, 0.0, doubt)
+    let m = g.add(mesh.Vec3 { x: 0.5, y: 0.0, z: 0.0 }, 0.0)
+    (g, mesh.of_part(.Seg2, [a, b]), mesh.of_part(.Poi1, [m]))
+}
+
+priv fn field(values: Vec<f64>, slips: Vec<f64>) -> fem.NodalField {
+    fem.NodalField { parts: [fem.NodalPart { comp: "SCAL", nodes: [0, 1], values: values.clone(), slips: slips.clone() }] }
+}
+
+/// The value at the middle and how far it may be, or the refusal.
+priv fn middle(end: mesh.Vec3, doubt: mesh.Vec3, values: Vec<f64>, slips: Vec<f64>) -> (f64, f64) {
+    let (g, source, target) = segment(end, doubt)
+    try {
+        let out = fem.int_comp(g, 1, source, field(values, slips), target)?
+        let n = out.parts[0].number(0)
+        (n.x, n.gap())
+    } catch {
+        _ => (std.f64.INFINITY, std.f64.INFINITY),
+    }
+}
+
+test "doubt of values and of coordinates is carried" {
+    let one = mesh.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let none = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let (x, gap) = middle(one, none, [2.0, 4.0], [])
+    assert x == 3.0 && gap < 1.0e-13
+    // Half of each doubt of the values.
+    let (x, gap) = middle(one, none, [2.0, 4.0], [1.0e-3, 3.0e-3])
+    assert x == 3.0 && (gap - 2.0e-3).abs() < 1.0e-12
+    // Half the doubt of the end, times the slope 2.
+    let (_, gap) = middle(one, mesh.Vec3 { x: 1.0e-4, y: 0.0, z: 0.0 }, [2.0, 4.0], [])
+    assert (gap - 1.0e-4).abs() < 1.0e-12
+    // A constant has no slope: the places do not matter.
+    let (x, gap) = middle(one, mesh.Vec3 { x: 1.0e-4, y: 0.0, z: 0.0 }, [2.0, 2.0], [])
+    assert x == 2.0 && gap == 0.0
+}
+
+test "non-finite coordinates and values are refused" {
+    let one = mesh.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let none = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let endless = mesh.Vec3 { x: std.f64.INFINITY, y: 0.0, z: 0.0 }
+    let (x, _) = middle(endless, none, [2.0, 4.0], [])
+    assert x == std.f64.INFINITY
+    let (x, _) = middle(one, none, [2.0, std.f64.INFINITY], [])
+    assert x == std.f64.INFINITY
+    let (x, _) = middle(one, none, [2.0, 4.0], [std.f64.INFINITY, 0.0])
+    assert x == std.f64.INFINITY
+}
+
+test "POIN with two numbers is a point of an element" {
+    let src = "OPTI DIME 2 ELEM QUA4; L = DROI 2 (0. 0.) (2. 0.); S = L TRAN 1 (0. 1.); P = S POIN 2 2; MESS (COOR 1 P) (COOR 2 P);"
+    assert agree(numbers(src), [2.0, 0.0])
+    assert play("OPTI DIME 2 ELEM QUA4; L = DROI 2 (0. 0.) (2. 0.); S = L TRAN 1 (0. 1.); P = S POIN 1 3;").starts_with("VALEUR")
+    assert play("OPTI DIME 2 ELEM QUA4; L = DROI 2 (0. 0.) (2. 0.); S = L TRAN 1 (0. 1.); P = S POIN 5 1;").starts_with("VALEUR")
+}
+
+test "a point apart from a node is interpolated, however long the element" {
+    let line = "OPTI DIME 2; S = MANU 'SEG2' (0. 0.) (1.E12 0.); F = COOR S 1;"
+    let back = "OPTI DIME 2; S = MANU 'SEG2' (1.E12 0.) (0. 0.); F = COOR S 1;"
+    let at = "Q = 1. 0.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    assert agree(numbers("$line $at"), [1.0])
+    assert agree(numbers("$back $at"), [1.0])
+    // The very place of a node is that node.
+    assert agree(numbers("$line Q = 0. 0.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"), [0.0])
+}
+
+test "a conflict is not hidden by how much the field varies elsewhere" {
+    let edges = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 0. 0.; D = 1. 0.; L = MANU 'SEG2' A B; M = MANU 'SEG2' C D;"
+    let read = "F = MANU 'CHPO' (MANU 'POI1' A B C D) 'SCAL' (PROG 0. 1.E9 1. 1.E9); Q = 0. 0.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    for order in ["L ET M", "M ET L"] {
+        assert refused("$edges S = $order; $read", "elements superposes")
+    }
+    // Away from the nodes too.
+    let half = "F = MANU 'CHPO' (MANU 'POI1' A B C D) 'SCAL' (PROG 0. 1.E9 1. 1.E9); Q = 0.5 0.; G = INT_COMP (L ET M) F (MANU 'POI1' Q);"
+    assert refused("$edges $half", "elements superposes")
+    // Two elements that say the same there agree to their rounding.
+    let same = "F = MANU 'CHPO' (MANU 'POI1' A B C D) 'SCAL' (PROG 0. 1.E9 0. 1.E9); Q = 0.3 0.; G = INT_COMP (L ET M) F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    let got = numbers("$edges $same")
+    assert got.len() == 1 && (got[0] - 3.0e8).abs() < 1.0e-6
+}
+
+test "curves and surfaces of a larger space that fold are refused" {
+    let values = "F = MANU 'CHPO' S 'SCAL' (PROG 0. 1. 2.); Q = 1. 0.; G = INT_COMP S F (MANU 'POI1' Q);"
+    assert refused("OPTI DIME 2; S = MANU 'SEG3' (0. 0.) (1.5 0.) (1. 0.); $values", "retourne")
+    // Nearly in line, it all but turns back.
+    assert refused("OPTI DIME 2; S = MANU 'SEG3' (0. 0.) (1.5 1.E-3) (1. 0.); $values", "retourne")
+    assert refused("OPTI DIME 3; S = MANU 'SEG3' (0. 0. 0.) (1.5 0. 0.) (1. 0. 0.); F = COOR S 1; Q = 1. 0. 0.; G = INT_COMP S F (MANU 'POI1' Q);", "retourne")
+    let ask = "F = COOR S 1; Q = 0. 0. 0.; G = INT_COMP S F (MANU 'POI1' Q);"
+    // A quadrangle with an inward corner, a bowtie, and a corner folded back out of the plane.
+    for nodes in ["(0. 0. 0.) (1. 0. 0.) (0.8 0.1 0.) (0. 1. 0.)", "(0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (2. 1. 0.)", "(0. 0. 0.) (1. 0. 0.) (0.2 0.2 0.1) (0. 1. 0.)"] {
+        assert refused("OPTI DIME 3; S = MANU 'QUA4' $nodes; $ask", "retourne")
+    }
+    // A half circle and a warped quadrangle do not fold.
+    let arc = "OPTI DIME 2; S = MANU 'SEG3' (-1. 0.) (0. 1.) (1. 0.); F = COOR S 2; Q = 0. 1.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    assert agree(numbers(arc), [1.0])
+    let warped = "OPTI DIME 3; S = MANU 'QUA4' (0. 0. 0.) (1. 0. 0.) (1. 1. 0.4) (0. 1. 0.); F = COOR S 3; Q = 0.5 0.5 0.1; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    assert agree(numbers(warped), [0.1])
+}
+
+/// Every order of `0 .. n`.
+priv fn orders(n: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[]]
+    for i in 0..n {
+        let next: Vec<Vec<u64>> = []
+        for o in out {
+            for at in 0..=o.len() {
+                let longer = o.slice(0, at)
+                longer.push(i)
+                for k in at..o.len() { longer.push(o[k]) }
+                next.push(longer)
+            }
+        }
+        out = next
+    }
+    out
+}
+
+/// `1 + 2x + 3y + 5z` given on the nodes `at` of one element numbered `order`,
+/// read at `q`: the value, or nothing when `q` is refused.
+priv fn reading(shape: mesh.Shape, at: Vec<mesh.Vec3>, order: Vec<u64>, dim: u64, q: mesh.Vec3) -> Option<f64> {
+    let g = mesh.Geometry.new()
+    for p in at { let _ = g.add(p, 0.0) }
+    let t = g.add(q, 0.0)
+    let values = at.map { p => 1.0 + 2.0 * p.x + 3.0 * p.y + 5.0 * p.z }
+    let field = fem.NodalField { parts: [fem.NodalPart { comp: "SCAL", nodes: Vec.from_fn(at.len()) { i => i }, values }] }
+    try {
+        let out = fem.int_comp(g, dim, mesh.of_part(shape, order.clone()), field, mesh.of_part(.Poi1, [t]))?
+        .Some(out.parts[0].number(0).x)
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Under every numbering of one element, a point `9e-9` off its side reads the
+/// value of the nearest point `on`, and one `4e-8` off is refused.
+priv fn same_under(shape: mesh.Shape, at: Vec<mesh.Vec3>, numberings: Vec<Vec<u64>>, dim: u64, on: mesh.Vec3, out: mesh.Vec3) -> bool {
+    let want = 1.0 + 2.0 * on.x + 3.0 * on.y + 5.0 * on.z
+    for order in numberings {
+        let .Some(v) = reading(shape, at, order, dim, on.plus(out.times(9.0e-9 / out.norm()))) else { return false }
+        if !((v - want).abs() <= 1.0e-12) { return false }
+        if reading(shape, at, order, dim, on.plus(out.times(4.0e-8 / out.norm()))) is .Some(_) { return false }
+    }
+    true
+}
+
+priv fn point(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+test "a point beside an element is judged by its distance, however the nodes are numbered" {
+    let (o, x, y, z) = (point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0), point(0.0, 0.0, 1.0))
+    let below = point(0.0, -1.0, 0.0)
+    assert same_under(.Seg2, [o, x], orders(2), 2, point(0.5, 0.0, 0.0), below)
+    let triangle: Vec<mesh.Vec3> = [o, x, y]
+    assert orders(3).len() == 6
+    assert same_under(.Tri3, triangle, orders(3), 2, point(0.5, 0.0, 0.0), below)
+    assert same_under(.Tri3, triangle, orders(3), 2, point(0.5, 0.5, 0.0), point(1.0, 1.0, 0.0))
+    // A skewed quadrangle, turned and mirrored.
+    let quad: Vec<mesh.Vec3> = [o, x, point(1.6, 1.0, 0.0), point(0.6, 1.0, 0.0)]
+    let turns: Vec<Vec<u64>> = []
+    for k in 0..4u64 {
+        turns.push(Vec.from_fn(4) { i => (k + i) % 4 })
+        turns.push(Vec.from_fn(4) { i => (k + 4 - i) % 4 })
+    }
+    assert same_under(.Qua4, quad, turns, 2, point(0.5, 0.0, 0.0), below)
+    assert same_under(.Qua4, quad, turns, 2, point(1.3, 0.5, 0.0), point(1.0, -0.6, 0.0))
+    let tet: Vec<mesh.Vec3> = [o, x, y, z]
+    assert same_under(.Tet4, tet, orders(4), 3, point(0.3, 0.3, 0.0), point(0.0, 0.0, -1.0))
+    assert same_under(.Tet4, tet, orders(4), 3, point(0.25, 0.25, 0.5), point(1.0, 1.0, 1.0))
+    // Each order of the triangle, on either face first.
+    let prism: Vec<mesh.Vec3> = [o, x, y, z, point(1.0, 0.0, 1.0), point(0.0, 1.0, 1.0)]
+    let numberings: Vec<Vec<u64>> = []
+    for p in orders(3) {
+        for first in [0u64, 3] { numberings.push(Vec.from_fn(6) { i => p[i % 3] + if i < 3 { first } else { 3 - first } }) }
+    }
+    assert numberings.len() == 12
+    assert same_under(.Pri6, prism, numberings, 3, point(0.5, 0.5, 0.5), point(1.0, 1.0, 0.0))
+    // A sheared brick under the 48 symmetries of the cube.
+    let brick: Vec<mesh.Vec3> = [o, x, point(1.3, 1.0, 0.0), point(0.3, 1.0, 0.0), z, point(1.0, 0.0, 1.0), point(1.3, 1.0, 1.0), point(0.3, 1.0, 1.0)]
+    let corner: Vec<(u64, u64, u64)> = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+    let cube: Vec<Vec<u64>> = []
+    for axes in orders(3) {
+        for flip in 0..8u64 {
+            cube.push(Vec.from_fn(8) { i =>
+                let (a, b, c) = corner[i]
+                let bits: Vec<u64> = [a, b, c]
+                let to: Vec<u64> = [0, 0, 0]
+                for k in 0..3 { to[axes[k]] = (bits[k] + (flip >> k)) % 2 }
+                let at: u64 = 0
+                for n in 0..8 { if corner[n] == (to[0], to[1], to[2]) { at = n } }
+                at
+            })
+        }
+    }
+    assert cube.len() == 48
+    assert same_under(.Cub8, brick, cube, 3, point(0.6, 0.0, 0.5), below)
+}
+
+test "POIN i n reads the connectivity of the element, merged points apart" {
+    let src = "OPTI DIME 2; A = 0. 0.; B = 0. 0.; C = 2. 0.; D = 0. 1.; S = MANU 'TRI3' A B C; ELIM 1.E-6 S;"
+    assert agree(numbers("$src P = S POIN 2 1; MESS (COOR 1 P);"), [0.0])
+    assert agree(numbers("$src P = S POIN 3 1; MESS (COOR 1 P);"), [2.0])
+    assert play("$src P = S POIN 4 1;").starts_with("VALEUR")
+    assert play("$src P = S POIN 0 1;").starts_with("VALEUR")
+}
+
+/// A script that reads `COOR` number `comp` of one element of dimension `dim` at
+/// the point whose coordinates are all `q`, or `first` for the first one.
+priv fn alone(t: str, nodes: str, comp: u64, first: str, q: str) -> str {
+    let dim: u64 = if t == "SEG3" || t == "TRI6" || t == "QUA4" || t == "QUA8" { 2 } else { 3 }
+    let rest = if dim == 3 { "$q $q" } else { q }
+    "OPTI DIME $dim; S = $nodes; F = COOR S $comp; Q = $first $rest; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+}
+
+test "a small weight is kept next to a node of a huge element of every family" {
+    // 1e18 long: in reference coordinates on [-1, 1], -1 + 2e-18 is -1.
+    let huge: Vec<(str, str)> = [
+        ("SEG3", "MANU 'SEG3' (0. 0.) (5E17 0.) (1.E18 0.)"),
+        ("TRI6", "MANU 'TRI6' (0. 0.) (5E17 0.) (1.E18 0.) (5E17 5E17) (0. 1.E18) (0. 5E17)"),
+        ("QUA4", "MANU 'QUA4' (0. 0.) (1.E18 0.) (1.E18 1.E18) (0. 1.E18)"),
+        ("QUA8", "MANU 'QUA8' (0. 0.) (5E17 0.) (1.E18 0.) (1.E18 5E17) (1.E18 1.E18) (5E17 1.E18) (0. 1.E18) (0. 5E17)"),
+        ("PRI6", "MANU 'PRI6' (0. 0. 0.) (1.E18 0. 0.) (0. 1.E18 0.) (0. 0. 1.E18) (1.E18 0. 1.E18) (0. 1.E18 1.E18)"),
+        ("PR15", "MANU 'PR15' (0. 0. 0.) (5E17 0. 0.) (1.E18 0. 0.) (5E17 5E17 0.) (0. 1.E18 0.) (0. 5E17 0.) (0. 0. 5E17) (1.E18 0. 5E17) (0. 1.E18 5E17) (0. 0. 1.E18) (5E17 0. 1.E18) (1.E18 0. 1.E18) (5E17 5E17 1.E18) (0. 1.E18 1.E18) (0. 5E17 1.E18)"),
+        ("TE10", "MANU 'TE10' (0. 0. 0.) (5E17 0. 0.) (1.E18 0. 0.) (5E17 5E17 0.) (0. 1.E18 0.) (0. 5E17 0.) (0. 0. 5E17) (5E17 0. 5E17) (0. 5E17 5E17) (0. 0. 1.E18)"),
+        ("CUB8", "MANU 'CUB8' (0. 0. 0.) (1.E18 0. 0.) (1.E18 1.E18 0.) (0. 1.E18 0.) (0. 0. 1.E18) (1.E18 0. 1.E18) (1.E18 1.E18 1.E18) (0. 1.E18 1.E18)"),
+        ("CU20", "MANU 'CU20' (0. 0. 0.) (5E17 0. 0.) (1.E18 0. 0.) (1.E18 5E17 0.) (1.E18 1.E18 0.) (5E17 1.E18 0.) (0. 1.E18 0.) (0. 5E17 0.) (0. 0. 5E17) (1.E18 0. 5E17) (1.E18 1.E18 5E17) (0. 1.E18 5E17) (0. 0. 1.E18) (5E17 0. 1.E18) (1.E18 0. 1.E18) (1.E18 5E17 1.E18) (1.E18 1.E18 1.E18) (5E17 1.E18 1.E18) (0. 1.E18 1.E18) (0. 5E17 1.E18)"),
+    ]
+    for (t, nodes) in huge {
+        assert agree(numbers(alone(t, nodes, 1, "1.", "1.")), [1.0])
+        // Beside a side, far from every node.
+        let across = if t == "SEG3" { "0." } else { "1." }
+        assert agree(numbers(alone(t, nodes, 1, "1.", if t == "SEG3" { "0." } else { "2.5E17" })), [1.0])
+        if t != "SEG3" {
+            let dim: u64 = if t == "TRI6" || t == "QUA4" || t == "QUA8" { 2 } else { 3 }
+            let third = if dim == 3 { " 2.5E17" } else { "" }
+            let y = "OPTI DIME $dim; S = $nodes; F = COOR S 2; Q = 2.5E17 $across$third; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert agree(numbers(y), [1.0])
+        }
+    }
+}
+
+test "a point just outside within the tolerance reads the nearest point, never beyond" {
+    let long: Vec<(str, str)> = [
+        ("SEG3", "MANU 'SEG3' (0. 0.) (50000000000000.0 0.) (100000000000000.0 0.)"),
+        ("TRI6", "MANU 'TRI6' (0. 0.) (50000000000000.0 0.) (100000000000000.0 0.) (50000000000000.0 50000000000000.0) (0. 100000000000000.0) (0. 50000000000000.0)"),
+        ("QUA4", "MANU 'QUA4' (0. 0.) (100000000000000.0 0.) (100000000000000.0 100000000000000.0) (0. 100000000000000.0)"),
+        ("QUA8", "MANU 'QUA8' (0. 0.) (50000000000000.0 0.) (100000000000000.0 0.) (100000000000000.0 50000000000000.0) (100000000000000.0 100000000000000.0) (50000000000000.0 100000000000000.0) (0. 100000000000000.0) (0. 50000000000000.0)"),
+        ("PRI6", "MANU 'PRI6' (0. 0. 0.) (100000000000000.0 0. 0.) (0. 100000000000000.0 0.) (0. 0. 100000000000000.0) (100000000000000.0 0. 100000000000000.0) (0. 100000000000000.0 100000000000000.0)"),
+        ("PR15", "MANU 'PR15' (0. 0. 0.) (50000000000000.0 0. 0.) (100000000000000.0 0. 0.) (50000000000000.0 50000000000000.0 0.) (0. 100000000000000.0 0.) (0. 50000000000000.0 0.) (0. 0. 50000000000000.0) (100000000000000.0 0. 50000000000000.0) (0. 100000000000000.0 50000000000000.0) (0. 0. 100000000000000.0) (50000000000000.0 0. 100000000000000.0) (100000000000000.0 0. 100000000000000.0) (50000000000000.0 50000000000000.0 100000000000000.0) (0. 100000000000000.0 100000000000000.0) (0. 50000000000000.0 100000000000000.0)"),
+        ("TE10", "MANU 'TE10' (0. 0. 0.) (50000000000000.0 0. 0.) (100000000000000.0 0. 0.) (50000000000000.0 50000000000000.0 0.) (0. 100000000000000.0 0.) (0. 50000000000000.0 0.) (0. 0. 50000000000000.0) (50000000000000.0 0. 50000000000000.0) (0. 50000000000000.0 50000000000000.0) (0. 0. 100000000000000.0)"),
+        ("CUB8", "MANU 'CUB8' (0. 0. 0.) (100000000000000.0 0. 0.) (100000000000000.0 100000000000000.0 0.) (0. 100000000000000.0 0.) (0. 0. 100000000000000.0) (100000000000000.0 0. 100000000000000.0) (100000000000000.0 100000000000000.0 100000000000000.0) (0. 100000000000000.0 100000000000000.0)"),
+        ("CU20", "MANU 'CU20' (0. 0. 0.) (50000000000000.0 0. 0.) (100000000000000.0 0. 0.) (100000000000000.0 50000000000000.0 0.) (100000000000000.0 100000000000000.0 0.) (50000000000000.0 100000000000000.0 0.) (0. 100000000000000.0 0.) (0. 50000000000000.0 0.) (0. 0. 50000000000000.0) (100000000000000.0 0. 50000000000000.0) (100000000000000.0 100000000000000.0 50000000000000.0) (0. 100000000000000.0 50000000000000.0) (0. 0. 100000000000000.0) (50000000000000.0 0. 100000000000000.0) (100000000000000.0 0. 100000000000000.0) (100000000000000.0 50000000000000.0 100000000000000.0) (100000000000000.0 100000000000000.0 100000000000000.0) (50000000000000.0 100000000000000.0 100000000000000.0) (0. 100000000000000.0 100000000000000.0) (0. 50000000000000.0 100000000000000.0)"),
+    ]
+    for (t, nodes) in long {
+        let got = numbers(alone(t, nodes, 1, "-1.", if t == "SEG3" { "0." } else { "-1." }))
+        assert got.len() == 1 && got[0] == 0.0
+    }
+    for t in ["SEG2 ", "TRI3", "TET4"] {
+        let (nodes, dim) = if t == "SEG2 " { ("MANU 'SEG2' (0. 0.) (1.E14 0.)", 2u64) } else if t == "TRI3" { ("MANU 'TRI3' (0. 0.) (1.E14 0.) (0. 1.E14)", 2u64) } else { ("MANU 'TET4' (0. 0. 0.) (1.E14 0. 0.) (0. 1.E14 0.) (0. 0. 1.E14)", 3u64) }
+        let q = if dim == 3 { "-1. 1.E13 1.E13" } else if t == "TRI3" { "-1. 1.E13" } else { "-1. 0." }
+        let got = numbers("OPTI DIME $dim; S = $nodes; F = COOR S 1; Q = $q; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);")
+        assert got.len() == 1 && got[0] == 0.0
+    }
+}
+
+test "a slope does not hide a conflict that the weights resolve" {
+    let edges = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 0. 0.; D = 1. 0.; L = MANU 'SEG2' A B; M = MANU 'SEG2' C D;"
+    // 1 by L and 2 by M at 1e-16 from the origin, under a slope of 1e16.
+    let read = "F = MANU 'CHPO' (MANU 'POI1' A B C D) 'SCAL' (PROG 0. 1.E16 1. 1.E16); Q = 1.E-16 0.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+    assert agree(numbers("$edges S = L; $read"), [1.0])
+    assert agree(numbers("$edges S = M; $read"), [2.0])
+    for order in ["L ET M", "M ET L"] {
+        assert refused("$edges S = $order; $read", "elements superposes")
+    }
+    // The same next to a corner of two squares, and of two quadratic triangles.
+    for (t, a, b) in [("QUA4", "(0. 0.) (1. 0.) (1. 1.) (0. 1.)", "0. 1.E16 1.E16 0. 1. 1.E16 1.E16 1."), ("TRI6", "(0. 0.) (0.5 0.) (1. 0.) (0.5 0.5) (0. 1.) (0. 0.5)", "0. 5.E15 1.E16 5.E15 0. 0. 1. 5.E15 1.E16 5.E15 1. 1.")] {
+        let src = "OPTI DIME 2; L = MANU '$t' $a; M = MANU '$t' $a; S = L ET M; F = MANU 'CHPO' S 'SCAL' (PROG $b); Q = 1.E-16 1.E-16; G = INT_COMP S F (MANU 'POI1' Q);"
+        assert refused(src, "elements superposes")
+    }
+}
+
+test "a quadratic element folded between its samples is refused" {
+    // The first edge sends r = 0 and r = 0.65 to the same point.
+    let tri = "OPTI DIME 2; S = MANU 'TRI6' (45. 0.) (21. 0.) (157. 0.) (-59. 24.) (-275. -272.) (-35. -136.); F = MANU 'CHPO' S 'SCAL' (PROG 0. 0.5 1. 0.5 0. 0.); Q = 45. 0.; G = INT_COMP S F (MANU 'POI1' Q);"
+    assert refused(tri, "retourne")
+    // No edge turns back here: only the inside folds.
+    for nodes in ["(0.015625 0.) (0.190625 0.) (0.865625 0.) (-0.059375 0.325) (-0.984375 -0.35) (-0.234375 -0.175)", "(0.390625 0.) (0.065625 0.) (0.240625 0.) (-0.184375 -0.175) (-0.609375 -1.35) (0.140625 -0.675)"] {
+        assert refused("OPTI DIME 2; S = MANU 'TRI6' $nodes; F = COOR S 1; Q = 0. 0.; G = INT_COMP S F (MANU 'POI1' Q);", "retourne")
+    }
+    let folded: Vec<(str, str)> = [
+        ("SEG3", "MANU 'SEG3' (0. 0.) (0.2 0.) (1.0 0.)"),
+        ("TRI6", "MANU 'TRI6' (0. 0.) (0.2 0.) (1.0 0.) (0.5 0.5) (0. 1.0) (0. 0.5)"),
+        ("QUA8", "MANU 'QUA8' (0. 0.) (0.2 0.) (1.0 0.) (1.0 0.5) (1.0 1.0) (0.5 1.0) (0. 1.0) (0. 0.5)"),
+        ("PR15", "MANU 'PR15' (0. 0. 0.) (0.2 0. 0.) (1.0 0. 0.) (0.5 0.5 0.) (0. 1.0 0.) (0. 0.5 0.) (0. 0. 0.5) (1.0 0. 0.5) (0. 1.0 0.5) (0. 0. 1.0) (0.5 0. 1.0) (1.0 0. 1.0) (0.5 0.5 1.0) (0. 1.0 1.0) (0. 0.5 1.0)"),
+        ("TE10", "MANU 'TE10' (0. 0. 0.) (0.2 0. 0.) (1.0 0. 0.) (0.5 0.5 0.) (0. 1.0 0.) (0. 0.5 0.) (0. 0. 0.5) (0.5 0. 0.5) (0. 0.5 0.5) (0. 0. 1.0)"),
+        ("CU20", "MANU 'CU20' (0. 0. 0.) (0.2 0. 0.) (1.0 0. 0.) (1.0 0.5 0.) (1.0 1.0 0.) (0.5 1.0 0.) (0. 1.0 0.) (0. 0.5 0.) (0. 0. 0.5) (1.0 0. 0.5) (1.0 1.0 0.5) (0. 1.0 0.5) (0. 0. 1.0) (0.5 0. 1.0) (1.0 0. 1.0) (1.0 0.5 1.0) (1.0 1.0 1.0) (0.5 1.0 1.0) (0. 1.0 1.0) (0. 0.5 1.0)"),
+    ]
+    for (t, nodes) in folded {
+        assert refused(alone(t, nodes, 1, "0.2", "0.2"), "retourne")
+    }
+    // Curved sides that do not fold are read.
+    for t in ["TRI6", "QUA8"] {
+        let nodes = if t == "TRI6" { "(0. 0.) (0.5 -0.1) (1. 0.) (0.5 0.5) (0. 1.) (0. 0.5)" } else { "(0. 0.) (0.5 -0.1) (1. 0.) (1. 0.5) (1. 1.) (0.5 1.) (0. 1.) (0. 0.5)" }
+        let src = "OPTI DIME 2; S = MANU '$t' $nodes; F = COOR S 2; Q = 0.4 -0.05; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+        assert agree(numbers(src), [-0.05])
+    }
+}
+
+test "an offset from a mid-side node is kept, on every quadratic family" {
+    // Each element is 2e18 long with the middle of one side at the origin, where
+    // 0.5 + 5e-19 is 0.5. `x`, `y` and `z` are read one unit off along each.
+    let around: Vec<(u64, str)> = [
+        (2, "MANU 'SEG3' (-1.E18 0.) (0. 0.) (1.E18 0.)"),
+        (2, "MANU 'SEG2' (-1.E18 0.) (1.E18 0.)"),
+        (2, "MANU 'TRI6' (-1.E18 0.) (0. 0.) (1.E18 0.) (0. 1.E18) (-1.E18 2.E18) (-1.E18 1.E18)"),
+        (2, "MANU 'QUA8' (-1.E18 0.) (0. 0.) (1.E18 0.) (1.E18 1.E18) (1.E18 2.E18) (0. 2.E18) (-1.E18 2.E18) (-1.E18 1.E18)"),
+        (3, "MANU 'TE10' (-1.E18 0. 0.) (0. 0. 0.) (1.E18 0. 0.) (0. 1.E18 0.) (-1.E18 2.E18 0.) (-1.E18 1.E18 0.) (-1.E18 0. 1.E18) (0. 0. 1.E18) (-1.E18 1.E18 1.E18) (-1.E18 0. 2.E18)"),
+        (3, "MANU 'PR15' (-1.E18 0. 0.) (0. 0. 0.) (1.E18 0. 0.) (0. 1.E18 0.) (-1.E18 2.E18 0.) (-1.E18 1.E18 0.) (-1.E18 0. 1.E18) (1.E18 0. 1.E18) (-1.E18 2.E18 1.E18) (-1.E18 0. 2.E18) (0. 0. 2.E18) (1.E18 0. 2.E18) (0. 1.E18 2.E18) (-1.E18 2.E18 2.E18) (-1.E18 1.E18 2.E18)"),
+        (3, "MANU 'CU20' (-1.E18 0. 0.) (0. 0. 0.) (1.E18 0. 0.) (1.E18 1.E18 0.) (1.E18 2.E18 0.) (0. 2.E18 0.) (-1.E18 2.E18 0.) (-1.E18 1.E18 0.) (-1.E18 0. 1.E18) (1.E18 0. 1.E18) (1.E18 2.E18 1.E18) (-1.E18 2.E18 1.E18) (-1.E18 0. 2.E18) (0. 0. 2.E18) (1.E18 0. 2.E18) (1.E18 1.E18 2.E18) (1.E18 2.E18 2.E18) (0. 2.E18 2.E18) (-1.E18 2.E18 2.E18) (-1.E18 1.E18 2.E18)"),
+    ]
+    for (dim, nodes) in around {
+        let line = nodes.contains("'SEG")
+        let q = if line { "1. 0." } else if dim == 2 { "1. 1." } else { "1. 1. 1." }
+        for comp in 1..=(if line { 1 } else { dim }) {
+            let src = "OPTI DIME $dim; S = $nodes; F = COOR S $comp; Q = $q; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert agree(numbers(src), [1.0])
+        }
+    }
+}
+
+test "a steep slope along one axis does not widen the doubt along another" {
+    // 1 by L and 2 by M at 1e-16 from the side on an axis, under a slope of 1e16
+    // across it: the point is half way along the side.
+    for (q, l, m) in [("1.E-16 0.5", "0. 1.E16 0.", "1. 1.E16 1."), ("0.5 1.E-16", "0. 0. 1.E16", "1. 1. 1.E16")] {
+        for order in ["L ET M", "M ET L"] {
+            let tri = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 0. 1.; D = 0. 0.; E = 1. 0.; H = 0. 1.; L = MANU 'TRI3' A B C; M = MANU 'TRI3' D E H;"
+            let at = "Q = $q; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert refused("$tri S = $order; F = MANU 'CHPO' (MANU 'POI1' A B C D E H) 'SCAL' (PROG $l $m); $at", "elements superposes")
+            // The same values twice are read.
+            assert agree(numbers("$tri S = $order; F = MANU 'CHPO' (MANU 'POI1' A B C D E H) 'SCAL' (PROG $m $m); $at"), [2.0])
+        }
+    }
+}
+
+test "a straight element far thinner than it is long is not folded" {
+    for thin in ["1.", "1.E-6"] {
+        // Sides of 1e6 along x, and of 1 or 1e-6 across.
+        let flat: Vec<(str, str)> = [
+            ("TRI3", "(0. 0.) (1.E6 0.) (0. $thin)"),
+            ("QUA4", "(0. 0.) (1.E6 0.) (1.E6 $thin) (0. $thin)"),
+        ]
+        for (t, nodes) in flat {
+            let src = "OPTI DIME 2; S = CHAN 'QUADRATIQUE' (MANU '$t' $nodes); F = COOR S 1; Q = 250000. 0.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert agree(numbers(src), [250000.0])
+        }
+        let solid: Vec<(str, str)> = [
+            ("TET4", "(0. 0. 0.) (1.E6 0. 0.) (0. $thin 0.) (0. 0. 1.E6)"),
+            ("PRI6", "(0. 0. 0.) (1.E6 0. 0.) (0. $thin 0.) (0. 0. 1.E6) (1.E6 0. 1.E6) (0. $thin 1.E6)"),
+            ("CUB8", "(0. 0. 0.) (1.E6 0. 0.) (1.E6 $thin 0.) (0. $thin 0.) (0. 0. 1.E6) (1.E6 0. 1.E6) (1.E6 $thin 1.E6) (0. $thin 1.E6)"),
+        ]
+        for (t, nodes) in solid {
+            let src = "OPTI DIME 3; S = CHAN 'QUADRATIQUE' (MANU '$t' $nodes); F = COOR S 1; Q = 250000. 0. 250000.; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert agree(numbers(src), [250000.0])
+        }
+    }
+}
+
+/// Every order of the corners of a simplex of `n` corners, or of the two
+/// triangles of a prism (`n` = 6).
+priv fn corner_orders(n: u64) -> Vec<Vec<u64>> {
+    if n != 6 { return orders(n) }
+    let out: Vec<Vec<u64>> = []
+    for o in orders(3) {
+        out.push([o[0], o[1], o[2], o[0] + 3, o[1] + 3, o[2] + 3])
+        out.push([o[0] + 3, o[1] + 3, o[2] + 3, o[0], o[1], o[2]])
+    }
+    out
+}
+
+/// A quadratic element whose nodes are all named: the script that builds it,
+/// their names, and where each stands along x.
+struct Raised { src: str, names: str, x: Vec<f64> }
+
+/// The element of kind `shape` on the corners `at`, taken in `order`.
+priv fn raised(name: str, shape: mesh.Shape, at: Vec<mesh.Vec3>, order: Vec<u64>, dim: u64) -> Raised {
+    let src = ""
+    let names = ""
+    let x: Vec<f64> = []
+    let layout = shape.layout()
+    for k in 0..layout.len() {
+        let (i, j) = layout[k]
+        let p = at[order[i]].plus(at[order[j]]).times(0.5)
+        let c = "${format.real(p.x)} ${format.real(p.y)}"
+        if dim == 3 { c = "$c ${format.real(p.z)}" }
+        src = "$src$name$k = $c; "
+        names = "$names $name$k"
+        x.push(p.x)
+    }
+    Raised { src: "$src$name = MANU '${shape.name()}'$names; ", names, x }
+}
+
+priv fn listed(values: Vec<f64>) -> str {
+    let out = ""
+    for v in values { out = "$out ${format.real(v)}" }
+    out
+}
+
+/// The corners of a simplex, box or prism of side `k`.
+priv fn corners(shape: mesh.Shape, k: f64) -> Vec<mesh.Vec3> {
+    let p: Vec<(f64, f64, f64)> = match shape {
+        .Tri3 | .Tri6 => [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
+        .Qua4 | .Qua8 => [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)],
+        .Tet4 | .Te10 => [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
+        .Pr15 => [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (0.0, 1.0, 1.0)],
+        _ => [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 1.0)],
+    }
+    p.map { c => mesh.Vec3 { x: c.0 * k, y: c.1 * k, z: c.2 * k } }
+}
+
+test "a small barycentric coordinate is kept in every order of the corners" {
+    // `x` is read at x = 1 on elements 1e18 wide.
+    let cases: Vec<(mesh.Shape, u64, str)> = [
+        (.Tri6, 2, "1. 17.E16"),
+        (.Te10, 3, "1. 17.E16 23.E16"),
+        (.Pr15, 3, "1. 17.E16 23.E16"),
+    ]
+    for (shape, dim, q) in cases {
+        let at = corners(shape, 1.0e18)
+        for order in corner_orders(at.len()) {
+            let e = raised("S", shape, at, order, dim)
+            let src = "OPTI DIME $dim; ${e.src}F = COOR S 1; Q = $q; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            assert agree(numbers(src), [1.0])
+        }
+    }
+}
+
+test "a conflict across a side is seen in every order of the corners" {
+    // The field climbs by 1e16 away from the side x = 0, and two superposed
+    // elements are 1 apart on it.
+    let cases: Vec<(mesh.Shape, u64, str)> = [
+        (.Tri6, 2, "0. 0.25"),
+        (.Qua8, 2, "0. 0.25"),
+        (.Te10, 3, "0. 0.25 0.25"),
+        (.Pr15, 3, "0. 0.25 0.25"),
+        (.Cu20, 3, "0. 0.25 0.25"),
+    ]
+    for (shape, dim, q) in cases {
+        let at = corners(shape, 1.0)
+        // Every order of a simplex or prism; turns of the others.
+        let all: Vec<Vec<u64>> = if shape is .Qua8 | .Cu20 {
+            Vec.from_fn(4) { k => Vec.from_fn(at.len()) { i => i / 4 * 4 + (i + k) % 4 } }
+        } else {
+            corner_orders(at.len())
+        }
+        for order in all {
+            let l = raised("L", shape, at, order, dim)
+            let m = raised("M", shape, at, order, dim)
+            let low = l.x.map { x => 1.0e16 * x }
+            let same = m.x.map { x => 1.0e16 * x }
+            let high = m.x.map { x => if x == 0.0 { 1.0 } else { 1.0e16 * x } }
+            let head = "OPTI DIME $dim; ${l.src}${m.src}"
+            let nodes = "MANU 'CHPO' (MANU 'POI1'${l.names}${m.names}) 'SCAL'"
+            let at_q = "Q = $q; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+            for both in ["L ET M", "M ET L"] {
+                assert refused("${head}S = $both; F = $nodes (PROG${listed(low)}${listed(high)}); $at_q", "elements superposes")
+            }
+            assert agree(numbers("${head}S = L ET M; F = $nodes (PROG${listed(low)}${listed(same)}); $at_q"), [0.0])
+        }
+    }
+}
+
+/// `p` turned by the matrix of rows `m`.
+priv fn turned(m: Vec<mesh.Vec3>, p: mesh.Vec3) -> mesh.Vec3 { point(m[0].dot(p), m[1].dot(p), m[2].dot(p)) }
+
+test "a conflict across a side is seen however the elements are turned" {
+    // As above, turned: the field climbs by 1e16 across the side, which lies
+    // along no axis, so its gradient has parts that cancel along the side.
+    let plane: Vec<Vec<mesh.Vec3>> = [[point(0.8660254037844387, -0.49999999999999994, 0.0), point(0.49999999999999994, 0.8660254037844387, 0.0), point(0.0, 0.0, 1.0)], [point(0.7986355100472928, -0.6018150231520483, 0.0), point(0.6018150231520483, 0.7986355100472928, 0.0), point(0.0, 0.0, 1.0)], [point(0.7071067811865476, -0.7071067811865475, 0.0), point(0.7071067811865475, 0.7071067811865476, 0.0), point(0.0, 0.0, 1.0)], [point(0.5000000000000001, -0.8660254037844386, 0.0), point(0.8660254037844386, 0.5000000000000001, 0.0), point(0.0, 0.0, 1.0)], [point(-0.5446390350150271, -0.8386705679454239, 0.0), point(0.8386705679454239, -0.5446390350150271, 0.0), point(0.0, 0.0, 1.0)]]
+    let space: Vec<Vec<mesh.Vec3>> = [[point(0.7291814484470931, 0.49710920991254126, -0.4702944276309556), point(-0.40867983121920404, -0.23489142409215136, -0.8819335657761322), point(-0.5488854259271619, 0.8352894422343009, 0.0318800391572539)], [point(0.9416867121988172, -0.19866781960553692, 0.27158282994579), point(0.026581273202881617, 0.8485008618443008, 0.5285259911909653), point(-0.3354393715458814, -0.4904868855562404, 0.8043028304775781)], [point(-0.08199866680955692, -0.7349894875293119, 0.6731022744448684), point(-0.6251865069096083, -0.48803493252631647, -0.6090679241367061), point(0.7761559445237908, -0.470757217528774, -0.41948729650008376)]]
+    let cases: Vec<(mesh.Shape, u64, mesh.Vec3)> = [
+        (.Tri3, 2, point(0.0, 0.25, 0.0)),
+        (.Tri6, 2, point(0.0, 0.25, 0.0)),
+        (.Qua4, 2, point(0.0, 0.25, 0.0)),
+        (.Qua8, 2, point(0.0, 0.25, 0.0)),
+        (.Tet4, 3, point(0.0, 0.25, 0.25)),
+        (.Te10, 3, point(0.0, 0.25, 0.25)),
+        (.Cub8, 3, point(0.0, 0.25, 0.25)),
+        (.Cu20, 3, point(0.0, 0.25, 0.25)),
+    ]
+    for (shape, dim, q) in cases {
+        let at = corners(shape, 1.0)
+        let same_order: Vec<u64> = Vec.from_fn(at.len()) { i => i }
+        // Another order of the corners: turned within each face.
+        let other = if shape is .Tri3 | .Tri6 | .Tet4 | .Te10 {
+            Vec.from_fn(at.len()) { i => if i < 3 { (i + 1) % 3 } else { i } }
+        } else {
+            Vec.from_fn(at.len()) { i => i / 4 * 4 + (i + 1) % 4 }
+        }
+        for m in (if dim == 2 { plane.clone() } else { space.clone() }) {
+            let turns = at.map { p => turned(m, p) }
+            let along = raised("L", shape, at, same_order.clone(), dim)
+            let l = raised("L", shape, turns, same_order.clone(), dim)
+            for order in [same_order.clone(), other.clone()] {
+                let straight = raised("M", shape, at, order, dim)
+                let r = raised("M", shape, turns, order, dim)
+                let low = along.x.map { x => 1.0e16 * x }
+                let same = straight.x.map { x => 1.0e16 * x }
+                let high = straight.x.map { x => if x == 0.0 { 1.0 } else { 1.0e16 * x } }
+                let head = "OPTI DIME $dim; ${l.src}${r.src}"
+                let nodes = "MANU 'CHPO' (MANU 'POI1'${l.names}${r.names}) 'SCAL'"
+                let on = turned(m, q)
+                let c = if dim == 3 { "${format.real(on.x)} ${format.real(on.y)} ${format.real(on.z)}" } else { "${format.real(on.x)} ${format.real(on.y)}" }
+                let at_q = "Q = $c; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);"
+                for both in ["L ET M", "M ET L"] {
+                    assert refused("${head}S = $both; F = $nodes (PROG${listed(low)}${listed(high)}); $at_q", "elements superposes")
+                }
+                // Where they agree, the node read is off the side by its own
+                // rounding, a few units of 1e16.
+                let got = numbers("${head}S = L ET M; F = $nodes (PROG${listed(low)}${listed(same)}); $at_q")
+                assert got.len() == 1 && got[0].abs() <= 8.0
+            }
+        }
+    }
+}
+
+test "two meshes turned alike that share no node agree on an affine field" {
+    // The square cut along one diagonal and along the other, turned by 37
+    // degrees, under `1e8 (2x + 3y)`.
+    let m: Vec<mesh.Vec3> = [point(0.7986355100472928, -0.6018150231520483, 0.0), point(0.6018150231520483, 0.7986355100472928, 0.0), point(0.0, 0.0, 1.0)]
+    let at = corners(.Qua4, 1.0).map { p => turned(m, p) }
+    let src = "OPTI DIME 2;"
+    let values: Vec<f64> = []
+    let names = ""
+    let mine: Vec<Vec<u64>> = [[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]]
+    let parts = ""
+    for e in 0..mine.len() {
+        let own = ""
+        for k in 0..3 {
+            // Each diagonal has its own points.
+            let i = mine[e][k]
+            let p = at[i]
+            let name = "N${e / 2}$i"
+            if !names.contains("$name ") {
+                src = "$src $name = ${format.real(p.x)} ${format.real(p.y)};"
+                names = "$names$name "
+                values.push(1.0e8 * (2.0 * p.x + 3.0 * p.y))
+            }
+            own = "$own $name"
+        }
+        src = "$src E$e = MANU 'TRI3'$own;"
+        parts = if e == 0 { "E0" } else { "$parts ET E$e" }
+    }
+    let places: Vec<mesh.Vec3> = [point(0.3, 0.2, 0.0), point(0.5, 0.5, 0.0), point(0.0, 0.7, 0.0), point(0.25, 0.25, 0.0)]
+    for place in places {
+        let q = turned(m, place)
+        let got = numbers("$src S = $parts; F = MANU 'CHPO' (MANU 'POI1' $names) 'SCAL' (PROG${listed(values)}); Q = ${format.real(q.x)} ${format.real(q.y)}; G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);")
+        assert got.len() == 1 && (got[0] - 1.0e8 * (2.0 * q.x + 3.0 * q.y)).abs() <= 1.0e-6
+    }
+}
+
+/// Two segments to `B` and `D`, read at `Q`, after `how` took `A` to
+/// `D` and `Q` to `A2` to `Q2`.
+priv fn doubted(points: str, how: str, values: str, order: str) -> str {
+    let made = match how {
+        "" => "A2 = A; B2 = B; C2 = C; D2 = D; Q2 = Q;",
+        "DEPL" => "DEPL (A ET B ET C ET D ET Q) 'PLUS' (1. 2.); A2 = A; B2 = B; C2 = C; D2 = D; Q2 = Q;",
+        by => "O = 0. 0.; P = 1. 1.; A2 = A $by; B2 = B $by; C2 = C $by; D2 = D $by; Q2 = Q $by;",
+    }
+    play("OPTI DIME 2; $points $made L = MANU 'SEG2' A2 B2; M = MANU 'SEG2' C2 D2; F = MANU 'CHPO' (MANU 'POI1' A2 B2 C2 D2) 'SCAL' (PROG $values); G = INT_COMP ($order) F (MANU 'POI1' Q2); MESS (EXTR G 'SCAL' Q2);")
+}
+
+const MOVES: [str; 7] = ["", "PLUS (1. 2.)", "MOIN (1. 2.)", "TOUR 30. O", "SYME 'DROI' O P", "HOMO 2. O", "DEPL"]
+
+test "coordinates computed apart do not cancel, however alike they are" {
+    // `A` is 1 and `C` is -1, both held as 0: the two segments are `F(x) = x`.
+    let points = "A = ((2.E16 + 1.) - 2.E16) 0.; B = 10. 0.; C = ((2.E16 - 1.) - 2.E16) 0.; D = 10. 0.; Q = 5. 0.;"
+    for how in MOVES {
+        for order in ["L ET M", "M ET L"] {
+            assert doubted(points, how, "1. 10. -1. 10.", order) == "5.00000000000000E+00"
+        }
+    }
+}
+
+test "one computed number in two points cancels on every axis it reaches" {
+    // `C` differs from `A` along y only, by the same `X`: the segments give 0
+    // and 1 at `Q`, which no value of `X` reconciles.
+    let shared = "X = (1. - 0.1) - 0.9; A = X 0.; B = 1. 0.; C = X X; D = 1. 0.; Q = 0. 0.;"
+    let control = "X = (1. - 0.1) - 0.9; A = X 0.; B = 1. 0.; C = X 0.; D = 1. 0.; Q = 0. 0.;"
+    for points in [shared, control] {
+        for how in MOVES {
+            for order in ["L ET M", "M ET L"] {
+                assert doubted(points, how, "0. 1.E18 1. 1.E18", order).starts_with("VALEUR INT_COMP : valeurs differentes")
+            }
+        }
+    }
+}
+
+test "an element known far better rules over one in doubt" {
+    let points = "A = 1. 0.; B = 10. 0.; C = ((2.E16 - 1.) - 2.E16) 0.; D = 10. 0.; Q = 5. 0.;"
+    for order in ["L ET M", "M ET L"] {
+        assert doubted(points, "", "1. 10. -1. 10.", order) == "5.00000000000000E+00"
+    }
+}
+
+/// Segments from `x = X`, `X` or `Y` to 1, read at `x = 0`, in every order of
+/// `names`. `L` and `M` share their unknown and differ by 1; `N` and `O` have
+/// one of their own, in whose doubt either would fit.
+priv fn every_order(names: [str; 4], count: u64, last: str) {
+    let points = "OPTI DIME 2; X = (1. - 0.1) - 0.9; A = X 0.; B = 1. 0.; C = X 0.; D = 1. 0.; Y = (1. - 0.1) - 0.9; E = Y 0.; H = 1. 0.; Z = (1. - 0.1) - 0.9; I = Z 0.; J = 1. 0.; L = MANU 'SEG2' A B; M = MANU 'SEG2' C D; N = MANU 'SEG2' E H; O = MANU 'SEG2' I J; Q = 0. 0.;"
+    for order in orders(count) {
+        let parts = names[order[0]].clone()
+        for k in 1..count { parts = "$parts ET ${names[order[k]]}" }
+        let extra = if count == 4 { ("I J", " 0. $last") } else { ("", "") }
+        let out = play("$points S = $parts; F = MANU 'CHPO' (MANU 'POI1' A B C D E H ${extra.0}) 'SCAL' (PROG 0. 1.E18 1. 1.E18 0. $last${extra.1}); G = INT_COMP S F (MANU 'POI1' Q); MESS (EXTR G 'SCAL' Q);")
+        assert out.starts_with("VALEUR INT_COMP : valeurs differentes")
+    }
+}
+
+test "every two superposed elements must agree, in every order" {
+    // `last` is the value at the far end of `N` and `O`: the same as `L`, then
+    // half of it, which makes `N` the surest.
+    for last in ["1.E18", "5.E17"] {
+        every_order(["L", "M", "N", "O"], 3, last)
+        every_order(["L", "M", "N", "O"], 4, last)
+    }
+}

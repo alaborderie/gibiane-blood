@@ -1,0 +1,30 @@
+* Bloc elastique 12 x 12 x 14 CUB8 en traction uniforme, assez grand
+* pour passer par la factorisation multifrontale L D Lt.
+* E = 1000, NU = 0.25, force 10 sur la face z = 14 d une section 12 x 12 :
+* sigma = 10/144, UZ = sigma * 14 / E, UX = -NU * sigma * 12 / E.
+OPTI DIME 3 ELEM CUB8 ;
+O = 0. 0. 0. ;
+X = 12. 0. 0. ;
+Y = 0. 12. 0. ;
+Z = 0. 0. 14. ;
+BASE = (DROI 12 O X) TRAN 12 Y ;
+V = BASE VOLU 14 'TRAN' Z ;
+M = MODE V MECANIQUE ELASTIQUE ;
+MA = MATE M 'YOUN' 1000. 'NU' 0.25 ;
+CL = (BLOQ UX (V POIN PLAN O Y Z)) ET (BLOQ UY (V POIN PLAN O X Z))
+     ET (BLOQ UZ (V POIN PLAN O X Y)) ;
+TOP = (ENVE V) ELEM APPUYE STRICTEMENT (V POIN PLAN Z (Z PLUS X) (Z PLUS Y)) ;
+S0 = 10. / 144. ;
+F = PRES MASS M (-1. * S0) TOP ;
+K = (RIGI M MA) ET CL ;
+U = RESO K F ;
+P = V POIN PROC (12. 12. 14.) ;
+UZ = EXTR U UZ P ;
+UX = EXTR U UX P ;
+UY = EXTR U UY P ;
+R = REAC CL U ;
+SR = MAXI (EXCO (RESU R) 'FZ') ;
+MESS 'RESULT_UZ' UZ ;
+MESS 'RESULT_UX' UX ;
+MESS 'RESULT_UY' UY ;
+MESS 'RESULT_REAC' SR ;

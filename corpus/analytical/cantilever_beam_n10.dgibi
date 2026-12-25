@@ -1,0 +1,25 @@
+* Euler-Bernoulli cantilever, transverse tip load +Y. SI units.
+* L=2.0 m, E=2.1e+11 Pa, I=8e-06 m4, F=1000.0 N, N=10
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+PM = 1. 0. 0.;
+P2 = 2. 0. 0.;
+LI = (DROI 5 P1 PM) ET (DROI 5 PM P2);
+MO = MODE LI 'MECANIQUE' 'ELASTIQUE' 'POUT';
+MA = MATE MO 'YOUN' 2.1E11 'NU' 0.3 'SECT' 1.E-2
+     'INRY' 8.E-6 'INRZ' 8.E-6 'TORS' 1.6E-5;
+CL = BLOQ P1 'DEPL' 'ROTA';
+FO = FORC 'FY' 1.E3 P2;
+RI = RIGI MO MA;
+U = RESO (RI ET CL) FO;
+WTIP = EXTR U 'UY' P2;
+RTIP = EXTR U 'RZ' P2;
+RE = REAC U CL;
+VR = -1. * (EXTR RE 'FY' P1);
+MR = -1. * (EXTR RE 'MZ' P1);
+MESS 'RESULT_W_TIP' WTIP;
+MESS 'RESULT_THETA_TIP' RTIP;
+MESS 'RESULT_V_ROOT' VR;
+MESS 'RESULT_M_ROOT' MR;
+FIN;

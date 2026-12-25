@@ -1,0 +1,23 @@
+* Skew TIMO cantilever: tip bending moment, then torque.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+P2 = 0. 5.E-1 0.;
+LI = DROI 10 P1 P2;
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'TIMO';
+* Beam along Y, local Oy along -X
+MA1 = MATE MO1 'YOUN' 7.1E10 'NU' 3.2E-1 'SECT' 6.E-3
+      'INRY' 1.8E-5 'INRZ' 5.E-6 'TORS' 1.2E-5
+      'SECY' 5.E-3 'SECZ' 5.E-3 'VECT' (-1. 0. 0.);
+RI1 = RIGI MO1 MA1;
+CL1 = BLOQ P1 'UX' 'UY' 'UZ' 'RX' 'RY' 'RZ';
+KT = RI1 ET CL1;
+U1 = RESO KT (MOME 'MX' 3.E3 P2);
+U2 = RESO KT (MOME 'MY' 8.E2 P2);
+W = EXTR U1 'UZ' P2;
+RX = EXTR U1 'RX' P2;
+RY = EXTR U2 'RY' P2;
+MESS 'RESULT_UZ_TIP' W;
+MESS 'RESULT_RX_TIP' RX;
+MESS 'RESULT_RY_TWIST' RY;
+FIN;

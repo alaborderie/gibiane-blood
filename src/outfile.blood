@@ -1,0 +1,144 @@
+/// Files a script may write: only regular files under the directory the user
+/// named with `--out-dir`. No component below it may be a link. A file is
+/// written whole beside its target and then renamed over it, so a target is
+/// never followed or truncated in place. As for `--data-dir`, the checks assume
+/// nobody else rearranges that directory during the run.
+namespace run
+
+/// The last segment of `name` is empty, `.` or `..`: it names a directory, never
+/// a file, so no extension or number may be added to it.
+pub fn names_directory(name: str) -> bool {
+    let parts = name.split("/")
+    let leaf = parts[parts.len() - 1]
+    leaf.is_empty() || leaf == "." || leaf == ".."
+}
+
+/// The components of a relative output name. Absolute names, `..`, control
+/// characters and names of a directory (`a/`, `a/.`, `.`) are refused.
+priv fn out_components(name: str) -> Vec<str> fails { fault.Fault } {
+    if name.is_empty() { fail fault.of(.Value, "SORTIE : nom de fichier vide") }
+    for i in 0..name.len() {
+        if name.byte(i) < 32 { fail fault.of(.Value, "SORTIE : caractere de controle dans le nom de fichier") }
+    }
+    if name.starts_with("/") { fail fault.of(.Io, "SORTIE : chemin absolu refuse : '$name' (nom relatif a --out-dir attendu)") }
+    let parts: Vec<str> = []
+    for p in name.split("/") {
+        let part = p.clone()
+        if part == ".." { fail fault.of(.Io, "SORTIE : '..' refuse dans le nom de fichier '$name'") }
+        if !part.is_empty() && part != "." { parts.push(part) }
+    }
+    if parts.is_empty() || names_directory(name) { fail fault.of(.Value, "SORTIE : '$name' ne nomme pas un fichier") }
+    parts
+}
+
+priv fn denied(name: str, why: str) -> fault.Fault { fault.of(.Io, "SORTIE : $why : '$name'") }
+
+/// The entry at `path` itself (a link is not followed), or `.None` when there is none.
+priv fn entry(path: str, name: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { fault.Fault } {
+    let info = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return .None }
+            fail denied(name, "chemin illisible")
+        },
+    }
+    .Some(info)
+}
+
+/// Writes `bytes` to `name`, looked up under `root`, replacing an ordinary file
+/// of that name.
+pub fn write_output(root: Option<str>, name: str, bytes: [u8]) needs { std.sys.Fs } fails { fault.Fault } {
+    let .Some(base) = root else {
+        fail fault.of(.Io, "SORTIE : ecriture de '$name' refusee, aucun repertoire de sortie autorise (option --out-dir REPERTOIRE)")
+    }
+    let parts = out_components(name)?
+    let dir = std.sys.Fs.resolve(base) catch {
+        std.sys.IoError { .. } => fail fault.of(.Io, "SORTIE : repertoire de sortie illisible : '$base'"),
+    }
+    let .Some(top) = entry(dir, name)? else { fail fault.of(.Io, "SORTIE : repertoire de sortie absent : '$base'") }
+    if !(top.kind is .Dir) { fail fault.of(.Io, "SORTIE : '$base' n'est pas un repertoire") }
+    for i in 0..(parts.len() - 1) {
+        dir = "$dir/${parts[i]}"
+        let .Some(info) = entry(dir, name)? else { fail denied(name, "repertoire absent sous le repertoire de sortie") }
+        if info.kind is .Symlink { fail denied(name, "lien symbolique refuse") }
+        if !(info.kind is .Dir) { fail denied(name, "composant qui n'est pas un repertoire") }
+    }
+    let path = "$dir/${parts[parts.len() - 1]}"
+    if entry(path, name)? is .Some(info) {
+        if info.kind is .Symlink { fail denied(name, "lien symbolique refuse") }
+        if !(info.kind is .File) { fail denied(name, "la cible n'est pas un fichier ordinaire") }
+        if info.nlink > 1 { fail denied(name, "fichier a plusieurs liens physiques, refuse") }
+    }
+    replace_file(dir, path, name, bytes)?
+}
+
+/// A temporary file that did not exist, filled then renamed to `path`.
+priv fn replace_file(dir: str, path: str, name: str, bytes: [u8]) needs { std.sys.Fs } fails { fault.Fault } {
+    for i in 0..100 {
+        let temp = "$dir/.gibiane-sortie-$i.tmp"
+        // Exclusive creation also refuses a link already standing there.
+        if entry(temp, name)? is .Some(_) { continue }
+        let fd = std.sys.Fs.open(temp, .CreateNew) catch { std.sys.IoError { .. } => fail denied(name, "creation impossible") }
+        let written = write_and_close(move fd, bytes)
+        let done = written && try_rename(temp, path)
+        if !done {
+            std.sys.Fs.remove(temp) catch { _ => {} }
+            fail denied(name, "ecriture impossible")
+        }
+        return
+    }
+    fail denied(name, "trop de fichiers temporaires restants dans le repertoire de sortie")
+}
+
+priv fn write_and_close(move fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn try_rename(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(from, to)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// The last component of `name` has the extension `ext` (given with its dot).
+priv fn has_extension(name: str, ext: str) -> bool { std.text.ascii_upper_str(name).ends_with(std.text.ascii_upper_str(ext)) }
+
+/// `name` without a final `.vtk`, `.csv` or `.svg`.
+pub fn stem(name: str) -> str {
+    for ext in [".vtk", ".csv", ".svg"] {
+        if has_extension(name, ext) && name.len() > ext.len() { return name[0..name.len() - ext.len()].clone() }
+    }
+    name.clone()
+}
+
+/// The file `SORT 'NAS'` writes. Its users name it `.bdf`, `.dat` or `.nas`, so a
+/// name keeps any extension it has, and only a name without one gets `.nas`.
+pub fn Machine.bulk_name(m: Machine, given: Option<str>) -> str fails { fault.Fault } {
+    let name = (given ?? m.out_name.clone()).clone()
+    if given is .None && name.is_empty() { fail fault.of(.Value, "SORT : nom de fichier absent (OPTI 'SORT' 'nom', ou un nom apres le format)") }
+    let leaf = name.split("/")
+    // A name of a directory, or an empty one, is left for the writer to refuse.
+    if names_directory(name) || leaf[leaf.len() - 1].contains(".") { name } else { "$name.nas" }
+}
+
+/// The file a `SORT` writes: the name it gives, completed with `ext` when it has
+/// none, or else the `OPTI 'SORT'` name with `ext`.
+pub fn Machine.output_name(m: Machine, given: Option<str>, ext: str) -> str fails { fault.Fault } {
+    if given is .Some(name) {
+        let leaf = name.split("/")
+        // A name of a directory, or an empty one, is left for the writer to refuse.
+        let dotted = names_directory(name) || leaf[leaf.len() - 1].contains(".")
+        return if dotted { name.clone() } else { "$name$ext" }
+    }
+    if m.out_name.is_empty() { fail fault.of(.Value, "SORT : nom de fichier absent (OPTI 'SORT' 'nom', ou un nom apres le format)") }
+    if names_directory(m.out_name) { return m.out_name.clone() }
+    if has_extension(m.out_name, ext) { m.out_name.clone() } else { "${stem(m.out_name)}$ext" }
+}

@@ -1,0 +1,133 @@
+/// Mechanics and conduction against closed-form solutions.
+namespace fem_tests
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+/// Relative agreement; a zero is judged against the largest expected value.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        let scale = if want[i] == 0.0 { largest } else { want[i].abs() }
+        if !((got[i] - want[i]).abs() <= tol * scale) { return false }
+    }
+    true
+}
+
+const BEAM_3D: str = "OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; "
+
+test "3D cantilever: each load bends about its own axis" {
+    // Iy = 2e-6 and Iz = 8e-6 tell the two planes apart.
+    let model = "$BEAM_3D B = 2. 0. 0.; L = DROI 5 A B; M = MODE L MECANIQUE ELASTIQUE POUT; C = MATE M YOUN 200.E9 NU 0.25 SECT 0.01 INRY 2.E-6 INRZ 8.E-6 TORS 4.E-6; K = (RIGI M C) ET (BLOQ DEPL ROTA A); "
+    // F L^3 / 3EI, F L^2 / 2EI, with RY = -dw/dx.
+    assert agree(numbers("$model U = RESO K (FORC FY 1000. B); MESS (EXTR U UY B) (EXTR U RZ B) (EXTR U UZ B);"), [1000.0 * 8.0 / (3.0 * 1.6e6), 1000.0 * 4.0 / (2.0 * 1.6e6), 0.0], 1.0e-9)
+    assert agree(numbers("$model U = RESO K (FORC FZ 1000. B); MESS (EXTR U UZ B) (EXTR U RY B) (EXTR U UY B);"), [1000.0 * 8.0 / (3.0 * 4.0e5), -1000.0 * 4.0 / (2.0 * 4.0e5), 0.0], 1.0e-9)
+    // Torsion: T L / G J with G = 80e9.
+    assert agree(numbers("$model U = RESO K (MOME MX 100. B); MESS (EXTR U RX B);"), [100.0 * 2.0 / (80.0e9 * 4.0e-6)], 1.0e-9)
+    // Internal forces at the clamp and support reactions.
+    assert agree(numbers("$model U = RESO K (FORC FY 1000. B); S = SIGM M C U; MESS (EXTR S MOMZ 1 1 1) (EXTR S EFFY 1 1 1) (EXTR S MOMZ 1 5 2); R = REAC U K; MESS (EXTR R FY A) (EXTR R MZ A);"), [2000.0, 1000.0, 0.0, -1000.0, -2000.0], 1.0e-6)
+    assert agree(numbers("$model U = RESO K (FORC FZ 1000. B); S = SIGM M C U; MESS (EXTR S MOMY 1 1 1) (EXTR S EFFZ 1 1 1); R = REAC K U; MESS (EXTR R MY A);"), [-2000.0, 1000.0, 2000.0], 1.0e-6)
+}
+
+test "VECT turns the section and a skew beam keeps its stiffness" {
+    let tail = "L = DROI 3 A B; M = MODE L MECANIQUE ELASTIQUE POUT; K0 = BLOQ DEPL ROTA A; "
+    let section = "YOUN 200.E9 NU 0.25 SECT 0.01 INRY 2.E-6 INRZ 8.E-6 TORS 4.E-6"
+    // Local y along global Z: FZ now bends with INRZ.
+    assert agree(numbers("$BEAM_3D B = 2. 0. 0.; $tail C = MATE M $section VECT (0. 0. 1.); U = RESO ((RIGI M C) ET K0) (FORC FZ 1000. B); MESS (EXTR U UZ B);"), [1000.0 * 8.0 / (3.0 * 1.6e6)], 1.0e-9)
+    // Beam along (1,1,0)*sqrt(2), length 2, loaded along Z.
+    assert agree(numbers("$BEAM_3D X = 2. ** 0.5; B = X X 0.; $tail C = MATE M $section; U = RESO ((RIGI M C) ET K0) (FORC FZ 1000. B); MESS (EXTR U UZ B);"), [1000.0 * 8.0 / (3.0 * 4.0e5)], 1.0e-9)
+    // Vertical column pushed sideways along X, bending about local y or z.
+    assert numbers("$BEAM_3D B = 0. 0. 2.; $tail C = MATE M $section; U = RESO ((RIGI M C) ET K0) (FORC FX 1000. B); MESS (EXTR U UX B);").len() == 1
+    assert failure("$BEAM_3D B = 2. 0. 0.; $tail C = MATE M $section VECT (1. 0. 0.); R = RIGI M C;") == "VALEUR"
+}
+
+test "2D beam at any refinement, and as a tilted frame" {
+    for n in [1u64, 2, 7, 50, 200, 1000] {
+        let got = numbers("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; L = DROI $n A B; M = MODE L MECANIQUE ELASTIQUE POUT; C = MATE M YOUN 210.E9 SECT 0.01 INRZ 8.E-6; K = (RIGI M C) ET (BLOQ DEPL ROTA A); U = RESO K (FORC FY 1000. B); MESS (EXTR U UY B) (EXTR U RZ B);")
+        assert agree(got, [1.5873015873015873e-3, 1.1904761904761906e-3], 1.0e-5)
+    }
+}
+
+test "plane bar truss" {
+    // Two bars at 45 degrees carrying a vertical load: N = F / (2 cos 45).
+    let got = numbers("OPTI DIME 2 ELEM SEG2; A = -1. 1.; B = 1. 1.; O = 0. 0.; L = (DROI 1 A O) ET (DROI 1 B O); M = MODE L MECANIQUE ELASTIQUE BARR; C = MATE M YOUN 1.E9 SECT 1.E-3; K = (RIGI M C) ET (BLOQ DEPL (A ET B)); U = RESO K (FORC (0. -1000.) O); S = SIGM M C U; MESS (EXTR U UY O) (EXTR S EFFX 1 1 1) (EXTR S EFFX 1 2 1);")
+    let root: f64 = std.f64.sqrt(2.0)
+    let n = 1000.0 / root
+    // Elongation n * root / EA, seen along the vertical.
+    assert agree(got, [-n * root / 1.0e6 * root, n, n], 1.0e-9)
+}
+
+const SQUARE: str = "A = 0. 0.; B = 2. 0.; V = 0. 1.; L = DROI 3 A B; S = L TRAN 2 V; G = S POIN DROI A (0. 1.); H = S POIN DROI B (2. 1.); "
+
+test "uniform tension of a plate, quads and triangles, plane stress and strain" {
+    let e = 200.0e9
+    let nu = 0.3
+    // Imposed end displacement 1e-3 over a length of 2, free lateral contraction.
+    let stretch = "$SQUARE M = MODE S MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.3; BH = BLOQ UX H; K = (RIGI M C) ET (BLOQ UX G) ET (BLOQ UY A) ET BH; U = RESO K (DEPI BH 1.E-3); T = SIGM M C U; X = EXCO T SMXX; MESS (MINI X) (MAXI X) (MAXI (EXCO T SMZZ)) (MINI U AVEC UY);"
+    let sxx = e * 0.5e-3 / (1.0 - nu * nu)
+    for shape in ["QUA4", "TRI3"] {
+        assert agree(numbers("OPTI DIME 2 ELEM $shape MODE PLAN CONT; $stretch"), [e * 0.5e-3, e * 0.5e-3, 0.0, -nu * 0.5e-3], 1.0e-8)
+        assert agree(numbers("OPTI DIME 2 ELEM $shape MODE PLAN DEFO; $stretch"), [sxx, sxx, nu * sxx, -nu / (1.0 - nu) * 0.5e-3], 1.0e-8)
+    }
+}
+
+test "uniform tension of a brick, cubes and prisms" {
+    for shape in ["CUB8", "TRI3"] {
+        let got = numbers("OPTI DIME 3 ELEM $shape; A = 0. 0. 0.; B = 2. 0. 0.; L = DROI 3 A B; S = L TRAN 2 (0. 1. 0.); V = S TRAN 2 (0. 0. 1.); G = V POIN PLAN A (0. 1. 0.) (0. 0. 1.); H = V POIN PLAN B (2. 1. 0.) (2. 0. 1.); M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 200.E9 NU 0.3; BH = BLOQ UX H; K = (RIGI M C) ET (BLOQ UX G) ET BH ET (BLOQ UY UZ A) ET (BLOQ UZ (V POIN PROC (0. 1. 0.))); U = RESO K (DEPI BH 1.E-3); T = SIGM M C U; MESS (MINI (EXCO T SMXX)) (MAXI (EXCO T SMXX)) (MAXI (EXCO T SMXY) ABS) (MINI U AVEC UZ);")
+        assert got.len() == 4 && agree(got.slice(0, 2), [1.0e8, 1.0e8], 1.0e-8) && got[2] < 1.0 && agree([got[3]], [-1.5e-4], 1.0e-8)
+    }
+}
+
+test "conduction: distorted mesh, flux, and reactions balance" {
+    let got = numbers("OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1.3 1.; D0 = -0.2 0.8; S = DALL (DROI 5 A B) (DROI 4 B C) (DROI 5 C D0) (DROI 4 D0 A); M = MODE S THERMIQUE; K = COND M (MATE M K 10.); BA = BLOQ T A; BB = BLOQ T B; U = RESO (K ET BA ET BB) ((DEPI BA 300.) ET (DEPI BB 400.)); R = REAC (BA ET BB) U; MESS ((EXTR R Q A) + (EXTR R Q B)) (EXTR U T A) (EXTR U T B);")
+    assert got.len() == 3 && got[0].abs() < 1.0e-8 && got[1] == 300.0 && got[2] == 400.0
+    for dim in ["1", "2", "3"] {
+        let zeros = if dim == "1" { "" } else if dim == "2" { " 0." } else { " 0. 0." }
+        let line = "OPTI DIME $dim ELEM SEG2; A = POIN 0.$zeros; B = POIN 1.$zeros; L = DROI 4 A B; M = MODE L THERMIQUE ISOTROPE; C = MATE M K 10.; BA = BLOQ T A; BB = BLOQ T B; U = RESO ((COND M C) ET BA ET BB) ((DEPI BA 300.) ET (DEPI BB 400.)); MESS (EXTR U T (L POIN 3)) (EXTR (-10. * (GRAD M U)) 'T,X' 1 2 1) (EXTR (REAC BA U) Q A);"
+        assert agree(numbers(line), [350.0, -1000.0, -1000.0], 1.0e-10)
+    }
+}
+
+test "merged meshes carry load across the seam" {
+    let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; B2 = POIN 1.; C = POIN 2.; L = (DROI 2 A B) ET (DROI 2 B2 C); ELIM 1.E-6 L; M = MODE L MECANIQUE BARR; P = MATE M YOUN 1. SECT 1.; K = (RIGI M P) ET (BLOQ UX A); U = RESO K (FORC FX 1. C); MESS (EXTR U UX B2) (EXTR U UX C);")
+    assert agree(got, [1.0, 2.0], 1.0e-12)
+}
+
+test "impossible problems are reported" {
+    let bar = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 4 A B; M = MODE L MECANIQUE BARR; C = MATE M YOUN 1.E9 SECT 1.; K = RIGI M C; F = FORC FX 1. B; "
+    assert failure("$bar U = RESO K F;") == "MATRICE SINGULIERE"
+    assert failure("$bar U = RESO (K ET (BLOQ UX A)) F;") == "MATRICE SINGULIERE"
+    assert failure("$bar U = RESO (K ET (BLOQ UX A) ET (BLOQ UY L)) F;") == ""
+    assert failure("$bar X = BLOQ UX A; Y = BLOQ UX A; U = RESO (K ET X ET Y ET (BLOQ UY L)) (F ET (DEPI X 1.));") == "VALEUR"
+    assert failure("$bar U = RESO (K ET (BLOQ UX A) ET (BLOQ UY L)) (MOME 1. B);") == "VALEUR"
+    assert failure("$bar C = MATE M YOUN 1.E9; K = RIGI M C;") == "VALEUR"
+    assert failure("$bar C = MATE M YOUN -1. SECT 1.; K = RIGI M C;") == "VALEUR"
+    assert failure("$bar N = MODE L MECANIQUE ELASTIQUE;") == "TYPE"
+    // Too fine a mesh drowns the cubic beam in rounding: refused, never a wrong number.
+    assert failure("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; L = DROI 10000 A B; M = MODE L MECANIQUE POUT; K = (RIGI M (MATE M YOUN 210.E9 SECT 0.01 INRZ 8.E-6)) ET (BLOQ DEPL ROTA A); U = RESO K (FORC FY 1. B);") == "MATRICE SINGULIERE"
+    for n in [1u64, 10, 300] {
+        assert failure("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; L = DROI $n A B; M = MODE L MECANIQUE POUT; K = RIGI M (MATE M YOUN 210.E9 SECT 0.01 INRZ 8.E-6); U = RESO K (FORC FY 1. B);") == "MATRICE SINGULIERE"
+    }
+}

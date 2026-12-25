@@ -1,0 +1,395 @@
+/// `UNIQ`, `ORIE` and `EXTR chpoint 'VALE'`.
+namespace select_tests
+
+/// What a script prints, or its error line.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+const POINTS: str = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; Q = 0. 1. 0.;"
+/// `S` faces +z; `U` is above it and `W` below.
+const PLATE: str = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; Q = 0. 1. 0.; U = .5 .5 5.; W = .5 .5 -5.; S = MANU QUA4 A B C Q;"
+
+/// Prints VRAI for each of the points `names`, in order, of the mesh `mesh`.
+priv fn points(mesh: str, names: str) -> str {
+    let out = "MESS (NBNO $mesh)"
+    let at: u64 = 1
+    for n in names.split(" ") {
+        out.push(" (EGA (POIN $mesh $at) $n)")
+        at += 1
+    }
+    "$out;"
+}
+
+test "UNIQ keeps the first of the points ELIM merged, in order" {
+    let made = "$POINTS B2 = 1. 0. 0.; A2 = 0. 0. 0.; M = B ET A ET B2 ET C ET A2; ELIM M 1.E-6; N = UNIQ M;"
+    assert play("$made MESS (NBEL M) (NBEL N) (NBNO N);") == "5 3 3"
+    assert play("$made ${points("N", "B A C")}") == "3 VRAI VRAI VRAI"
+    // The source is left alone, and doing it again changes nothing.
+    assert play("$made R = UNIQ N; MESS (NBEL M) (NBEL R);") == "5 3"
+    assert play("$made ELIM (N ET A) 1.E-6; MESS (NBEL (UNIQ N));") == "3"
+}
+
+test "UNIQ on an empty mesh and on lists" {
+    assert play("OPTI DIME 3; M = VIDE 'MAILLAGE'; N = UNIQ M; MESS (NBEL N) (VIDE N);") == "0 VRAI"
+    assert play("L = UNIQ (LECT 3 1 3 2 1); MESS (DIME L) (EXTR L 1) (EXTR L 2) (EXTR L 3);") == "3 3 1 2"
+    assert play("L = UNIQ (MOTS 'UY' 'UX' 'UY'); MESS (DIME L) (EXTR L 1) (EXTR L 2);") == "2 UY UX"
+    assert play("MESS (DIME (UNIQ (LECT)));") == "0"
+}
+
+test "UNIQ refuses what it cannot compare for sure" {
+    assert play("L = UNIQ (PROG 1. 1.);").starts_with("NON SUPPORTE UNIQ : doublons d'un objet LISTREEL")
+    assert play("$POINTS L = MANU SEG2 A B; M = UNIQ L;").starts_with("NON SUPPORTE UNIQ : doublons d'un maillage d'elements SEG2")
+    assert play("N = UNIQ 3;").starts_with("NON SUPPORTE UNIQ : doublons d'un objet ENTIER")
+    assert play("N = UNIQ (LECT 1) (LECT 2);").starts_with("TYPE UNIQ : argument non utilisable")
+}
+
+test "ORIE turns toward the point, or along the direction" {
+    for option in ["'POINT' U", "'DIRECTION' (0. 0. 1.)", "'POIN' (0.0 0.0 10000.0)"] {
+        assert play("$PLATE R = ORIE S $option; ${points("R", "A B C Q")}") == "4 VRAI VRAI VRAI VRAI"
+    }
+    for option in ["'POINT' W", "'DIRECTION' (0. 0. -1.)", "'DIRECTION' (1. 0. -.1)"] {
+        assert play("$PLATE R = ORIE S $option; ${points("R", "A Q C B")}") == "4 VRAI VRAI VRAI VRAI"
+    }
+    // Twice is once, and the source is left alone.
+    assert play("$PLATE R = ORIE S 'POINT' W; T = ORIE R 'POINT' W; ${points("T", "A Q C B")}") == "4 VRAI VRAI VRAI VRAI"
+    assert play("$PLATE R = ORIE S 'POINT' W; ${points("S", "A B C Q")}") == "4 VRAI VRAI VRAI VRAI"
+}
+
+test "ORIE brings every element to the same side, in order" {
+    let made = "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; Q = 0. 1. 0.; S = (MANU TRI3 A B C) ET (MANU TRI3 A Q C); R = ORIE S 'DIRECTION' (0. 0. 1.);"
+    assert play("$made F = ELEM R 1; G = ELEM R 2; MESS (NBEL R) (EGA (POIN F 2) B) (EGA (POIN F 3) C) (EGA (POIN G 1) A) (EGA (POIN G 2) C) (EGA (POIN G 3) Q);") == "2 VRAI VRAI VRAI VRAI VRAI"
+}
+
+test "ORIE keeps mid-side nodes on their sides" {
+    let made = "OPTI DIME 3 ELEM TRI6; A = 0. 0. 0.; B = 2. 0. 0.; C = 0. 2. 0.; E = 1. 0. 0.; F = 1. 1. 0.; G = 0. 1. 0.; S = MANU TRI6 A E B F C G; R = ORIE S 'DIRECTION' (0. 0. -1.);"
+    assert play("$made ${points("R", "A G C F B E")}") == "6 VRAI VRAI VRAI VRAI VRAI VRAI"
+}
+
+test "ORIE refuses a degenerate element" {
+    let refused = "VALEUR ORIE : element 1 : degenere"
+    let up = "R = ORIE S 'DIRECTION' (0. 0. 1.); MESS 'non';"
+    // A repeated node, a node merged by ELIM, coincident points left apart,
+    // three points in line and a crossed outline.
+    assert play("$POINTS S = MANU QUA4 A B C C; $up").starts_with(refused)
+    assert play("$POINTS P = 1. 1. 0.; S = MANU QUA4 A B C P; ELIM C P; $up").starts_with(refused)
+    assert play("$POINTS P = 1. 1. 0.; S = MANU QUA4 A B C P; ELIM S 1.E-6; $up").starts_with(refused)
+    assert play("$POINTS P = 1. 1. 0.; S = MANU QUA4 A B C P; $up").starts_with(refused)
+    assert play("$POINTS P = 2. 0. 0.; S = MANU TRI3 A B P; $up").starts_with(refused)
+    assert play("$POINTS P = 2. 1. 0.; S = MANU QUA4 A P B Q; $up").starts_with(refused)
+    assert play("OPTI DIME 3 ELEM TRI6; A = 0. 0. 0.; B = 2. 0. 0.; C = 0. 2. 0.; E = 1. 0. 0.; F = 1. 1. 0.; S = MANU TRI6 A E B F C A; $up").starts_with(refused)
+}
+
+/// The four corners at `at`, in units of K, named `A B C Q`.
+priv fn corners(at: Vec<(str, str)>, k: str) -> str {
+    let out = "OPTI DIME 3 ELEM QUA4; K = $k;"
+    let names = ["A", "B", "C", "Q"]
+    for i in 0..4 {
+        let (x, y) = at[i]
+        out.push(" ${names[i]} = ($x * K) ($y * K) 0.;")
+    }
+    out
+}
+
+/// The outlines `A B C Q` from each starting corner, one way round then the other.
+const ROUNDS: [(str, str); 8] = [
+    ("A B C Q", "A Q C B"), ("B C Q A", "B A Q C"), ("C Q A B", "C B A Q"), ("Q A B C", "Q C B A"),
+    ("A Q C B", "A B C Q"), ("B A Q C", "B C Q A"), ("C B A Q", "C Q A B"), ("Q C B A", "Q A B C"),
+]
+
+test "ORIE refuses sides that overlap or touch, wherever the outline starts" {
+    let shapes: Vec<Vec<(str, str)>> = [
+        // B C runs back along A B.
+        [("0.", "0."), ("2.", "0."), ("1.", "0."), ("0.", "2.")],
+        // Q stands on A B, which it does not end.
+        [("0.", "0."), ("4.", "0."), ("4.", "4."), ("2.", "0.")],
+    ]
+    for k in SCALES {
+        for shape in shapes {
+            for (order, _) in ROUNDS {
+                let src = "${corners(shape, k)} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' (0. 0. 1.); MESS 'non';"
+                assert play(src).starts_with("VALEUR ORIE : element 1 : degenere")
+            }
+        }
+    }
+}
+
+test "ORIE keeps straight and re-entrant corners, wherever the outline starts" {
+    let shapes: Vec<Vec<(str, str)>> = [
+        // B lies between A and C: aligned, nothing runs back.
+        [("0.", "0."), ("1.", "0."), ("2.", "0."), ("0.", "2.")],
+        // C is re-entrant.
+        [("0.", "0."), ("1.", "0."), ("0.2", "0.2"), ("0.", "1.")],
+    ]
+    for k in SCALES {
+        for shape in shapes {
+            for i in 0..8 {
+                let (order, turned) = ROUNDS[i]
+                // Both ways round come out counterclockwise seen from +z: the
+                // first four already are.
+                let wanted: str = if i < 4 { order.clone() } else { turned.clone() }
+                let src = "${corners(shape, k)} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' (0. 0. 1.); ${points("R", wanted)}"
+                assert play(src) == "4 VRAI VRAI VRAI VRAI"
+            }
+        }
+    }
+}
+
+/// Scales far from 1, where products of lengths leave the range of a real.
+const SCALES: [str; 7] = ["1.E-200", "1.E-100", "1.E-42", "1.E-6", "1.", "1.E6", "1.E100"]
+
+test "ORIE refuses a crossed outline at any scale, wherever it starts" {
+    for k in SCALES {
+        for (order, _) in ROUNDS {
+            let bow: Vec<(str, str)> = [("0.", "0."), ("3.", "2."), ("0.", "2."), ("1.", "0.")]
+            assert play("${corners(bow, k)} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' (0. 0. 1.); MESS 'non';").starts_with("VALEUR ORIE : element 1 : degenere")
+        }
+    }
+}
+
+test "ORIE takes the direction or the point at any scale" {
+    for k in SCALES {
+        let square: Vec<(str, str)> = [("0.", "0."), ("1.", "0."), ("1.", "1."), ("0.", "1.")]
+        let made = "${corners(square, k)} S = MANU QUA4 A B C Q;"
+        for option in ["'DIRECTION' (0. 0. (0. - K))", "'POINT' (0. 0. (0. - K))", "'POINT' (0. 0. -1.E200)"] {
+            assert play("$made R = ORIE S $option; ${points("R", "A Q C B")}") == "4 VRAI VRAI VRAI VRAI"
+        }
+    }
+}
+
+/// A warped-looking but flat parallelogram, its centre `(2.5 1 2)` and its
+/// normal `(-6 -5 10)`, moved by `o` and scaled by `k`; `P` stands `t` normals
+/// from the centre.
+priv fn tilted(k: str, o: str, t: str) -> str {
+    let out = "OPTI DIME 3 ELEM QUA4; K = $k; O = $o; T = $t;"
+    for (name, x, y, z) in [("A", "0.", "0.", "0."), ("B", "5.", "0.", "3."), ("C", "5.", "2.", "4."), ("Q", "0.", "2.", "1.")] {
+        out.push(" $name = (($x + O) * K) (($y + O) * K) (($z + O) * K);")
+    }
+    "$out P = ((2.5 - (6. * T) + O) * K) ((1. - (5. * T) + O) * K) ((2. + (10. * T) + O) * K);"
+}
+
+const OFFSETS: [str; 5] = ["0.", "0.1", "-7.3", "1000.3", "1.E8"]
+
+test "ORIE finds no side for a point at the centre, wherever the outline starts" {
+    for k in ["1.E-200", "1.E-42", "1.", "3.3", "1.E100"] {
+        for o in OFFSETS {
+            for (order, _) in ROUNDS {
+                let src = "${tilted(k, o, "0.")} S = MANU QUA4 $order; R = ORIE S 'POINT' P; MESS 'non';"
+                assert play(src) == "VALEUR ORIE : element 1 : cote indetermine (reference dans son plan)"
+            }
+        }
+    }
+}
+
+test "ORIE turns toward a point clearly above or below, wherever the element is" {
+    for k in ["1.E-200", "1.E-42", "1.", "3.3", "1.E100"] {
+        for o in OFFSETS {
+            for i in 0..8 {
+                let (order, turned) = ROUNDS[i]
+                // `A B C Q` shows the side of the normal; the last four do not.
+                let above: str = if i < 4 { order.clone() } else { turned.clone() }
+                let below: str = if i < 4 { turned.clone() } else { order.clone() }
+                for (t, wanted) in [("0.01", above.clone()), ("-0.01", below.clone()), ("1.E3", above.clone()), ("-1.E3", below.clone())] {
+                    let src = "${tilted(k, o, t)} S = MANU QUA4 $order; R = ORIE S 'POINT' P; ${points("R", wanted)}"
+                    assert play(src) == "4 VRAI VRAI VRAI VRAI"
+                }
+            }
+        }
+    }
+}
+
+test "ORIE walks the mid-side nodes of a quadratic outline" {
+    let made = "OPTI DIME 3 ELEM QUA8; A = 0. 0. 0.; B = 2. 0. 0.; C = 2. 2. 0.; Q = 0. 2. 0.; E = 1. 0. 0.; F = 2. 1. 0.; G = 1. 2. 0.; H = 0. 1. 0.;"
+    let up = "R = ORIE S 'DIRECTION' (0. 0. 1.); MESS (NBNO R);"
+    assert play("$made S = MANU QUA8 A E B F C G Q H; $up") == "8"
+    let refused = "VALEUR ORIE : element 1 : degenere"
+    // A middle node past its corner, then one pushed across the opposite side.
+    assert play("$made P = 3. 0. 0.; S = MANU QUA8 A P B F C G Q H; $up").starts_with(refused)
+    assert play("$made P = 1. 3. 0.; S = MANU QUA8 A P B F C G Q H; $up").starts_with(refused)
+}
+
+test "ORIE takes valid elements at any scale" {
+    for k in SCALES {
+        let made = "OPTI DIME 3 ELEM QUA4; K = $k; A = 0. 0. 0.; B = K 0. 0.; C = K K 0.; Q = 0. K 0.; S = MANU QUA4 A B C Q; R = ORIE S 'DIRECTION' (0. 0. -1.);"
+        assert play("$made ${points("R", "A Q C B")}") == "4 VRAI VRAI VRAI VRAI"
+        // One re-entrant corner, and a sliver a thousand times longer than high.
+        let dart = "OPTI DIME 3 ELEM QUA4; K = $k; A = 0. 0. 0.; B = K 0. 0.; C = (0.2 * K) (0.2 * K) 0.; Q = 0. K 0.; S = MANU QUA4 A B C Q; R = ORIE S 'DIRECTION' (0. 0. -1.);"
+        assert play("$dart ${points("R", "A Q C B")}") == "4 VRAI VRAI VRAI VRAI"
+        let sliver = "OPTI DIME 3 ELEM TRI3; K = $k; A = 0. 0. 0.; B = K 0. 0.; C = (0.5 * K) (0.001 * K) 0.; S = MANU TRI3 A B C; R = ORIE S 'DIRECTION' (0. 0. -1.);"
+        assert play("$sliver ${points("R", "A C B")}") == "3 VRAI VRAI VRAI"
+    }
+}
+
+/// `A B C Q`, a diamond ten long and two high, moved along x alone by `o` and
+/// scaled by `k`; `P` stands `z` above its centre.
+priv fn diamond(k: str, o: u64, z: str) -> str {
+    let out = "OPTI DIME 3 ELEM QUA4; K = $k;"
+    let at: Vec<(str, u64, str)> = [("A", 0, "1."), ("B", 5, "0."), ("C", 10, "1."), ("Q", 5, "2.")]
+    for (name, x, y) in at { out.push(" $name = (${x + o}. * K) ($y * K) 0.;") }
+    "$out P = (${o + 5}. * K) K ($z * K);"
+}
+
+test "ORIE draws one line between edge-on and clear, however the element is listed" {
+    for k in ["1.E-42", "1.", "1.E100"] {
+        for o in [0u64, 1000000000000] {
+            // Edge-on is a cosine of 1e-10, the longest side being 10.
+            for z in ["4.E-10", "-4.E-10", "7.5E-10", "-7.5E-10"] {
+                for (order, _) in ROUNDS {
+                    let src = "${diamond(k, o, z)} S = MANU QUA4 $order; R = ORIE S 'POINT' P; MESS 'non';"
+                    assert play(src) == "VALEUR ORIE : element 1 : cote indetermine (reference dans son plan)"
+                }
+            }
+            // Moving x leaves a plane z = 0 as sure as before.
+            for z in ["1.1E-9", "-1.1E-9", "0.001", "-0.001", "0.004", "-0.004"] {
+                for i in 0..8 {
+                    let (order, turned) = ROUNDS[i]
+                    let ccw: str = if i < 4 { order.clone() } else { turned.clone() }
+                    let cw: str = if i < 4 { turned.clone() } else { order.clone() }
+                    let wanted: str = if z.starts_with("-") { cw } else { ccw }
+                    let src = "${diamond(k, o, z)} S = MANU QUA4 $order; R = ORIE S 'POINT' P; ${points("R", wanted)}"
+                    assert play(src) == "4 VRAI VRAI VRAI VRAI"
+                }
+            }
+        }
+    }
+}
+
+test "ORIE weighs rounding on a tilted plane moved far along one axis" {
+    for axis in 0..3 {
+        let made = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 5. 0. 3.; C = 5. 2. 4.; Q = 0. 2. 1.; S = MANU QUA4 A B C Q; V = ${if axis == 0 { "1.E12 0. 0." } else if axis == 1 { "0. 1.E12 0." } else { "0. 0. 1.E12" }}; DEPL S 'PLUS' V;"
+        // `P` is moved with the mesh, `t` normals from the centre.
+        for (t, above) in [("0.01", true), ("-0.01", false)] {
+            let p = "P = ((2.5 - (6. * $t)) (1. - (5. * $t)) (2. + (10. * $t))) PLUS V;"
+            let wanted: str = if above { "A B C Q" } else { "A Q C B" }
+            assert play("$made $p R = ORIE S 'POINT' P; ${points("R", wanted)}") == "4 VRAI VRAI VRAI VRAI"
+        }
+        assert play("$made P = (2.5 1. 2.) PLUS V; R = ORIE S 'POINT' P; MESS 'non';").starts_with("VALEUR ORIE : element 1 : cote indetermine")
+    }
+}
+
+/// A `QUA4` on the plane `x = z / 10`, scaled by `k` and moved along x by `o`.
+priv fn leaning(k: str, o: str) -> str {
+    "OPTI DIME 3 ELEM QUA4; K = $k; V = ($o * K) 0. 0.; A = (0. 0. 0.) PLUS V; B = (0. K 0.) PLUS V; C = ((0.1 * K) K K) PLUS V; Q = ((0.1 * K) 0. K) PLUS V;"
+}
+
+test "ORIE weighs rounding against a direction on a tilted plane moved far" {
+    let refused = "VALEUR ORIE : element 1 : cote indetermine (reference dans son plan)"
+    for k in ["1.E-42", "1.", "1.E100"] {
+        for i in 0..8 {
+            let (order, turned) = ROUNDS[i]
+            // The first four run counterclockwise seen from +x, the others not.
+            let toward_x: str = if i < 4 { order.clone() } else { turned.clone() }
+            let against: str = if i < 4 { turned.clone() } else { order.clone() }
+            // Near the origin the direction stands just behind the plane.
+            let near = "${leaning(k, "0.")} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' (0.09999 0. 1.); ${points("R", against)}"
+            assert play(near) == "4 VRAI VRAI VRAI VRAI"
+            // Moved, `0.1` rounds by more than that: neither it nor the tangent decides.
+            for v in ["(0.09999 0. 1.)", "(0.1 0. 1.)"] {
+                let far = "${leaning(k, "1.E12")} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' $v; MESS 'non';"
+                assert play(far) == refused
+            }
+            // A point well off the plane still decides, one close to it does not.
+            let clear = "${leaning(k, "1.E12")} P = ((0.55 * K) (0.5 * K) (0.5 * K)) PLUS V; S = MANU QUA4 $order; R = ORIE S 'POINT' P; ${points("R", toward_x)}"
+            assert play(clear) == "4 VRAI VRAI VRAI VRAI"
+            let close = "${leaning(k, "1.E12")} P = ((0.051 * K) (0.5 * K) (0.5 * K)) PLUS V; S = MANU QUA4 $order; R = ORIE S 'POINT' P; MESS 'non';"
+            assert play(close) == refused
+        }
+        // A plane z = 0 moved along x stays as sure against a direction.
+        for (z, above) in [("0.001", true), ("-0.001", false)] {
+            for i in 0..8 {
+                let (order, turned) = ROUNDS[i]
+                let wanted: str = if (i < 4) == above { order.clone() } else { turned.clone() }
+                let src = "${diamond(k, 1000000000000, z)} S = MANU QUA4 $order; R = ORIE S 'DIRECTION' (1. 0. $z); ${points("R", wanted)}"
+                assert play(src) == "4 VRAI VRAI VRAI VRAI"
+            }
+        }
+    }
+}
+
+/// The node names of `outline` from each corner, both ways round; true when
+/// that is the other way round. Corners stand every `step` names.
+priv fn listings(outline: str, step: u64) -> Vec<(str, bool)> {
+    let names = outline.split(" ")
+    let n = names.len()
+    let out: Vec<(str, bool)> = []
+    for way in 0..2 {
+        for corner in 0..(n / step) {
+            let start = corner * step
+            let order = Vec.from_fn(n) { i => names[if way == 0 { (start + i) % n } else { (start + n - i) % n }].clone() }
+            let joined = order[0].clone()
+            for i in 1..n { joined.push(" ${order[i]}") }
+            out.push((joined, way == 1))
+        }
+    }
+    out
+}
+
+test "ORIE takes one decision for triangles and quadratic elements however listed" {
+    let made = "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 2. 0. 0.; C = 2. 2. 0.; Q = 0. 2. 0.; E = 1. 0. 0.; F = 2. 1. 0.; G = 1. 2. 0.; H = 0. 1. 0.; M = 1. 1. 0.;"
+    // Each outline runs counterclockwise seen from +z.
+    let cases: Vec<(str, str, u64)> = [("TRI3", "A B C", 1), ("TRI6", "A E B F C M", 2), ("QUA8", "A E B F C G Q H", 2)]
+    for (shape, outline, step) in cases {
+        for (order, other) in listings(outline, step) {
+            for (z, above) in [("1.E-3", true), ("-1.E-3", false)] {
+                // Both turn to the side of `P`; a turned element keeps its first point.
+                let first = order.split(" ")[0].clone()
+                let second = order.split(" ")[if other == above { order.split(" ").len() - 1 } else { 1 }].clone()
+                let src = "$made P = 1.2 0.7 $z; S = MANU $shape $order; R = ORIE S 'POINT' P; MESS (EGA (POIN R 1) $first) (EGA (POIN R 2) $second);"
+                assert play(src) == "VRAI VRAI"
+            }
+            let flat = "$made P = 1.2 0.7 1.E-12; S = MANU $shape $order; R = ORIE S 'POINT' P; MESS 'non';"
+            assert play(flat).starts_with("VALEUR ORIE : element 1 : cote indetermine")
+        }
+    }
+}
+
+test "ORIE refuses what has no side" {
+    assert play("$PLATE P = .5 .5 0.; R = ORIE S 'POINT' P;").starts_with("VALEUR ORIE : element 1 : cote indetermine")
+    assert play("$PLATE R = ORIE S 'DIRECTION' (1. 0. 0.);").starts_with("VALEUR ORIE : element 1 : cote indetermine")
+    assert play("$PLATE R = ORIE S 'DIRECTION' (0. 0. 0.);") == "VALEUR ORIE : direction nulle"
+    assert play("$PLATE R = ORIE S;") == "NON SUPPORTE ORIE : orientation sans 'POINT' ni 'DIRECTION'"
+    assert play("$PLATE L = MANU SEG2 A B; R = ORIE L 'POINT' U;").starts_with("NON SUPPORTE ORIE : orientation d'elements SEG2")
+    assert play("OPTI DIME 2; A = 0. 0.; B = 1. 0.; C = 1. 1.; S = MANU TRI3 A B C; R = ORIE S 'POINT' A;").starts_with("NON SUPPORTE ORIE : orientation de surfaces hors")
+    assert play("$PLATE R = ORIE (VIDE 'MAILLAGE') 'POINT' U; MESS (VIDE R);") == "VRAI"
+}
+
+/// A line of three points and the y coordinate on it.
+const LINE: str = "OPTI DIME 2 ELEM SEG2; A = 0. 3.; B = 1. 4.; C = 2. 5.; L = (MANU SEG2 A B) ET (MANU SEG2 B C); F = COOR L 2;"
+
+test "EXTR VALE lists one component in the order of the points" {
+    assert play("$LINE V = EXTR F 'VALE' 'SCAL'; MESS (DIME V) (EXTR V 1) (EXTR V 2) (EXTR V 3);") == "3 3.00000000000000E+00 4.00000000000000E+00 5.00000000000000E+00"
+    assert play("$LINE V = EXTR (COOR (INVE L) 2) 'VALE' 'SCAL'; MESS (EXTR V 1) (EXTR V 3);") == "5.00000000000000E+00 3.00000000000000E+00"
+}
+
+test "EXTR VALE follows the support it is given" {
+    assert play("$LINE P = 9. 9.; V = EXTR F 'VALE' 'SCAL' (C ET P ET A); MESS (DIME V) (EXTR V 1) (EXTR V 2) (EXTR V 3);") == "3 5.00000000000000E+00 0.00000000000000E+00 3.00000000000000E+00"
+    assert play("$LINE V = EXTR F 'VALE' 'SCAL' B; MESS (DIME V) (EXTR V 1);") == "1 4.00000000000000E+00"
+}
+
+test "EXTR VALE counts merged points once" {
+    let made = "OPTI DIME 2; A = 0. 3.; B = 1. 4.; D = 1. 4.; M = A ET B ET D; F = COOR M 2; ELIM M 1.E-6;"
+    assert play("$made V = EXTR F 'VALE' 'SCAL'; MESS (DIME V);") == "2"
+}
+
+test "EXTR still reads a component named VALE at a point" {
+    let made = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; F = MANU CHPO (A ET B) 1 'VALE' 7.;"
+    assert play("$made MESS (EXTR F 'VALE' A) (EXTR F A 'VALE');") == "7.00000000000000E+00 7.00000000000000E+00"
+    assert play("$made V = EXTR F 'VALE' 'VALE'; MESS (DIME V) (EXTR V 2);") == "2 7.00000000000000E+00"
+    assert play("$made V = EXTR F 'VALE' 'VALE' B; MESS (DIME V) (EXTR V 1);") == "1 7.00000000000000E+00"
+    assert play("$made V = EXTR F 'VALE';").starts_with("TYPE EXTR : POINT attendu pour lire 'VALE'")
+}
+
+test "EXTR VALE refuses an absent component and unknown options" {
+    assert play("$LINE V = EXTR F 'VALE' 'UX';") == "VALEUR EXTR : composante 'UX' absente du CHPOINT"
+    assert play("$LINE V = EXTR F 'VALE' 'UX' L;") == "VALEUR EXTR : composante 'UX' absente du CHPOINT"
+    assert play("V = EXTR (VIDE 'CHPOINT') 'VALE' 'SCAL';") == "VALEUR EXTR : composante 'SCAL' absente du CHPOINT"
+    assert play("$LINE V = EXTR F 'VALE' 'SCAL' 'NOID';").starts_with("TYPE EXTR : argument non utilisable")
+}

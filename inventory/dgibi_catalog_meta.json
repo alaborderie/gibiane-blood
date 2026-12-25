@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "generated": "2026-12-24",
+  "compact_reference": true,
+  "status": "verified_compact_read_only_reference",
+  "scope": "Compact metadata reference only; the 1,300-entry array is not duplicated here. Authorized distribution files remain required; no implementation source or .dgibi contents were fetched.",
+  "local_catalog_v1": {
+    "present": true,
+    "read_only": true,
+    "path": "~/.local/share/gibiane-benchmark/catalog-v1/catalog-v1.json",
+    "directory": "~/.local/share/gibiane-benchmark/catalog-v1/",
+    "count": 1300,
+    "sha256": "36ebbe364d563cc2357831fc5597a18f5320ba613046c551fac7333c55f00d5b",
+    "sha256sums_path": "~/.local/share/gibiane-benchmark/catalog-v1/SHA256SUMS",
+    "sha256sums_verified": true,
+    "sha256sums_verification_command": "(cd ~/.local/share/gibiane-benchmark/catalog-v1 && sha256sum -c SHA256SUMS)",
+    "sha256sums_results": [
+      {
+        "file": "catalog-v1.json",
+        "sha256": "36ebbe364d563cc2357831fc5597a18f5320ba613046c551fac7333c55f00d5b",
+        "result": "OK"
+      },
+      {
+        "file": "README.md",
+        "sha256": "7bf2a5b0dd7f591e8a18689edb1621bc55431e6bbb194b12475d0e98dcb4ad24",
+        "result": "OK"
+      }
+    ],
+    "catalog_id": "catalog-v1",
+    "source_schema_version": 1,
+    "generated_at_utc": "2026-12-24T18:17:24Z",
+    "source_snapshot": {
+      "repository": "cast3m/cast3m",
+      "tree_sha": "66c53ced90cd00ae9cda59f99693a7b8d7daca39",
+      "truncated": false,
+      "total_tree_entries": 9136,
+      "dgibi_directory": {
+        "path": "dgibi",
+        "git_tree_sha1": "fa94ab5eeda47013ef68888b17cd613661a55fc5",
+        "mode": "040000",
+        "entry_count": 1300,
+        "dgibi_file_count": 1300,
+        "companion_file_count": 0
+      }
+    },
+    "casing_audit": {
+      "case_preserved_from_git_tree": true,
+      "count": 1300,
+      "mixed_case_filename_count": 241,
+      "lowercase_filename_count": 1059,
+      "case_insensitive_path_collisions": 0
+    },
+    "verification_stages": {
+      "stage_order": [
+        "inventory",
+        "parse",
+        "execute",
+        "internal_assertions",
+        "oracle_numeric_compare"
+      ],
+      "counts": {
+        "inventory": {
+          "blocked": 1300
+        },
+        "parse": {
+          "blocked": 1300
+        },
+        "execute": {
+          "blocked": 1300
+        },
+        "internal_assertions": {
+          "blocked": 1300
+        },
+        "oracle_numeric_compare": {
+          "blocked": 1300
+        }
+      },
+      "all_1300_blocked": true,
+      "entry_default_status": "inventoried_blocked_source",
+      "entry_default_reason": "source_rights_and_version_unverified_prefer_official_distribution"
+    },
+    "reference_counts": {
+      "references": {
+        "reference_a_cea_web_examples_index": {
+          "label": "CEA web examples index",
+          "url": "https://www-cast3m.cea.fr/index.php?page=exemples",
+          "scope": "consulted copy (undated)",
+          "count": 1578,
+          "count_kind": "search_results",
+          "retrieval_status": "http_403_from_linux_at_catalog_generation",
+          "count_provenance": "Value recorded from task brief; live fetch returned HTTP 403 from Linux."
+        },
+        "reference_b_cea_2023_test_case_classification_pdf": {
+          "label": "CEA 2023 Cast3M test-case classification PDF",
+          "url": "https://www-cast3m.cea.fr/html/doc/Classification_Cas_tests_Cast3M_2023.pdf#page=4",
+          "year": 2023,
+          "scope": "dgibi/ directory of distribution",
+          "count": 1457,
+          "count_kind": "test_cases",
+          "count_provenance": "Value recorded from task brief."
+        },
+        "reference_c_github_tree_snapshot": {
+          "label": "GitHub git-tree metadata snapshot",
+          "repository": "cast3m/cast3m",
+          "tree_sha": "66c53ced90cd00ae9cda59f99693a7b8d7daca39",
+          "scope": "dgibi/*.dgibi (case-insensitive extension) in tree metadata",
+          "count": 1300,
+          "companion_files": 0,
+          "count_kind": "dgibi_files_in_tree_metadata",
+          "count_provenance": "Exact count from API tree metadata response."
+        }
+      },
+      "denominator_integrity": {
+        "reference_counts_kept_separate": true,
+        "summed_total_defined": false,
+        "reconciliation_status": "not_attempted",
+        "note": "Reference A, B, and C denominators are independent and must never be added together."
+      }
+    },
+    "source_rights": {
+      "official_release_version_established": false,
+      "reuse_redistribution_rights_established": false,
+      "authorized_distribution_required_for_execution": true,
+      "statement": "This GitHub mirror establishes neither the official Cast3M release version nor reuse/redistribution rights. Authorized distribution files remain required for execution; every entry starts as inventoried_blocked_source."
+    },
+    "entry_note": "Entries are read from catalog-v1.json after SHA256 verification; not duplicated in this file."
+  },
+  "reference_counts": {
+    "policy": "Version-specific snapshots of overlapping case-test collections. Report each separately; never sum or double-count across sources.",
+    "summed_total_defined": false,
+    "sources": [
+      {
+        "id": "cea_web_exemples",
+        "label": "CEA web examples index",
+        "url": "https://www-cast3m.cea.fr/index.php?page=exemples",
+        "http_status": 403,
+        "count": 1578,
+        "count_unit": "search_results",
+        "provenance": "Value recorded from task brief; live fetch returned HTTP 403 from Linux."
+      },
+      {
+        "id": "cea_classification_2023",
+        "label": "CEA 2023 Cast3M test-case classification PDF",
+        "url": "https://www-cast3m.cea.fr/html/doc/Classification_Cas_tests_Cast3M_2023.pdf#page=4",
+        "http_status": 403,
+        "count": 1457,
+        "count_unit": "dgibi/ directory of distribution",
+        "provenance": "Value recorded from task brief."
+      },
+      {
+        "id": "github_metadata_tree_66c53ced",
+        "label": "GitHub git-tree metadata snapshot",
+        "url": "https://api.github.com/repos/cast3m/cast3m/git/trees/66c53ced90cd00ae9cda59f99693a7b8d7daca39?recursive=1",
+        "http_status": 200,
+        "count": 1300,
+        "count_unit": "dgibi/*.dgibi (case-insensitive extension) in tree metadata",
+        "provenance": "Exact count from API tree metadata response."
+      }
+    ],
+    "reconciliation_note": "1,578 / 1,457 / 1,300 are separate overlapping version snapshots; never summed. The shared read-only catalog-v1.json carries the full 1,300-entry metadata array; this file references it by verified SHA256 instead of duplicating entries."
+  },
+  "blocked_reason": "All 1,300 shared catalog-v1 entries and all five verification stages are blocked pending authorized official Cast3M distribution. The GitHub mirror establishes neither official release version nor reuse/redistribution rights.",
+  "source_rights_disclaimer": "This GitHub mirror establishes neither the official Cast3M release version nor reuse/redistribution rights. Authorized distribution files remain required for execution; every entry starts as inventoried_blocked_source.",
+  "disk_policy": "Compact reference only (no 1,300-entry array duplicated; shared manifest read-only)."
+}

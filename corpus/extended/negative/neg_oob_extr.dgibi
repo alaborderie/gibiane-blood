@@ -1,0 +1,6 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+LX = PROG 1. 2. 3.;
+X = EXTR LX 7;
+MESS 'RESULT_X' X;
+FIN;

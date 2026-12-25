@@ -1,0 +1,274 @@
+/// Source text to tokens. Gibiane is case-insensitive outside quotes, a `*` in
+/// column 1 starts a comment line, and `D` is a valid real exponent.
+namespace syntax
+
+@derive(Copy, Eq)
+pub enum Infix { Add, Sub, Mul, Div, Pow, Lt, Gt, Le, Ge, Eq, Ne, And, Or }
+
+pub enum Token {
+    Int(i64)
+    Real(algebra.Number)
+    Text(str)
+    /// Upper-cased identifier.
+    Name(str)
+    Op(Infix)
+    Open
+    Close
+    Dot
+    Assign
+    Semi
+    /// Lexical error, raised only if the parser gets this far: text after a
+    /// top-level `FIN;` never matters.
+    Bad(str)
+}
+
+pub struct Lexeme {
+    pub token: Token
+    pub line: u64
+}
+
+pub fn Infix.symbol(op: Infix) -> str {
+    match op {
+        .Add => "+",
+        .Sub => "-",
+        .Mul => "*",
+        .Div => "/",
+        .Pow => "**",
+        .Lt => "<",
+        .Gt => ">",
+        .Le => "<=",
+        .Ge => ">=",
+        .Eq => "EGA",
+        .Ne => "NEG",
+        .And => "ET",
+        .Or => "OU",
+    }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == ',' || c == ':' }
+
+priv fn is_name_start(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '&' || c == '@' || c == '%' || c == '#' || c == '!' || c == '$'
+}
+
+priv fn is_name_byte(c: u8) -> bool { is_name_start(c) || is_digit(c) }
+
+/// The byte at `i`, or a newline past the end.
+priv fn peek(src: str, i: u64) -> u8 { if i < src.len() { src.byte(i) } else { '\n' } }
+
+/// True when the previous token closes an operand, so a sign after it can be a binary operator.
+priv fn ends_operand(out: Vec<Lexeme>) -> bool {
+    if out.is_empty() { return false }
+    out[out.len() - 1].token is .Int(_) | .Real(_) | .Text(_) | .Name(_) | .Close
+}
+
+priv fn at_statement_start(out: Vec<Lexeme>) -> bool {
+    out.is_empty() || out[out.len() - 1].token is .Semi
+}
+
+struct Number { token: Token, end: u64 }
+
+/// Reads an unsigned number at `start`. Glued to a table dot (`T.1.2`) only an
+/// integer index is read; after a blank (`T . 2.5`) the key is a whole number.
+priv fn number(src: str, start: u64, negative: bool, index_only: bool) -> Number {
+    let i = start
+    let digits = if negative { "-" } else { "" }
+    while is_digit(peek(src, i)) {
+        digits.push(src[i..i + 1])
+        i += 1
+    }
+    let is_real = false
+    if !index_only {
+        if peek(src, i) == '.' {
+            is_real = true
+            if i == start { digits.push("0") }
+            i += 1
+            digits.push(".")
+            if !is_digit(peek(src, i)) { digits.push("0") }
+            while is_digit(peek(src, i)) {
+                digits.push(src[i..i + 1])
+                i += 1
+            }
+        }
+        let e = peek(src, i)
+        if e == 'E' || e == 'e' || e == 'D' || e == 'd' {
+            let j = i + 1
+            if peek(src, j) == '+' || peek(src, j) == '-' { j += 1 }
+            if is_digit(peek(src, j)) {
+                is_real = true
+                digits.push("e")
+                if peek(src, i + 1) == '-' { digits.push("-") }
+                while is_digit(peek(src, j)) {
+                    digits.push(src[j..j + 1])
+                    j += 1
+                }
+                i = j
+            }
+        }
+    }
+    let token: Token = if is_real {
+        let v = std.num.parse_f64(digits) catch { std.Malformed { .. } => std.f64.NAN }
+        if v.is_finite() { .Real(literal(v, digits)) } else { .Bad("nombre reel hors limites : $digits") }
+    } else {
+        try { Token.Int(std.num.parse_i64(digits)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Token.Bad("nombre entier hors limites : $digits") }
+    }
+    Number { token, end: i }
+}
+
+priv fn word_operator(name: str) -> Option<Infix> {
+    match name {
+        "ET" => .Some(.And),
+        "OU" => .Some(.Or),
+        "EGA" => .Some(.Eq),
+        "NEG" => .Some(.Ne),
+        _ => .None,
+    }
+}
+
+/// The operator a quoted string spells, as in `A 'ET' B` or `X '/' 2.`.
+pub fn quoted_infix(text: str) -> Option<Infix> {
+    let folded = std.text.ascii_upper_str(text)
+    match folded {
+        "+" => .Some(.Add),
+        "-" => .Some(.Sub),
+        "*" => .Some(.Mul),
+        "/" => .Some(.Div),
+        "**" => .Some(.Pow),
+        "<" => .Some(.Lt),
+        ">" => .Some(.Gt),
+        "<EG" | "<=" => .Some(.Le),
+        ">EG" | ">=" => .Some(.Ge),
+        _ => word_operator(folded),
+    }
+}
+
+/// Tokenises a whole script. The result always ends with `Semi` or `Bad`.
+pub fn tokenize(src: str) -> Vec<Lexeme> {
+    let out: Vec<Lexeme> = []
+    let line: u64 = 1
+    let i: u64 = 0
+    let fresh_line = true
+    let after_blank = true
+    while i < src.len() {
+        let c = src.byte(i)
+        let column_one = i == 0 || src.byte(i - 1) == '\n'
+        if c == '*' && (column_one || (fresh_line && at_statement_start(out))) {
+            while peek(src, i) != '\n' { i += 1 }
+            if i >= src.len() { break }
+        }
+        c = src.byte(i)
+        if c == '\n' {
+            line += 1
+            i += 1
+            fresh_line = true
+            after_blank = true
+            continue
+        }
+        if is_blank(c) {
+            i += 1
+            after_blank = true
+            continue
+        }
+        let spaced = after_blank
+        fresh_line = false
+        after_blank = false
+        let next = peek(src, i + 1)
+        if is_name_start(c) {
+            let j = i
+            while is_name_byte(peek(src, j)) { j += 1 }
+            let name = std.text.ascii_upper_str(src[i..j].clone())
+            let token: Token = match word_operator(name) {
+                .Some(op) => .Op(op),
+                .None => .Name(name.clone()),
+            }
+            out.push(Lexeme { token, line })
+            i = j
+            continue
+        }
+        let glued_dot = c == '.' && !spaced && ends_operand(out)
+        let signed = (c == '-' || c == '+') && (is_digit(next) || (next == '.' && is_digit(peek(src, i + 2)))) && (spaced || !ends_operand(out))
+        if is_digit(c) || signed || (c == '.' && is_digit(next) && !glued_dot) {
+            let glued_index = !spaced && !out.is_empty() && out[out.len() - 1].token is .Dot
+            let n = number(src, if signed { i + 1 } else { i }, c == '-', glued_index)
+            i = n.end
+            let bad = n.token is .Bad(_)
+            out.push(Lexeme { token: n.token.clone(), line })
+            if bad { return out }
+            continue
+        }
+        if c == '\'' {
+            let j = i + 1
+            let text = ""
+            let closed = false
+            let from = j
+            while peek(src, j) != '\n' {
+                if src.byte(j) == '\'' {
+                    text.push(src[from..j])
+                    if peek(src, j + 1) == '\'' {
+                        text.push("'")
+                        j += 2
+                        from = j
+                        continue
+                    }
+                    closed = true
+                    break
+                }
+                j += 1
+            }
+            if !closed {
+                out.push(Lexeme { token: .Bad("chaine de caracteres non terminee (apostrophe manquante)"), line })
+                return out
+            }
+            out.push(Lexeme { token: .Text(text), line })
+            i = j + 1
+            continue
+        }
+        let width: u64 = 1
+        let token: Token = match c {
+            '(' => .Open,
+            ')' => .Close,
+            ';' => .Semi,
+            '=' => .Assign,
+            '.' => .Dot,
+            '+' => .Op(.Add),
+            '-' => .Op(.Sub),
+            '/' => .Op(.Div),
+            '*' => if next == '*' { width = 2; .Op(.Pow) } else { .Op(.Mul) },
+            '<' | '>' => {
+                let less = c == '<'
+                if next == '=' { width = 2 }
+                let second = peek(src, i + 2)
+                let word_form = (next == 'E' || next == 'e') && (second == 'G' || second == 'g') && !is_name_byte(peek(src, i + 3))
+                if word_form { width = 3 }
+                if width == 1 { .Op(if less { Infix.Lt } else { Infix.Gt }) } else { .Op(if less { Infix.Le } else { Infix.Ge }) }
+            },
+            _ => .Bad("caractere inattendu (octet $c)"),
+        }
+        let bad = token is .Bad(_)
+        out.push(Lexeme { token, line })
+        if bad { return out }
+        i += width
+    }
+    if !at_statement_start(out) {
+        out.push(Lexeme { token: .Bad("instruction non terminee en fin de fichier (point-virgule manquant)"), line })
+    }
+    out
+}
+
+/// Up to 15 digits a real tells the decimal apart, and stands for it. The others
+/// are lost.
+pub fn literal(v: f64, digits: str) -> algebra.Number {
+    let kept: u64 = 0
+    let zeros: u64 = 0
+    for i in 0..digits.len() {
+        let c = peek(digits, i)
+        if c == 'e' { break }
+        if c == '.' || (c == '0' && kept == 0) { continue }
+        zeros = if c == '0' { zeros + 1 } else { 0 }
+        kept += 1
+    }
+    if kept - zeros <= 15 { return algebra.Number.of(v) }
+    algebra.Number { x: v, error: 0.5 * std.f64.EPSILON * v.abs(), written: false, tag: mesh.LITERAL }
+}

@@ -1,0 +1,13 @@
+* Bande de COQ4 en flexion cylindrique sous un moment au bout.
+* ATTENDU FLECHE = -2.6E-3 1E-8
+* ATTENDU MOMENT = 100. 1E-8
+OPTI DIME 3 ELEM QUA4 ;
+A = 0. 0. 0. ; B = 1. 0. 0. ;
+S = (DROI 5 A B) TRAN 1 (0. 0.2 0.) ;
+MO = MODE S MECANIQUE ELASTIQUE COQ4 ;
+MA = MATE MO YOUN 2.1E11 NU 0.3 EPAI 1.E-2 ;
+CL = (BLOQ UY RX RZ S) ET (BLOQ UX UZ RY (S COTE 4)) ;
+U = RESO ((RIGI MO MA) ET CL) (MOME MY 20. (S COTE 2)) ;
+MESS 'FLECHE =' (EXTR U UZ B) ;
+MESS 'MOMENT =' (MAXI (EXCO (SIGM MO MA U) M11)) ;
+FIN ;

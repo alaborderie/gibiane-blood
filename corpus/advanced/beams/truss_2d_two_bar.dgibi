@@ -1,0 +1,23 @@
+* Symmetric two-bar truss, vertical apex load.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'SEG2' 'MODE' 'PLAN' 'CONT';
+* Supports 2. m apart, loaded apex below: two bars at 45 degrees
+P1 = -1. 0.;
+P2 = 1. 0.;
+P3 = 0. -1.;
+LI = (DROI 1 P1 P3) ET (DROI 1 P3 P2);
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'BARR';
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 0.3 'SECT' 1.E-4;
+RI1 = RIGI MO1 MA1;
+CL1 = BLOQ P1 'UX' 'UY';
+CL2 = BLOQ P2 'UX' 'UY';
+F1 = FORC 'FY' -1.E4 P3;
+U1 = RESO (RI1 ET CL1 ET CL2) F1;
+UY = EXTR U1 'UY' P3;
+NX = EXCO (SIGM MO1 MA1 U1) 'EFFX';
+NMAX = MAXI NX;
+NMIN = MINI NX;
+MESS 'RESULT_UY_APEX' UY;
+MESS 'RESULT_N_MAX' NMAX;
+MESS 'RESULT_N_MIN' NMIN;
+FIN;

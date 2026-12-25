@@ -1,0 +1,203 @@
+/// `ENVE`, `ARET`, `REGE`, `ELEM 'APPU'`, `LIST 'RESU'` and `VECT`.
+namespace topo_tests
+
+/// What a script prints, or `KIND message` when it stops on an error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn kind(src: str) -> str { play(src).split(" ")[0].clone() }
+
+/// A unit cube of `shape` elements, cut in `n` along x.
+priv fn cube(shape: str, n: u64) -> str {
+    "OPTI DIME 3 ELEM $shape; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI $n A B; S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); "
+}
+
+/// A tetrahedron and two that share its faces or stand apart.
+const TETS: str = "OPTI DIME 3 ELEM TET4; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; D = 0. 0. 1.; E = 1. 1. 1.; T1 = MANU 'TET4' A B C D; T2 = MANU 'TET4' B C D E; "
+
+test "ENVE: faces of each solid, the shared ones cancelled" {
+    let count = "E = ENVE V; MESS (NBEL E) (NBNO E);"
+    assert play("${cube("CUB8", 1)} $count") == "6 8"
+    assert play("${cube("CUB8", 2)} $count") == "10 12"
+    assert play("${cube("CU20", 1)} $count") == "6 20"
+    assert play("${cube("CU20", 2)} $count") == "10 32"
+    assert play("${cube("CU20", 2)} E = ENVE V; MESS (NBEL (E ELEM QUA8));") == "10"
+    assert play("$TETS MESS (NBEL (ENVE T1)) (NBEL (ENVE (T1 ET T2)));") == "4 6"
+    let wedge = "OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1. 0. 0.; C = 0. 1. 0.; S = MANU 'TRI3' A B C; "
+    assert play("$wedge V = S VOLU 1 'TRAN' (0. 0. 1.); E = ENVE V; MESS (NBEL (E ELEM TRI3)) (NBEL (E ELEM QUA4));") == "2 3"
+    assert play("$wedge V = S VOLU 2 'TRAN' (0. 0. 1.); E = ENVE V; MESS (NBEL (E ELEM TRI3)) (NBEL (E ELEM QUA4));") == "2 6"
+}
+
+test "ENVE: quadratic faces keep each mid-side node between its corners" {
+    // Each node of the skin of one CU20 is a node of the cube, and the middle
+    // of each side of each QUA8 is the mean of its two corners.
+    let src = "${cube("CU20", 1)} E = ENVE V; OK = VRAI; REPETER F (NBEL E); Q = E ELEM &F; REPETER K 4; I = (2 * &K) - 1; J = 2 * &K; SI (&K EGA 4); N = 1; SINON; N = J + 1; FINSI; M = Q POIN J; D = (((Q POIN I) PLUS (Q POIN N)) / 2.) MOIN M; X Y Z = COOR D; OK = OK ET (((ABS X) + (ABS Y) + (ABS Z)) < 1.E-12); FIN K; FIN F; MESS OK;"
+    assert play(src) == "VRAI"
+}
+
+/// Signed volume enclosed by the faces of `E`, from their first three corners
+/// (flat faces): positive when they face outwards.
+priv fn flux(step: u64) -> str {
+    let second = 1 + step
+    let third = 1 + (2 * step)
+    let fourth = 1 + (3 * step)
+    "W = 0.; REPETER F (NBEL E); Q = E ELEM &F; X1 Y1 Z1 = COOR (Q POIN 1); X2 Y2 Z2 = COOR (Q POIN $second); X3 Y3 Z3 = COOR (Q POIN $third); X4 Y4 Z4 = COOR (Q POIN $fourth); UX = X3 - X1; UY = Y3 - Y1; UZ = Z3 - Z1; VX = X4 - X2; VY = Y4 - Y2; VZ = Z4 - Z2; NX = (UY * VZ) - (UZ * VY); NY = (UZ * VX) - (UX * VZ); NZ = (UX * VY) - (UY * VX); W = W + ((((X1 * NX) + (Y1 * NY)) + (Z1 * NZ)) / 6.); FIN F; MESS (CHAI FORMAT '(F6.3)' W);"
+}
+
+test "ENVE: faces point outwards, even from a volume swept downwards" {
+    assert play("${cube("CUB8", 2)} E = ENVE V; ${flux(1)}").trim() == "1.000"
+    assert play("${cube("CU20", 2)} E = ENVE V; ${flux(2)}").trim() == "1.000"
+    let down = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 1 A B) TRAN 1 (0. 1. 0.); V = S VOLU 2 'TRAN' (0. 0. -1.); "
+    assert play("$down E = ENVE V; ${flux(1)}").trim() == "1.000"
+}
+
+test "ENVE: points merged by ELIM cancel the faces between two blocks" {
+    let two = "${cube("CUB8", 1)} W = V PLUS (1. 0. 0.); T = V ET W; "
+    assert play("$two MESS (NBEL (ENVE T));") == "12"
+    assert play("$two ELIM 1.E-8 T; E = ENVE T; MESS (NBEL E) (NBNO E);") == "10 12"
+}
+
+test "ENVE: what has no volume is refused" {
+    let square = "OPTI DIME 3 ELEM QUA4; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); "
+    assert kind("$square E = ENVE S;") == "NON"
+    assert kind("$square E = ENVE L;") == "NON"
+    assert kind("${cube("CUB8", 1)} E = ENVE (V ET S);") == "NON"
+}
+
+test "ARET: the twelve edges of a box, SEG2 or SEG3" {
+    assert play("${cube("CUB8", 1)} R = ARET V; MESS (NBEL (R ELEM SEG2)) (NBNO R);") == "12 8"
+    assert play("${cube("CU20", 1)} R = ARET V; MESS (NBEL (R ELEM SEG3)) (NBNO R);") == "12 20"
+    // Cut in two along x: the four edges along x come in two pieces, and the
+    // flat seam round the middle is not an edge.
+    assert play("${cube("CUB8", 2)} R = ARET V; MESS (NBEL R);") == "16"
+    assert play("${cube("CUB8", 2)} R = ARET (ENVE V); MESS (NBEL R);") == "16"
+    // Nothing is kept at more than a right angle; at zero the seam is.
+    assert play("${cube("CUB8", 2)} MESS (NBEL (ARET V 90.)) (NBEL (ARET V 0.));") == "16 20"
+    assert play("${cube("CUB8", 2)} MESS (NBEL (ARET V 91.));") == "0"
+    assert kind("${cube("CUB8", 1)} R = ARET V -1.;") == "VALEUR"
+    assert kind("${cube("CUB8", 1)} R = ARET V 181.;") == "VALEUR"
+    assert kind("${cube("CUB8", 1)} R = ARET L;") == "NON"
+}
+
+test "ARET: a smooth surface has no edge, a fold has one, a free rim is one" {
+    // A torus of 24 by 12 facets: neighbours differ by 15 to 30 degrees.
+    let torus = "OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; Z = 0. 0. 1.; C = CERC 24 'ROTA' 360. (3. 0. 0.) (2. 0. 0.) (2. 1. 0.) 'ELIM'; S = C ROTA 24 360. O Z; ELIM 1.E-8 S; "
+    assert play("$torus MESS (NBEL (ARET S 45.));") == "0"
+    // A tube of the same kind keeps its two rims only.
+    let tube = "OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; C = CERC 24 'ROTA' 360. (1. 0. 0.) O (0. 0. 1.) 'ELIM'; S = C TRAN 3 (0. 0. 1.); "
+    assert play("$tube MESS (NBEL (ARET S)) (NBEL (ARET S 10.));") == "48 120"
+    // Two squares at a right angle, numbered either way round.
+    let fold = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D = 0. 1. 0.; E = 1. 0. 1.; F = 1. 1. 1.; P = MANU 'QUA4' A B C D; "
+    for second in ["B E F C", "C F E B"] {
+        assert play("$fold Q = MANU 'QUA4' $second; MESS (NBEL (ARET (P ET Q))) (NBEL (ARET (P ET Q) 91.));") == "7 6"
+    }
+}
+
+test "REGE: merged points and repeated elements" {
+    let two = "${cube("CUB8", 1)} W = V PLUS (1. 0. 0.); T = V ET W ET V; "
+    assert play("$two ELIM 1.E-8 T; R = REGE T; MESS (NBEL T) (NBEL R) (NBNO R);") == "3 2 12"
+    assert play("$two ELIM 1.E-8 T; MESS (NBEL (ARET (REGE T)));") == "16"
+    // Nothing to do on a clean mesh.
+    assert play("${cube("CU20", 2)} R = REGE V; MESS (NBEL R) (NBNO R);") == "2 32"
+    // The same element numbered twice is one.
+    assert play("$TETS U = MANU 'TET4' B A C D; MESS (NBEL (REGE (T1 ET U ET T2)));") == "2"
+}
+
+test "ELEM 'APPU': all the points of an element, or one" {
+    let strip = "OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 3. 0. 0.; S = (DROI 3 A B) TRAN 1 (0. 1. 0.); X = COOR 1 S; "
+    assert play("$strip P = X POIN 'EGINFE' 1.; MESS (NBEL (S ELEM 'APPU' 'STRI' P)) (NBEL (S ELEM 'APPU' 'LARG' P)) (NBEL (S ELEM 'APPU' P)) (NBEL (ELEM S 'APPU' 'LARG' P));") == "1 2 1 2"
+    assert play("$strip P = X POIN 'EGAL ' 0.; MESS (NBEL (S ELEM 'APPU ' 'LARG ' (P)));") == "1"
+    assert play("$strip MESS (NBEL (S ELEM 'APPU ' 'LARG ' B));") == "1"
+    assert kind("$strip P = X POIN 'EGAL' 0.; R = S ELEM 'APPU ' 'STRI ' P;") == "VALEUR"
+    let merged = "$strip T = S PLUS (3. 0. 0.); U = S ET T; ELIM 1.E-8 U; "
+    assert play("$merged MESS (NBEL (U ELEM 'APPU' 'LARG' B)) (NBEL (U ELEM 'APPU' 'STRI' S));") == "2 3"
+}
+
+test "COUL, POIN and TRAC read keywords with a trailing blank" {
+    let src = "${cube("CUB8", 1)} E = (ENVE V) COUL 'TURQ '; Z = COOR 3 E; P = Z POIN 'EGAL ' 1.; TRAC 'FACE ' (E ELEM 'APPU ' 'STRI ' P); TRAC 'CACH ' E; MESS (NBNO P);"
+    assert play(src).ends_with("4")
+}
+
+test "LIST 'RESU' counts and ranges instead of rows" {
+    let mesh = play("${cube("CUB8", 2)} LIST 'RESU' V;")
+    assert mesh.contains("MAILLAGE : 2 elements, 12 noeuds") && mesh.contains("CUB8 : 2 elements") && !mesh.contains("CUB8 1 :")
+    let field = play("${cube("CUB8", 2)} Z = COOR 1 V; LIST RESU Z;")
+    assert field.contains("SCAL : 12 valeurs, min 0.00000000000000E+00, max 1.00000000000000E+00") && !field.contains("noeud")
+    assert play("LIST 'RESU' (PROG 3. -1. 2.);") == "LISTREEL : 3 valeurs, min -1.00000000000000E+00, max 3.00000000000000E+00"
+    assert play("LIST (PROG 3.);").contains("de 1 valeurs")
+    // Alone, the word is listed like any other.
+    assert play("LIST 'RESU';") == "MOT : RESU"
+}
+
+priv const FIELD: str = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 1 A B) TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); U = MANU 'CHPO' S 3 'FX' 1. 'FY' 0. 'FZ' 2.; "
+
+test "VECT: components by family, list or name, with scale and colour" {
+    assert play("$FIELD W = VECT U 'FORC ' 'VERT ' 5.E-3; LIST W;") == "VECTEUR FX FY FZ : 4 vecteurs, echelle 5.00000000000000E-03, couleur VERT"
+    assert play("$FIELD W = VECT U 2. (MOTS 'FX' 'FZ'); X = W COUL 'BLEU '; LIST X;") == "VECTEUR FX FZ : 4 vecteurs, echelle 2.00000000000000E+00, couleur BLEU"
+    assert play("$FIELD W = VECT U FX FY FZ; MESS (TYPE (W ET W));") == "VECTEUR"
+    assert kind("$FIELD W = VECT U 'DEPL';") == "VALEUR"
+    assert kind("$FIELD W = VECT U (MOTS 'FX' 'NOPE');") == "VALEUR"
+    assert kind("$FIELD W = VECT U;") == "TYPE"
+    assert play("$FIELD W = VECT U 'FORC'; TRAC W V; TRAC (W COUL 'ROUG') V (0. 0. 9.) 'SECT' A B (0. 1. 0.); MESS 'fin';").ends_with("fin")
+}
+
+priv fn drawn(dir: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(dir.clone()), .Some(dir.clone()))?
+            "ok"
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+        }
+    }
+}
+
+test "VECT is drawn as one arrow a point, and only under 'SVG'" {
+    provide { std.sys.SystemFs } {
+        let root = "build/topo/vect"
+        let made = try {
+            if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+            std.sys.Fs.make_dir_all(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        let body = "$FIELD W = VECT U 0.5 'FORC' 'ROUG'; TRAC W; TRAC (W COUL 'BLEU') (ARET V) 'FACE';"
+        assert drawn(root, body) == "ok"
+        assert !(try { std.sys.Fs.exists("$root/trace_001.svg")? } catch { _ => true })
+        assert drawn(root, "OPTI 'TRAC' 'SVG'; $body") == "ok"
+        let first = std.sys.Fs.read_text("$root/trace_001.svg") catch { _ => "" }
+        assert first.split("<path").len() - 1 == 4 && first.contains("#d62020") && first.ends_with("</svg>\n")
+        let second = std.sys.Fs.read_text("$root/trace_002.svg") catch { _ => "" }
+        assert second.split("<path").len() - 1 == 4 && second.split("<polyline").len() - 1 == 12 && second.contains("#1f4fd8")
+    }
+}
+
+test "VECT: LISTMOTS components are read like explicit ones, blanks and case apart" {
+    let listed = play("$FIELD W = VECT U (MOTS 'FX ' 'fy '); LIST W;")
+    assert listed.starts_with("VECTEUR FX FY : 4 vecteurs") && listed == play("$FIELD W = VECT U 'FX ' 'fy '; LIST W;")
+    let solid = "${cube("CUB8", 1)} U = MANU 'CHPO' V 3 'UX' 1. 'UY' 2. 'UZ' 3.; W = VECT U (MOTS 'UX ' 'UY ' 'UZ '); LIST W;"
+    assert play(solid).starts_with("VECTEUR UX UY UZ : 8 vecteurs")
+}
+
+test "ARET: a shared edge keeps its mid-side node whichever face comes first" {
+    // Two faces on either side of A B, one of them made quadratic: the shared
+    // edge is interior and flat at 0 degrees, so it is listed with its middle.
+    // Every SEG3 has that middle between its ends, and both orders agree.
+    let check = "MESS (NBEL (R ELEM SEG2)) (NBEL (R ELEM SEG3)) (NBNO R); Q = R ELEM SEG3; OK = VRAI; REPETER K (NBEL Q); E = Q ELEM &K; D = (((E POIN 1) PLUS (E POIN 3)) / 2.) MOIN (E POIN 2); X Y = COOR D; OK = OK ET (((ABS X) + (ABS Y)) < 1.E-12); FIN K; MESS OK;"
+    let tri = "OPTI DIME 2 ELEM TRI3; A = 0. 0.; B = 1. 0.; C = 0. 1.; D = 1. -1.; P = MANU 'TRI3' A B C; S = CHAN 'QUADRATIQUE' (MANU 'TRI3' B A D); "
+    let quad = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; E = 1. -1.; F = 0. -1.; P = MANU 'QUA4' A B C D; S = CHAN 'QUADRATIQUE' (MANU 'QUA4' B A F E); "
+    for (setup, want) in [(tri, "2 3 7\n VRAI"), (quad, "3 4 10\n VRAI")] {
+        for both in ["(P ET S)", "(S ET P)"] {
+            assert play("$setup R = ARET $both 0.; $check") == want
+        }
+    }
+}

@@ -1,0 +1,407 @@
+/// Free meshing of a plane surface inside closed lines: a triangulation that
+/// keeps every given edge, refined to the size of the nearby edges.
+namespace surface
+
+@derive(Copy)
+pub enum Refusal { NotLines, Open, NotFlat, Crossed, TooBig }
+
+const MAX_POINTS: u64 = 200_000
+
+@derive(Copy)
+struct Flat { x: f64, y: f64 }
+
+/// Twice the signed area of a triangle.
+priv fn area(a: Flat, b: Flat, c: Flat) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+priv fn gap(a: Flat, b: Flat) -> f64 { ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt() }
+
+struct Work {
+    /// Plane position, wanted element size and mesh point of each vertex.
+    at: Vec<Flat>
+    size: Vec<f64>
+    ids: Vec<u64>
+    triangles: Vec<Vec<u64>>
+    /// Triangle on the left of each directed edge.
+    left: Map<(u64, u64), u64>
+    fixed: Set<(u64, u64)>
+    /// Areas below this are zero.
+    tiny: f64
+}
+
+priv fn Work.area_of(w: Work, a: u64, b: u64, c: u64) -> f64 { area(w.at[a], w.at[b], w.at[c]) }
+
+priv fn Work.put(mut w: Work, t: u64, move corners: Vec<u64>) {
+    for k in 0..3 { w.left.insert((corners[k], corners[(k + 1) % 3]), t) }
+    if t == w.triangles.len() { w.triangles.push(corners) } else { w.triangles[t] = corners }
+}
+
+/// Meshes the inside of the closed lines of `contour`; the longest one is the
+/// outside, the others are holes, whatever their directions. The elements turn
+/// as the outside line does. Edges with a middle point give quadratic elements.
+pub fn fill(mut g: mesh.Geometry, contour: mesh.Mesh, quads: bool) -> mesh.Mesh fails { Refusal } {
+    let .Some(edges) = mesh.segments(contour) else { fail .NotLines }
+    if edges.is_empty() { fail .NotLines }
+    let quadratic = edges[0].len() == 3
+    let middles = mesh.Middles.new()
+    let loops: Vec<Vec<u64>> = []
+    let met: Set<u64> = Set.new()
+    for run in mesh.runs(g, edges) {
+        let ids: Vec<u64> = []
+        for e in run {
+            if (e.len() == 3) != quadratic { fail .NotLines }
+            if quadratic { middles.learn(g, e[0], e[2], e[1]) }
+            ids.push(g.rep(e[0]))
+        }
+        let tail = run[run.len() - 1].clone()
+        if ids.len() < 3 || g.rep(tail[tail.len() - 1]) != ids[0] { fail .Open }
+        for id in ids { if !met.insert(id) { fail .Crossed } }
+        loops.push(ids)
+    }
+    // Newell's vector of each loop: twice its area, along its normal.
+    let normal = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let outer: u64 = 0
+    for k in 0..loops.len() {
+        let origin = g.at(loops[k][0])
+        let sum = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+        for i in 0..loops[k].len() {
+            sum = sum.plus(g.at(loops[k][i]).minus(origin).cross(g.at(loops[k][(i + 1) % loops[k].len()]).minus(origin)))
+        }
+        if sum.norm() > normal.norm() {
+            normal = sum
+            outer = k
+        }
+    }
+    if !(normal.norm() > 0.0) { fail .Crossed }
+    let extent = normal.norm().sqrt()
+    let ez = normal.times(1.0 / normal.norm())
+    let origin = g.at(loops[outer][0])
+    let side = g.at(loops[outer][1]).minus(origin)
+    let ex = side.minus(ez.times(ez.dot(side)))
+    if !(ex.norm() > 0.0) { fail .NotFlat }
+    ex = ex.times(1.0 / ex.norm())
+    let ey = ez.cross(ex)
+
+    let w = Work { at: [], size: [], ids: [], triangles: [], left: Map.new(), fixed: Set.new(), tiny: 1.0e-12 * extent * extent }
+    let rings: Vec<Vec<u64>> = []
+    let order: Vec<u64> = [outer]
+    for k in 0..loops.len() { if k != outer { order.push(k) } }
+    for k in order {
+        let ring: Vec<u64> = []
+        let first = w.at.len()
+        for id in loops[k] {
+            let p = g.at(id).minus(origin)
+            if ez.dot(p).abs() > 1.0e-6 * extent { fail .NotFlat }
+            ring.push(w.at.len())
+            w.at.push(Flat { x: ex.dot(p), y: ey.dot(p) })
+            w.ids.push(id)
+        }
+        let n = ring.len()
+        let turn = 0.0
+        for i in 0..n {
+            let a = first + i
+            let b = first + (i + 1) % n
+            turn += w.at[a].x * w.at[b].y - w.at[b].x * w.at[a].y
+            w.size.push(0.5 * (gap(w.at[a], w.at[b]) + gap(w.at[a], w.at[first + (i + n - 1) % n])))
+            let _ = w.fixed.insert((a, b))
+            let _ = w.fixed.insert((b, a))
+        }
+        // Outside counter-clockwise, holes clockwise.
+        if (turn < 0.0) == (k == outer) { ring.reverse() }
+        rings.push(ring)
+    }
+    let boundary = w.at.len()
+    let polygon = w.bridged(rings)?
+    w.clip(polygon)?
+    w.relax()
+    w.refine()?
+    w.smooth(boundary)
+    w.relax()
+
+    let made: Vec<u64> = w.ids.clone()
+    // Inner points stand anywhere between the lines, and follow them.
+    let gap = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for id in w.ids {
+        let own = g.blur(id)
+        gap = mesh.Vec3 { x: std.f64.max(gap.x, own.x), y: std.f64.max(gap.y, own.y), z: std.f64.max(gap.z, own.z) }
+    }
+    for k in boundary..w.at.len() {
+        made.push(g.add_blurred(origin.plus(ex.times(w.at[k].x)).plus(ey.times(w.at[k].y)), w.size[k], gap))
+    }
+    let used: Vec<bool> = Vec.filled(w.triangles.len(), false)
+    let out = mesh.empty("DEFA")
+    if quads {
+        let conn: Vec<u64> = []
+        for q in w.pairs(mut used) { for v in q { conn.push(made[v]) } }
+        if !conn.is_empty() { out = mesh.Mesh.join(move out, mesh.of_part(.Qua4, move conn)) }
+    }
+    let conn: Vec<u64> = []
+    for t in 0..w.triangles.len() {
+        if !used[t] { for v in w.triangles[t] { conn.push(made[v]) } }
+    }
+    if !conn.is_empty() { out = mesh.Mesh.join(move out, mesh.of_part(.Tri3, move conn)) }
+    if quadratic { mesh.enrich(mut g, out, mut middles) } else { out }
+}
+
+/// True when segments `a b` and `c d` meet elsewhere than at a shared end.
+priv fn Work.crosses(w: Work, a: u64, b: u64, c: u64, d: u64) -> bool {
+    if a == c || a == d || b == c || b == d {
+        // Sharing one end, they overlap when aligned on the same side of it.
+        let shared = if a == c || a == d { a } else { b }
+        let p = if shared == a { b } else { a }
+        let q = if shared == c { d } else { c }
+        if p == q { return false }
+        if w.area_of(shared, p, q).abs() > w.tiny { return false }
+        let o = w.at[shared]
+        return (w.at[p].x - o.x) * (w.at[q].x - o.x) + (w.at[p].y - o.y) * (w.at[q].y - o.y) > 0.0
+    }
+    let s1 = w.area_of(a, b, c)
+    let s2 = w.area_of(a, b, d)
+    let s3 = w.area_of(c, d, a)
+    let s4 = w.area_of(c, d, b)
+    let apart = (s1 > w.tiny && s2 > w.tiny) || (s1 < -w.tiny && s2 < -w.tiny) || (s3 > w.tiny && s4 > w.tiny) || (s3 < -w.tiny && s4 < -w.tiny)
+    if apart { return false }
+    if s1.abs() <= w.tiny && s2.abs() <= w.tiny {
+        // Aligned: they meet if their boxes do.
+        let p = w.at[a]
+        let q = w.at[b]
+        let r = w.at[c]
+        let s = w.at[d]
+        return std.f64.max(p.x, q.x) >= std.f64.min(r.x, s.x) && std.f64.max(r.x, s.x) >= std.f64.min(p.x, q.x) && std.f64.max(p.y, q.y) >= std.f64.min(r.y, s.y) && std.f64.max(r.y, s.y) >= std.f64.min(p.y, q.y)
+    }
+    true
+}
+
+/// Joins the holes to the outside by cuts, giving one closed line.
+priv fn Work.bridged(w: Work, rings: Vec<Vec<u64>>) -> Vec<u64> fails { Refusal } {
+    let edges: Vec<(u64, u64)> = []
+    for ring in rings { for i in 0..ring.len() { edges.push((ring[i], ring[(i + 1) % ring.len()])) } }
+    for i in 0..edges.len() {
+        let (a, b) = edges[i]
+        for j in (i + 1)..edges.len() {
+            let (c, d) = edges[j]
+            if w.crosses(a, b, c, d) { fail .Crossed }
+        }
+    }
+    let out = rings[0].clone()
+    let left: Vec<u64> = []
+    for k in 1..rings.len() { left.push(k) }
+    while !left.is_empty() {
+        // The shortest cut that crosses nothing.
+        let cuts: Vec<(f64, u64, u64, u64)> = []
+        for r in 0..left.len() {
+            let ring = rings[left[r]].clone()
+            for i in 0..ring.len() {
+                let best: (f64, u64) = (std.f64.INFINITY, 0)
+                for j in 0..out.len() {
+                    let d = gap(w.at[ring[i]], w.at[out[j]])
+                    let (known, _) = best
+                    if d < known { best = (d, j) }
+                }
+                let (d, j) = best
+                cuts.push((d, r, i, j))
+            }
+        }
+        cuts.sort_by { x, y => x.0.cmp(y.0) }
+        let chosen: Option<(u64, u64, u64)> = .None
+        for (_, r, i, j) in cuts {
+            let a = rings[left[r]][i]
+            let b = out[j]
+            let free = true
+            for (c, d) in edges { if free && w.crosses(a, b, c, d) { free = false } }
+            if free {
+                chosen = .Some((r, i, j))
+                break
+            }
+        }
+        let .Some(cut) = chosen else { fail .Crossed }
+        let (r, i, j) = cut
+        let ring = rings[left[r]].clone()
+        edges.push((ring[i], out[j]))
+        let next: Vec<u64> = out.slice(0, j + 1)
+        for k in 0..=ring.len() { next.push(ring[(i + k) % ring.len()]) }
+        next.append_copy(out.slice(j, out.len()))
+        out = next
+        let _ = left.try_remove(r)
+    }
+    out
+}
+
+/// Cuts ears off the polygon until nothing is left.
+priv fn Work.clip(mut w: Work, polygon: Vec<u64>) fails { Refusal } {
+    let ring = polygon.clone()
+    let from: u64 = 0
+    let misses: u64 = 0
+    while ring.len() > 3 {
+        let n = ring.len()
+        if misses > n { fail .Crossed }
+        let i = from % n
+        let a = ring[(i + n - 1) % n]
+        let b = ring[i]
+        let c = ring[(i + 1) % n]
+        let ear = w.area_of(a, b, c) > w.tiny
+        for v in ring {
+            if !ear { break }
+            if v == a || v == b || v == c { continue }
+            if w.area_of(a, b, v) >= -w.tiny && w.area_of(b, c, v) >= -w.tiny && w.area_of(c, a, v) >= -w.tiny { ear = false }
+        }
+        if ear {
+            let t = w.triangles.len()
+            w.put(t, [a, b, c])
+            let _ = ring.try_remove(i)
+            misses = 0
+            // Moving on after each cut spreads the triangles around.
+            from = i + 1
+        } else {
+            misses += 1
+            from = i + 1
+        }
+    }
+    if !(w.area_of(ring[0], ring[1], ring[2]) > w.tiny) { fail .Crossed }
+    let t = w.triangles.len()
+    w.put(t, ring)
+}
+
+/// Swaps diagonals until every triangle respects the Delaunay condition.
+priv fn Work.relax(mut w: Work) {
+    for _ in 0..100 {
+        let changed = false
+        for t in 0..w.triangles.len() {
+            for k in 0..3 {
+                let tri = w.triangles[t].clone()
+                let a = tri[k]
+                let b = tri[(k + 1) % 3]
+                let c = tri[(k + 2) % 3]
+                if w.fixed.contains((a, b)) { continue }
+                let .Some(u) = w.left.lookup((b, a)) else { continue }
+                let d = b
+                for v in w.triangles[u] { if v != a && v != b { d = v } }
+                if !(w.area_of(c, a, d) > w.tiny && w.area_of(d, b, c) > w.tiny) || !w.inside_circle(a, b, c, d) { continue }
+                let _ = w.left.remove((a, b))
+                let _ = w.left.remove((b, a))
+                w.put(t, [c, a, d])
+                w.put(u, [d, b, c])
+                changed = true
+            }
+        }
+        if !changed { return }
+    }
+}
+
+/// Is `d` inside the circle through `a b c`, by more than rounding?
+priv fn Work.inside_circle(w: Work, a: u64, b: u64, c: u64, d: u64) -> bool {
+    let o = w.at[d]
+    let m: Vec<Vec<f64>> = Vec.from_fn(3) { k => {
+        let v = w.at[if k == 0 { a } else if k == 1 { b } else { c }]
+        [v.x - o.x, v.y - o.y]
+    } }
+    let q = m.map { r => r[0] * r[0] + r[1] * r[1] }
+    let det = q[0] * (m[1][0] * m[2][1] - m[2][0] * m[1][1]) - q[1] * (m[0][0] * m[2][1] - m[2][0] * m[0][1]) + q[2] * (m[0][0] * m[1][1] - m[1][0] * m[0][1])
+    det > 1.0e-10 * (q[0] + q[1] + q[2]) * (w.area_of(a, b, c).abs() + w.area_of(b, a, d).abs())
+}
+
+/// Adds the centre of each triangle too large for the sizes at its corners.
+priv fn Work.refine(mut w: Work) fails { Refusal } {
+    for _ in 0..60 {
+        let before = w.triangles.len()
+        for t in 0..before {
+            let v = w.triangles[t].clone()
+            let third = 1.0 / 3.0
+            let c = Flat { x: third * (w.at[v[0]].x + w.at[v[1]].x + w.at[v[2]].x), y: third * (w.at[v[0]].y + w.at[v[1]].y + w.at[v[2]].y) }
+            let size = third * (w.size[v[0]] + w.size[v[1]] + w.size[v[2]])
+            let wide = true
+            for k in v {
+                let d = std.f64.sqrt(2.0) * gap(c, w.at[k])
+                if !(d > size && d > w.size[k]) { wide = false }
+            }
+            if !wide { continue }
+            if w.at.len() >= MAX_POINTS { fail .TooBig }
+            let n = w.at.len()
+            w.at.push(c)
+            w.size.push(size)
+            w.put(t, [v[0], v[1], n])
+            let next = w.triangles.len()
+            w.put(next, [v[1], v[2], n])
+            w.put(next + 1, [v[2], v[0], n])
+        }
+        w.relax()
+        if w.triangles.len() == before { return }
+    }
+}
+
+/// Moves inner points towards the mean of their neighbours when no triangle turns over.
+priv fn Work.smooth(mut w: Work, boundary: u64) {
+    let around: Vec<Vec<u64>> = Vec.from_fn(w.at.len()) { _ => [] }
+    for t in 0..w.triangles.len() { for v in w.triangles[t] { around[v].push(t) } }
+    for _ in 0..5 {
+        for v in boundary..w.at.len() {
+            let x = 0.0
+            let y = 0.0
+            for t in around[v] {
+                for k in w.triangles[t] {
+                    if k != v {
+                        x += w.at[k].x
+                        y += w.at[k].y
+                    }
+                }
+            }
+            let count = 2.0 * around[v].len().to_f64()
+            let old = w.at[v]
+            w.at[v] = Flat { x: x / count, y: y / count }
+            let bad = false
+            for t in around[v] {
+                let k = w.triangles[t].clone()
+                if !(w.area_of(k[0], k[1], k[2]) > w.tiny) { bad = true }
+            }
+            if bad { w.at[v] = old }
+        }
+    }
+}
+
+/// Cosine of the worst angle of a quadrangle; 0 is a rectangle, 1 is flat or reversed.
+priv fn Work.skew(w: Work, q: Vec<u64>) -> f64 {
+    let worst = 0.0
+    for k in 0..4 {
+        let o = q[k]
+        let a = q[(k + 1) % 4]
+        let b = q[(k + 3) % 4]
+        if !(w.area_of(o, a, b) > w.tiny) { return 1.0 }
+        let p = w.at[o]
+        let dot = (w.at[a].x - p.x) * (w.at[b].x - p.x) + (w.at[a].y - p.y) * (w.at[b].y - p.y)
+        worst = std.f64.max(worst, (dot / (gap(p, w.at[a]) * gap(p, w.at[b]))).abs())
+    }
+    worst
+}
+
+/// Joins triangles two by two into quadrangles, the squarest first.
+priv fn Work.pairs(w: Work, mut used: Vec<bool>) -> Vec<Vec<u64>> {
+    let found: Vec<(f64, u64, u64, u64)> = []
+    for t in 0..w.triangles.len() {
+        for k in 0..3 {
+            let a = w.triangles[t][k]
+            let b = w.triangles[t][(k + 1) % 3]
+            let .Some(u) = w.left.lookup((b, a)) else { continue }
+            if u < t { continue }
+            let q = w.joined(t, u, k)
+            let skew = w.skew(q)
+            if skew < 0.8 { found.push((skew, t, u, k)) }
+        }
+    }
+    found.sort_by { x, y => x.0.cmp(y.0) }
+    let out: Vec<Vec<u64>> = []
+    for (_, t, u, k) in found {
+        if used[t] || used[u] { continue }
+        used[t] = true
+        used[u] = true
+        out.push(w.joined(t, u, k))
+    }
+    out
+}
+
+/// The quadrangle around triangle `t` and its neighbour `u` across edge `k`.
+priv fn Work.joined(w: Work, t: u64, u: u64, k: u64) -> Vec<u64> {
+    let a = w.triangles[t][k]
+    let b = w.triangles[t][(k + 1) % 3]
+    let d = a
+    for v in w.triangles[u] { if v != a && v != b { d = v } }
+    [a, d, b, w.triangles[t][(k + 2) % 3]]
+}

@@ -1,0 +1,42 @@
+* Control: isotropic constants entered as ORTHOTROPE.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'CONT';
+P1 = 0. 0.;
+P2 = 8.E-1 0.;
+P3 = 8.E-1 4.E-1;
+P4 = 0. 4.E-1;
+BAS = DROI 4 P1 P2;
+DRT = DROI 2 P2 P3;
+HAU = DROI 4 P3 P4;
+GAU = DROI 2 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'ORTHOTROPE';
+* Material axis 1 at 37.0 degrees from global X
+MA1 = MATE MO1 'DIRECTION' (7.9863551005E-1 6.0181502315E-1) 'PARALLELE'
+      'YG1' 1.2E11 'YG2' 1.2E11 'YG3' 1.2E11
+      'NU12' 2.2E-1 'NU23' 2.2E-1 'NU13' 2.2E-1
+      'G12' 4.9180327869E10;
+RI1 = RIGI MO1 MA1;
+* Isostatic supports: shear strain stays free
+CL1 = BLOQ P1 'UX' 'UY';
+CL2 = BLOQ P2 'UY';
+PL = POIN DRT 'PROC' (8.E-1 0.);
+FR = (FORC 'FX' 2.5E6 PL);
+PL = POIN DRT 'PROC' (8.E-1 2.E-1);
+FR = FR ET (FORC 'FX' 5.E6 PL);
+PL = POIN DRT 'PROC' (8.E-1 4.E-1);
+FR = FR ET (FORC 'FX' 2.5E6 PL);
+PL = POIN GAU 'PROC' (0. 0.);
+FL = (FORC 'FX' -2.5E6 PL);
+PL = POIN GAU 'PROC' (0. 2.E-1);
+FL = FL ET (FORC 'FX' -5.E6 PL);
+PL = POIN GAU 'PROC' (0. 4.E-1);
+FL = FL ET (FORC 'FX' -2.5E6 PL);
+U1 = RESO (RI1 ET CL1 ET CL2) (FR ET FL);
+UX3 = EXTR U1 'UX' P3;
+UY3 = EXTR U1 'UY' P3;
+UX4 = EXTR U1 'UX' P4;
+MESS 'RESULT_UX_P3' UX3;
+MESS 'RESULT_UY_P3' UY3;
+MESS 'RESULT_UX_P4' UX4;
+FIN;

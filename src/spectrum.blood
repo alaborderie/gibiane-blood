@@ -1,0 +1,512 @@
+/// Eigenvalues of symmetric problems: Jacobi rotations for small dense
+/// matrices, and a shifted, inverted block Lanczos method for `K x = v M x`.
+namespace algebra
+
+/// Mode `k` is `values[k]` with column `k` of `vectors`.
+pub struct DenseModes { pub values: Vec<f64>, pub vectors: Vec<Vec<f64>> }
+
+/// Jacobi rotations. The order of the unknowns is kept: with nothing to
+/// rotate, mode `k` is the unknown `k`.
+pub fn symmetric_modes(move a: Vec<Vec<f64>>) -> DenseModes {
+    let n = a.len()
+    let v: Vec<Vec<f64>> = Vec.from_fn(n) { i => Vec.from_fn(n) { j => if i == j { 1.0 } else { 0.0 } } }
+    let size = 0.0
+    for row in a { for x in row { size = std.f64.max(size, x.abs()) } }
+    for _ in 0..50 {
+        let off = 0.0
+        for p in 0..n { for q in (p + 1)..n { off = std.f64.max(off, a[p][q].abs()) } }
+        if off <= 1.0e-16 * size { break }
+        for p in 0..n {
+            for q in (p + 1)..n {
+                if a[p][q] == 0.0 { continue }
+                let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q])
+                let tan = (if theta < 0.0 { -1.0 } else { 1.0 }) / (theta.abs() + (theta * theta + 1.0).sqrt())
+                let c = 1.0 / (tan * tan + 1.0).sqrt()
+                let s = tan * c
+                for k in 0..n {
+                    let left = a[k][p]
+                    let right = a[k][q]
+                    a[k][p] = c * left - s * right
+                    a[k][q] = s * left + c * right
+                }
+                for k in 0..n {
+                    let left = a[p][k]
+                    let right = a[q][k]
+                    a[p][k] = c * left - s * right
+                    a[q][k] = s * left + c * right
+                    let x = v[k][p]
+                    let y = v[k][q]
+                    v[k][p] = c * x - s * y
+                    v[k][q] = s * x + c * y
+                }
+            }
+        }
+    }
+    DenseModes { values: Vec.from_fn(n) { i => a[i][i] }, vectors: v }
+}
+
+/// Which eigenvalues to look for. `root` is the square root of an eigenvalue:
+/// closeness is measured on frequencies.
+@derive(Copy)
+pub enum Wanted {
+    Nearest { root: f64, count: u64 }
+    Between { low: f64, high: f64 }
+}
+
+pub struct Mode {
+    pub value: f64
+    /// Rank among all the eigenvalues, from 1.
+    pub number: u64
+    /// Scaled so that `x^T M x = 1`.
+    pub shape: Vec<f64>
+}
+
+/// Modes in ascending order.
+pub struct Spectrum {
+    pub modes: Vec<Mode>
+    /// Largest relative gap between two ways of computing one eigenvalue.
+    pub error: f64
+}
+
+@derive(Copy)
+pub enum NoSpectrum {
+    /// This unknown has neither stiffness nor mass.
+    Idle(u64)
+    NegativeMass
+    /// A negative eigenvalue.
+    Unstable(f64)
+    /// The problem has only that many modes.
+    TooFew(u64)
+    /// More modes than `MAX_MODES`.
+    TooMany(u64)
+    /// Slow convergence or an unlucky shift leaves no trustworthy answer.
+    Stuck
+    /// Rounding hides the eigenvalue, wherever the search starts.
+    Blurred
+}
+
+pub const MAX_MODES: u64 = 500
+
+/// `K` and `M`, scaled to a unit diagonal and reordered for a small bandwidth.
+struct Pencil {
+    n: u64
+    k: Vec<Entry>
+    m: Vec<Entry>
+    half: u64
+    order: Vec<u64>
+    scale: Vec<f64>
+    /// Largest ratio `K_ii / M_ii`, the order of the largest eigenvalue.
+    top: f64
+}
+
+/// `L D L^T` of `K - shift M`, rows of `half + 1` values.
+struct Factor {
+    half: u64
+    l: Vec<f64>
+    d: Vec<f64>
+    /// Number of negative pivots: as many eigenvalues lie below the shift.
+    negative: u64
+}
+
+priv fn pencil(n: u64, k: Vec<Entry>, m: Vec<Entry>) -> Pencil fails { NoSpectrum } {
+    let dk: Vec<f64> = Vec.filled(n, 0.0)
+    let dm: Vec<f64> = Vec.filled(n, 0.0)
+    for e in k {
+        if !e.value.is_finite() { fail .Stuck }
+        if e.row == e.col { dk[e.row] += e.value }
+    }
+    for e in m {
+        if !e.value.is_finite() { fail .Stuck }
+        if e.row == e.col { dm[e.row] += e.value }
+    }
+    let top = 0.0
+    let massless = true
+    for i in 0..n {
+        if dm[i] < 0.0 { fail .NegativeMass }
+        if dk[i] < 0.0 { fail .Unstable(if dm[i] > 0.0 { dk[i] / dm[i] } else { std.f64.NEG_INFINITY }) }
+        if dm[i] > 0.0 {
+            massless = false
+            top = std.f64.max(top, dk[i] / dm[i])
+        }
+    }
+    if massless { fail .TooFew(0) }
+    if top == 0.0 { top = 1.0 }
+    if !top.is_finite() { fail .Stuck }
+    let scale: Vec<f64> = []
+    for i in 0..n {
+        let size = dk[i] + 1.0e-6 * top * dm[i]
+        if !(size > 0.0) { fail .Idle(i) }
+        if !size.is_finite() { fail .Stuck }
+        scale.push(1.0 / size.sqrt())
+    }
+    let all = k.clone()
+    all.append_copy(m)
+    let order = ordering(n, neighbours(n, all))
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n { rank[order[i]] = i }
+    let half: u64 = 0
+    for e in all { half = std.num.max(half, if rank[e.row] > rank[e.col] { rank[e.row] - rank[e.col] } else { rank[e.col] - rank[e.row] }) }
+    let moved_k = k.map { e => Entry { row: rank[e.row], col: rank[e.col], value: e.value * scale[e.row] * scale[e.col] } }
+    let moved_m = m.map { e => Entry { row: rank[e.row], col: rank[e.col], value: e.value * scale[e.row] * scale[e.col] } }
+    Pencil { n, k: moved_k, m: moved_m, half, order, scale, top }
+}
+
+priv fn times(n: u64, entries: Vec<Entry>, x: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for e in entries { out[e.row] += e.value * x[e.col] }
+    out
+}
+
+priv fn inner(x: Vec<f64>, y: Vec<f64>) -> f64 {
+    let sum = 0.0
+    for i in 0..x.len() { sum += x[i] * y[i] }
+    sum
+}
+
+/// `x += k y`
+priv fn add_to(mut x: Vec<f64>, k: f64, y: Vec<f64>) { for i in 0..x.len() { x[i] += k * y[i] } }
+
+/// Smallest pivot, relative to a unit diagonal, that still means something.
+const PIVOT: f64 = 1.0e-13
+
+priv fn Pencil.factor(p: Pencil, shift: f64) -> Option<Factor> {
+    let half = p.half
+    let width = half + 1
+    let l: Vec<f64> = Vec.filled(p.n * width, 0.0)
+    for e in p.k { if e.col <= e.row { l[e.row * width + e.col + half - e.row] += e.value } }
+    for e in p.m { if e.col <= e.row { l[e.row * width + e.col + half - e.row] -= shift * e.value } }
+    let d: Vec<f64> = Vec.filled(p.n, 0.0)
+    let negative: u64 = 0
+    for i in 0..p.n {
+        let row = i * width + half - i
+        let first = if i > half { i - half } else { 0 }
+        for j in first..i {
+            let other = j * width + half - j
+            let from = std.num.max(first, if j > half { j - half } else { 0 })
+            let sum = l[row + j]
+            for q in from..j { sum -= l[row + q] * l[other + q] }
+            l[row + j] = sum
+        }
+        let pivot = l[row + i]
+        for j in first..i {
+            let scaled = l[row + j]
+            l[row + j] = scaled / d[j]
+            pivot -= scaled * l[row + j]
+        }
+        if !(pivot.abs() > PIVOT) || !pivot.is_finite() { return .None }
+        if pivot < 0.0 { negative += 1 }
+        d[i] = pivot
+    }
+    .Some(Factor { half, l, d, negative })
+}
+
+priv fn Factor.solve(f: Factor, move x: Vec<f64>) -> Vec<f64> {
+    let n = f.d.len()
+    let width = f.half + 1
+    for i in 0..n {
+        let row = i * width + f.half - i
+        let first = if i > f.half { i - f.half } else { 0 }
+        for j in first..i { x[i] -= f.l[row + j] * x[j] }
+    }
+    for i in 0..n { x[i] /= f.d[i] }
+    for back in 0..n {
+        let i = n - 1 - back
+        let row = i * width + f.half - i
+        let first = if i > f.half { i - f.half } else { 0 }
+        for j in first..i { x[j] -= f.l[row + j] * x[i] }
+    }
+    x
+}
+
+/// Number of eigenvalues below `value`; none is negative.
+priv fn Pencil.below(p: Pencil, value: f64) -> u64 fails { NoSpectrum } {
+    if value <= 0.0 { return 0 }
+    // An eigenvalue of a leading block may sit exactly there: step aside.
+    let step = 1.0e-10
+    for _ in 0..8 {
+        if p.factor(value * (1.0 - step)) is .Some(f) { return f.negative }
+        step *= 4.0
+    }
+    fail .Stuck
+}
+
+/// A factorisation near `shift`, with its shift and the error of its answers.
+struct Inverse { factor: Factor, shift: f64, error: f64 }
+
+/// Tries `shift`, then lower ones, starting `offset` below it.
+priv fn Pencil.invert(p: Pencil, shift: f64, offset: f64) -> Inverse fails { NoSpectrum } {
+    let known: Vec<f64> = Vec.from_fn(p.n) { k => if (k * k + k / 3) % 7 < 3 { 1.0 } else { -1.0 } }
+    let kx = times(p.n, p.k, known)
+    let mx = times(p.n, p.m, known)
+    let step = offset
+    for _ in 0..8 {
+        let at = shift - step
+        if p.factor(at) is .Some(factor) {
+            let b = kx.clone()
+            add_to(mut b, -at, mx)
+            let got = factor.solve(b)
+            let error = 0.0
+            for i in 0..p.n { error = std.f64.max(error, (got[i] - known[i]).abs()) }
+            if error <= 1.0e-4 { return Inverse { factor, shift: at, error } }
+        }
+        // The shift is an eigenvalue, or too small to move a singular `K`.
+        step = if step == 0.0 { std.f64.max(1.0e-6 * shift, 1.0e-10 * p.top) } else { 10.0 * step }
+    }
+    fail .Stuck
+}
+
+/// Deterministic scattered values between -1 and 1.
+priv fn scatter(n: u64, mut seed: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _ in 0..n {
+        seed = seed * 48_271 % 2_147_483_647
+        out.push(seed.to_f64() / 1_073_741_823.5 - 1.0)
+    }
+    out
+}
+
+/// A Krylov basis `v`, orthonormal for `M`, with `mv = M v` and `w = A v`,
+/// where `A = (K - shift M)^-1 M`. `t = v^T M A v` is symmetric.
+struct Basis { v: Vec<Vec<f64>>, mv: Vec<Vec<f64>>, w: Vec<Vec<f64>>, t: Vec<Vec<f64>> }
+
+/// Adds the part of `x` outside the basis. False when there is none.
+priv fn Basis.grow(mut b: Basis, p: Pencil, inverse: Inverse, move x: Vec<f64>) -> bool fails { NoSpectrum } {
+    let mx = times(p.n, p.m, x)
+    let start = inner(x, mx)
+    let slack = 1.0e-12 * inner(x, x)
+    if start < -slack { fail .NegativeMass }
+    if !(start > 0.0) { return false }
+    // Twice is enough to be orthogonal to working precision.
+    for _ in 0..2 { for i in 0..b.v.len() { add_to(mut x, -inner(b.mv[i], x), b.v[i]) } }
+    mx = times(p.n, p.m, x)
+    let left = inner(x, mx)
+    if !(left > 1.0e-20 * start) { return false }
+    let k = 1.0 / left.sqrt()
+    for a in mut x { a *= k }
+    for a in mut mx { a *= k }
+    let w = inverse.factor.solve(mx.clone())
+    b.mv.push(mx)
+    let row: Vec<f64> = []
+    for i in 0..b.mv.len() { row.push(inner(b.mv[i], w)) }
+    b.t.push(row)
+    b.v.push(x)
+    b.w.push(w)
+    true
+}
+
+/// An eigenvalue of the basis: `value` of the problem, `mu` of the inverse,
+/// and its column among the dense vectors.
+@derive(Copy)
+struct Ritz { value: f64, mu: f64, column: u64 }
+
+/// `sum coefficients[j][column] * vectors[j]`
+priv fn blend(vectors: Vec<Vec<f64>>, coefficients: Vec<Vec<f64>>, column: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(vectors[0].len(), 0.0)
+    for j in 0..vectors.len() { add_to(mut out, coefficients[j][column], vectors[j]) }
+    out
+}
+
+/// Relative widening of an interval so that its ends belong to it.
+const EDGE: f64 = 1.0e-9
+
+priv fn frequency_gap(value: f64, root: f64) -> f64 { (std.f64.max(value, 0.0).sqrt() - root).abs() }
+
+/// How far a value lies outside an interval; negative inside.
+priv fn beyond(value: f64, low: f64, high: f64) -> f64 { if low > 0.0 { std.f64.max(low - value, value - high) } else { value - high } }
+
+/// The wanted ones among `sure`, the converged eigenvalues closest to `shift`,
+/// or nothing when others could be missing. `all` tells that none is left.
+priv fn choose(sure: Vec<Ritz>, wanted: Wanted, shift: f64, expected: u64, all: bool) -> Option<Vec<Ritz>> {
+    let out = sure.clone()
+    match wanted {
+        .Between { low, high } => {
+            // The count of pivots decides how many belong to the interval. A value
+            // on its edge is rounded either way, so take the innermost ones.
+            if out.len() < expected { return .None }
+            out.sort_by { a, b => beyond(a.value, low, high).cmp(beyond(b.value, low, high)) }
+            out.truncate(expected)
+            if beyond(out[expected - 1].value, low, high) > 1.0e-6 * high { return .None }
+        },
+        .Nearest { root, count } => {
+            if out.len() < count { return .None }
+            let reach = (sure[sure.len() - 1].value - shift).abs() * (1.0 + EDGE)
+            out.sort_by { a, b => frequency_gap(a.value, root).cmp(frequency_gap(b.value, root)) }
+            out.truncate(count)
+            let radius = frequency_gap(out[count - 1].value, root)
+            let low = std.f64.max(root - radius, 0.0)
+            let high = root + radius
+            let covered = high * high <= shift + reach && (low * low >= shift - reach || shift <= reach)
+            if !covered && !all { return .None }
+        },
+    }
+    .Some(out)
+}
+
+/// Finds the wanted modes of `K x = v M x` for symmetric matrices without
+/// negative eigenvalue. Unknowns without mass are allowed. Counting negative
+/// pivots on both sides proves that no mode was missed.
+pub fn spectrum(n: u64, k: Vec<Entry>, m: Vec<Entry>, wanted: Wanted) -> Spectrum fails { NoSpectrum } {
+    if n == 0 { fail .TooFew(0) }
+    let p = pencil(n, k, m)?
+    let expected: u64 = 0
+    // Number of modes up to the end of an interval.
+    let last: Option<u64> = .None
+    let target = 0.0
+    match wanted {
+        .Nearest { root, count } => {
+            if count > n { fail .TooFew(n) }
+            if count > MAX_MODES { fail .TooMany(count) }
+            expected = count
+            target = root * root
+        },
+        .Between { low, high } => {
+            let first = p.below(low * (1.0 - EDGE))?
+            let end = p.below(high * (1.0 + EDGE))?
+            expected = if end > first { end - first } else { 0 }
+            last = .Some(end)
+            if expected == 0 { return Spectrum { modes: [], error: 0.0 } }
+            if expected > MAX_MODES { fail .TooMany(expected) }
+            target = 0.5 * (low + high)
+        },
+    }
+    // Right beside an eigenvalue, the inverse blurs the distant ones: step back.
+    for offset in [0.0f64, 1.0e-7, 1.0e-5, 1.0e-3] {
+        return p.search(wanted, expected, last, target, offset * p.top) catch {
+            NoSpectrum.Stuck => continue,
+            _ => ?,
+        }
+    }
+    fail .Stuck
+}
+
+priv fn Pencil.search(p: Pencil, wanted: Wanted, expected: u64, last: Option<u64>, target: f64, offset: f64) -> Spectrum fails { NoSpectrum } {
+    let n = p.n
+    let inverse = p.invert(target, offset)?
+    let shift = inverse.shift
+    // An eigenvalue is far more accurate than its vector: this residual is enough.
+    let tolerance = std.f64.max(1.0e-7, 10.0 * inverse.error)
+    let block = std.num.clamp(expected, 4, 8)
+    let limit = 300 + 3 * expected
+    let basis = Basis { v: [], mv: [], w: [], t: [] }
+    let carry: Vec<Vec<f64>> = []
+    let seed: u64 = 1
+    let next_check = std.num.max(expected, 2 * block)
+    let misses: u64 = 0
+    loop {
+        let fresh = carry.is_empty()
+        let candidates = std.mem.take(mut carry)
+        if fresh { for _ in 0..block { candidates.push(scatter(n, mut seed)) } }
+        let grown = false
+        for x in candidates {
+            if basis.grow(p, inverse, x.clone())? {
+                grown = true
+                carry.push(basis.w[basis.w.len() - 1].clone())
+            }
+        }
+        let complete = fresh && !grown
+        let size = basis.v.len()
+        if complete && size < expected { fail .TooFew(size) }
+        if !complete && size < next_check { continue }
+        next_check = size + std.num.max(block, size / 4)
+
+        let dense = symmetric_modes(Vec.from_fn(size) { i => Vec.from_fn(size) { j => if j <= i { basis.t[i][j] } else { basis.t[j][i] } } })
+        let found: Vec<Ritz> = []
+        for column in 0..size {
+            let mu = dense.values[column]
+            if mu != 0.0 && (1.0 / mu).is_finite() { found.push(Ritz { value: shift + 1.0 / mu, mu, column }) }
+        }
+        found.sort_by { a, b => b.mu.abs().cmp(a.mu.abs()) }
+        let sure: Vec<Ritz> = []
+        for r in found {
+            let gap = blend(basis.w, dense.vectors, r.column)
+            add_to(mut gap, -r.mu, blend(basis.v, dense.vectors, r.column))
+            let miss = std.f64.max(inner(gap, times(n, p.m, gap)), 0.0).sqrt()
+            if !(miss <= tolerance * r.mu.abs()) { break }
+            sure.push(r)
+        }
+        let whole = complete && sure.len() == found.len()
+        let picked: Option<Vec<Ritz>> = if sure.is_empty() { .None } else { choose(sure, wanted, shift, expected, whole) }
+        if picked is .Some(chosen) {
+            let settled = whole || wanted is .Between { .. }
+            if !settled && p.held_within(found, sure.len(), shift)? is .Some(all_found) {
+                settled = all_found
+                if !all_found {
+                    // A start block can miss a repeated eigenvalue: draw a new one.
+                    misses += 1
+                    carry.clear()
+                }
+            }
+            if settled {
+                // `Between` holds all of its interval, the others all that converged.
+                let ranked = if wanted is .Between { .. } { chosen.clone() } else { sure.clone() }
+                return p.finish(basis, dense, chosen, ranked, last, found, shift)?
+            }
+        }
+        if misses > 3 || complete || size > limit { fail .Stuck }
+    }
+}
+
+/// Whether the basis holds every eigenvalue as close to `shift` as the first
+/// `sure` ones; `None` when the next one is too close to those to count between.
+priv fn Pencil.held_within(p: Pencil, found: Vec<Ritz>, sure: u64, shift: f64) -> Option<bool> fails { NoSpectrum } {
+    let near = (found[sure - 1].value - shift).abs()
+    let next = if sure < found.len() { (found[sure].value - shift).abs() } else { 2.0 * near }
+    let reach = 0.5 * (near + next)
+    if !(reach > near * (1.0 + 1.0e-8)) { return .None }
+    let inside: u64 = 0
+    for r in found { if (r.value - shift).abs() <= reach { inside += 1 } }
+    .Some(p.below(shift + reach)? == inside + p.below(shift - reach)?)
+}
+
+/// Largest share of an eigenvalue that rounding may reach.
+const HIDDEN: f64 = 1.0e-2
+
+/// Turns the chosen eigenvalues of the basis into modes of the problem.
+/// `ranked` holds them among eigenvalues without a gap, for their numbers, and
+/// `found` everything the basis shows.
+priv fn Pencil.finish(p: Pencil, basis: Basis, dense: DenseModes, move chosen: Vec<Ritz>, move ranked: Vec<Ritz>, end: Option<u64>, found: Vec<Ritz>, shift: f64) -> Spectrum fails { NoSpectrum } {
+    chosen.sort_by { a, b => a.value.cmp(b.value) }
+    ranked.sort_by { a, b => a.value.cmp(b.value) }
+    if ranked.is_empty() { fail .Stuck }
+    // Counted from the top: rounding blurs the place of rigid motions near zero.
+    let highest = ranked[ranked.len() - 1].value
+    let last = if end is .Some(known) { known } else if highest <= 1.0e-6 * shift.abs() { ranked.len() } else { p.below(highest * (1.0 + 1.0e-6))? }
+    if last < ranked.len() { fail .Stuck }
+    let modes: Vec<Mode> = []
+    let error = 0.0
+    for r in chosen {
+        // One more application of the inverse removes what carries no mass.
+        let y = blend(basis.w, dense.vectors, r.column)
+        let mass = inner(y, times(p.n, p.m, y))
+        if !(mass > 0.0) || !mass.is_finite() { fail .NegativeMass }
+        let factor = 1.0 / mass.sqrt()
+        for a in mut y { a *= factor }
+        let value = inner(y, times(p.n, p.k, y))
+        // The diagonal is one: `y^T y` bounds what rounding leaves in `y^T K y`.
+        let noise = 4.0 * std.f64.EPSILON * inner(y, y)
+        if !value.is_finite() || !noise.is_finite() { fail .Stuck }
+        if value < -25.0 * noise { fail .Unstable(value) }
+        // A mode that rounding could hide must not pass for a rigid motion.
+        let real = value
+        if value <= noise {
+            value = 0.0
+            real = std.f64.INFINITY
+            // Seen from `shift`, a rigid motion is only as flat as this.
+            let flat = std.f64.max(noise, 1.0e-6 * shift.abs())
+            for q in found { if q.value > flat { real = std.f64.min(real, q.value) } }
+        } else {
+            error = std.f64.max(error, (value - r.value).abs() / std.f64.max(value, shift.abs()))
+        }
+        if !(noise <= HIDDEN * real) { fail .Blurred }
+        let shape: Vec<f64> = Vec.filled(p.n, 0.0)
+        for i in 0..p.n { shape[p.order[i]] = y[i] * p.scale[p.order[i]] }
+        let number = last + 1 - ranked.len()
+        for q in ranked {
+            if q.column == r.column { break }
+            number += 1
+        }
+        modes.push(Mode { value, number, shape })
+    }
+    if !(error <= 1.0e-3) { fail .Stuck }
+    Spectrum { modes, error }
+}

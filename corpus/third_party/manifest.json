@@ -1,0 +1,891 @@
+{
+  "schema": "gibiane-third-party-corpus/v1",
+  "retrieved_at": "2026-12-24",
+  "policy": {
+    "purpose": "Real-world third-party .dgibi files for parse, execution and Cast3M oracle-differential compatibility testing.",
+    "compatibility_rule": "These files NEVER get PASS on mere execution or clean parse. All stages except inventory start not_run/blocked; oracle_numeric_compare stays blocked until a real Cast3M oracle differential run proves every quantity.",
+    "allowed_licenses": [
+      "CC0-1.0",
+      "MIT",
+      "BSD-3-Clause",
+      "CC-BY-4.0"
+    ],
+    "max_file_bytes": 5242880,
+    "initial_stages": {
+      "inventory": "pass",
+      "parse": "not_run",
+      "execute": "not_run",
+      "internal_assertions": "not_run",
+      "oracle_numeric_compare": "blocked"
+    },
+    "no_fake_pass": "inventory=pass only records acquisition; parse, execute, internal_assertions, oracle_numeric_compare are not passed."
+  },
+  "sources": [
+    {
+      "source_id": "fz-cast3m",
+      "upstream_url": "https://github.com/Funz/fz-Cast3M",
+      "pinned_ref": "c4038746236f482a9336bd01a76c081d04472b47",
+      "pinned_ref_kind": "commit_sha",
+      "license": "BSD-3-Clause",
+      "license_url": "https://raw.githubusercontent.com/Funz/fz-Cast3M/c4038746236f482a9336bd01a76c081d04472b47/LICENSE",
+      "license_file": "corpus/third_party/fz-cast3m/LICENSE",
+      "license_sha256": "853f9b0852787a85390f3ec3b442ae16a9ac644aa1d0d552c1c1ddc4f3d2cd3c",
+      "case_ids": [
+        "tp_fz_cast3m_examples_cast3m_outvar",
+        "tp_fz_cast3m_examples_cast3m_poutre",
+        "tp_fz_cast3m_examples_cast3m_poutre_parametric"
+      ]
+    },
+    {
+      "source_id": "kd-railway",
+      "upstream_url": "https://github.com/lekhuong/KD-Railway",
+      "pinned_ref": "14bd33d83949a0313df540278d12d804e790d881",
+      "pinned_ref_kind": "commit_sha",
+      "license": "CC0-1.0",
+      "license_url": "https://raw.githubusercontent.com/lekhuong/KD-Railway/14bd33d83949a0313df540278d12d804e790d881/LICENSE",
+      "license_file": "corpus/third_party/kd-railway/LICENSE",
+      "license_sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+      "case_ids": [
+        "tp_kd_railway_kd_envelope",
+        "tp_kd_railway_kd_modemodal",
+        "tp_kd_railway_kd_timehistory_trains",
+        "tp_kd_railway_kd_timehistory_velocities"
+      ]
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_url": "https://github.com/onajjar/dem-crack-surface-mesher",
+      "pinned_ref": "bb2d7328ebc7c971689d15d48619be124cd66f9a",
+      "pinned_ref_kind": "commit_sha",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/onajjar/dem-crack-surface-mesher/bb2d7328ebc7c971689d15d48619be124cd66f9a/LICENSE",
+      "license_file": "corpus/third_party/dem-crack-surface-mesher/LICENSE",
+      "license_sha256": "ecec9dcbbdaf5453d4d4b3b77554a0776c7d941dd17437b4855633a4636cadfb",
+      "case_ids": [
+        "tp_dem_crack_surface_mesher_examples_multiple_holes_output_castem_tool_ti60_crpa1_smfa5_numsp50_opmin1",
+        "tp_dem_crack_surface_mesher_examples_output_castem_tool_ti60_crpa1_smfa5_numsp50_opmin1",
+        "tp_dem_crack_surface_mesher_source_codes_castem_tool",
+        "tp_dem_crack_surface_mesher_source_codes_fuite_fissure"
+      ]
+    },
+    {
+      "source_id": "zenodo-16934400",
+      "upstream_url": "https://zenodo.org/records/16934400",
+      "pinned_ref": "10.5281/zenodo.16934400",
+      "pinned_ref_kind": "doi",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/legalcode.txt",
+      "license_file": "corpus/third_party/zenodo-16934400/LICENSE.txt",
+      "license_sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "attribution_file": "corpus/third_party/zenodo-16934400/NOTICE.txt",
+      "case_ids": [
+        "tp_zenodo_16934400_laje_iii_sbpec"
+      ]
+    },
+    {
+      "source_id": "zenodo-8207501",
+      "upstream_url": "https://zenodo.org/records/8207501",
+      "pinned_ref": "10.5281/zenodo.8207501",
+      "pinned_ref_kind": "doi",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/legalcode.txt",
+      "license_file": "corpus/third_party/zenodo-8207501/LICENSE.txt",
+      "license_sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "attribution_file": "corpus/third_party/zenodo-8207501/NOTICE.txt",
+      "case_ids": [
+        "tp_zenodo_8207501_microkic_mf"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "tp_fz_cast3m_examples_cast3m_outvar",
+      "source_id": "fz-cast3m",
+      "license": "BSD-3-Clause",
+      "upstream_url": "https://raw.githubusercontent.com/Funz/fz-Cast3M/c4038746236f482a9336bd01a76c081d04472b47/examples/Cast3m/outvar.dgibi",
+      "pinned_ref": "c4038746236f482a9336bd01a76c081d04472b47",
+      "file": "corpus/third_party/fz-cast3m/examples/Cast3m/outvar.dgibi",
+      "sha256": "964af9c25bd6cfb8e6260cb2c542354e8367d5059c600dac0e9bcaeabb9ec313",
+      "size_bytes": 62,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_fz_cast3m_examples_cast3m_poutre",
+      "source_id": "fz-cast3m",
+      "license": "BSD-3-Clause",
+      "upstream_url": "https://raw.githubusercontent.com/Funz/fz-Cast3M/c4038746236f482a9336bd01a76c081d04472b47/examples/Cast3m/poutre.dgibi",
+      "pinned_ref": "c4038746236f482a9336bd01a76c081d04472b47",
+      "file": "corpus/third_party/fz-cast3m/examples/Cast3m/poutre.dgibi",
+      "sha256": "9702f5c333eaa07e1bfc902c97d30d0d0d06d68347a879f650f26971ed527d4c",
+      "size_bytes": 1802,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_fz_cast3m_examples_cast3m_poutre_parametric",
+      "source_id": "fz-cast3m",
+      "license": "BSD-3-Clause",
+      "upstream_url": "https://raw.githubusercontent.com/Funz/fz-Cast3M/c4038746236f482a9336bd01a76c081d04472b47/examples/Cast3m/poutre_parametric.dgibi",
+      "pinned_ref": "c4038746236f482a9336bd01a76c081d04472b47",
+      "file": "corpus/third_party/fz-cast3m/examples/Cast3m/poutre_parametric.dgibi",
+      "sha256": "d612f54e86c6ac4235de890f4c5a3e7434fde18d8e2b266ccc237d100e2a4d56",
+      "size_bytes": 1747,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_kd_railway_kd_envelope",
+      "source_id": "kd-railway",
+      "license": "CC0-1.0",
+      "upstream_url": "https://raw.githubusercontent.com/lekhuong/KD-Railway/14bd33d83949a0313df540278d12d804e790d881/KD_Envelope.dgibi",
+      "pinned_ref": "14bd33d83949a0313df540278d12d804e790d881",
+      "file": "corpus/third_party/kd-railway/KD_Envelope.dgibi",
+      "sha256": "be4131520d722f6b9092c945ad89229f51c31085250fedabc408eca5606fcc0b",
+      "size_bytes": 12487,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_kd_railway_kd_modemodal",
+      "source_id": "kd-railway",
+      "license": "CC0-1.0",
+      "upstream_url": "https://raw.githubusercontent.com/lekhuong/KD-Railway/14bd33d83949a0313df540278d12d804e790d881/KD_ModeModal.dgibi",
+      "pinned_ref": "14bd33d83949a0313df540278d12d804e790d881",
+      "file": "corpus/third_party/kd-railway/KD_ModeModal.dgibi",
+      "sha256": "2e39d9c575302a083164b6c4fc1baa04b2b5a8fd3c1134bbdce2595a5574f9de",
+      "size_bytes": 2239,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_kd_railway_kd_timehistory_trains",
+      "source_id": "kd-railway",
+      "license": "CC0-1.0",
+      "upstream_url": "https://raw.githubusercontent.com/lekhuong/KD-Railway/14bd33d83949a0313df540278d12d804e790d881/KD_TimeHistory_Trains.dgibi",
+      "pinned_ref": "14bd33d83949a0313df540278d12d804e790d881",
+      "file": "corpus/third_party/kd-railway/KD_TimeHistory_Trains.dgibi",
+      "sha256": "9823f017c46971514ab7f94d1876257a634d355270fbd023bf37e61a522176d4",
+      "size_bytes": 10256,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_kd_railway_kd_timehistory_velocities",
+      "source_id": "kd-railway",
+      "license": "CC0-1.0",
+      "upstream_url": "https://raw.githubusercontent.com/lekhuong/KD-Railway/14bd33d83949a0313df540278d12d804e790d881/KD_TimeHistory_Velocities.dgibi",
+      "pinned_ref": "14bd33d83949a0313df540278d12d804e790d881",
+      "file": "corpus/third_party/kd-railway/KD_TimeHistory_Velocities.dgibi",
+      "sha256": "0c828aa680abd0d64e76dee62a69048c75eb711f4c1a809a9406cbd0d1f6335d",
+      "size_bytes": 10395,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_dem_crack_surface_mesher_examples_multiple_holes_output_castem_tool_ti60_crpa1_smfa5_numsp50_opmin1",
+      "source_id": "dem-crack-surface-mesher",
+      "license": "MIT",
+      "upstream_url": "https://raw.githubusercontent.com/onajjar/dem-crack-surface-mesher/bb2d7328ebc7c971689d15d48619be124cd66f9a/examples/multiple-holes/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi",
+      "pinned_ref": "bb2d7328ebc7c971689d15d48619be124cd66f9a",
+      "file": "corpus/third_party/dem-crack-surface-mesher/examples/multiple-holes/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi",
+      "sha256": "36df24e1400ae1c9100d66c2f26e24e59eca2ba2c59d03edc008ef5d614454d4",
+      "size_bytes": 22308,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_dem_crack_surface_mesher_examples_output_castem_tool_ti60_crpa1_smfa5_numsp50_opmin1",
+      "source_id": "dem-crack-surface-mesher",
+      "license": "MIT",
+      "upstream_url": "https://raw.githubusercontent.com/onajjar/dem-crack-surface-mesher/bb2d7328ebc7c971689d15d48619be124cd66f9a/examples/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi",
+      "pinned_ref": "bb2d7328ebc7c971689d15d48619be124cd66f9a",
+      "file": "corpus/third_party/dem-crack-surface-mesher/examples/output/castem_tool_ti60_crpa1_smfa5_numsp50_opmin1.dgibi",
+      "sha256": "bd44c5507730f9e4b62dfd2fe3e5dee402ad40e9317320eeddc057321a573237",
+      "size_bytes": 22280,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_dem_crack_surface_mesher_source_codes_castem_tool",
+      "source_id": "dem-crack-surface-mesher",
+      "license": "MIT",
+      "upstream_url": "https://raw.githubusercontent.com/onajjar/dem-crack-surface-mesher/bb2d7328ebc7c971689d15d48619be124cd66f9a/source_codes/castem_tool.dgibi",
+      "pinned_ref": "bb2d7328ebc7c971689d15d48619be124cd66f9a",
+      "file": "corpus/third_party/dem-crack-surface-mesher/source_codes/castem_tool.dgibi",
+      "sha256": "90945e526a29fe3cfce495fde4a76f3dcba447523abe48eac1b39130674371e7",
+      "size_bytes": 31713,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_dem_crack_surface_mesher_source_codes_fuite_fissure",
+      "source_id": "dem-crack-surface-mesher",
+      "license": "MIT",
+      "upstream_url": "https://raw.githubusercontent.com/onajjar/dem-crack-surface-mesher/bb2d7328ebc7c971689d15d48619be124cd66f9a/source_codes/fuite_fissure.dgibi",
+      "pinned_ref": "bb2d7328ebc7c971689d15d48619be124cd66f9a",
+      "file": "corpus/third_party/dem-crack-surface-mesher/source_codes/fuite_fissure.dgibi",
+      "sha256": "b3d38b25eaf701fff60072f922b346e50b7a819da6e869b8540e6ee1eee33191",
+      "size_bytes": 26054,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_zenodo_16934400_laje_iii_sbpec",
+      "source_id": "zenodo-16934400",
+      "license": "CC-BY-4.0",
+      "upstream_url": "https://zenodo.org/api/records/16934400/files/Laje_III_SBPEC.dgibi/content",
+      "pinned_ref": "10.5281/zenodo.16934400",
+      "file": "corpus/third_party/zenodo-16934400/Laje_III_SBPEC.dgibi",
+      "sha256": "825abe61cdfc5ae15243db66a00510aeca5e1d84f57bbbbcbd3ad4b3ef2d0702",
+      "size_bytes": 6257,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    },
+    {
+      "id": "tp_zenodo_8207501_microkic_mf",
+      "source_id": "zenodo-8207501",
+      "license": "CC-BY-4.0",
+      "upstream_url": "https://zenodo.org/api/records/8207501/files/microKIc_MF.dgibi/content",
+      "pinned_ref": "10.5281/zenodo.8207501",
+      "file": "corpus/third_party/zenodo-8207501/microKIc_MF.dgibi",
+      "sha256": "6d69f877631908b101ed553ef0e6b5b7c2e5f422e606e2c6a0aff84d9750cbf6",
+      "size_bytes": 82357,
+      "kind": "third_party",
+      "stages": {
+        "inventory": "pass",
+        "parse": "not_run",
+        "execute": "not_run",
+        "internal_assertions": "not_run",
+        "oracle_numeric_compare": "blocked"
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "source_id": "kd-railway",
+      "upstream_path": "HSLMA_Thalys.trmd",
+      "size_bytes": 32804,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "kd-railway",
+      "upstream_path": "KD-Railway-VS01.exe",
+      "size_bytes": 1003008,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "kd-railway",
+      "upstream_path": "KD-Railway-VS01.pdb",
+      "size_bytes": 228864,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "kd-railway",
+      "upstream_path": "VietChart.dll",
+      "size_bytes": 31744,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "kd-railway",
+      "upstream_path": "VietChart.pdb",
+      "size_bytes": 108032,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "dem_crack_mesher/castem/bpm_cfx.ico",
+      "size_bytes": 137676,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/advanced-crack-characterization-results.png",
+      "size_bytes": 46375,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/advanced-crack-characterization-synthetic.png",
+      "size_bytes": 63373,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/advanced-crack-characterization.png",
+      "size_bytes": 73315,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/all-hole-shapes-mesh.png",
+      "size_bytes": 700226,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/deap-surface-comparison-standalone.png",
+      "size_bytes": 407646,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/deap-surface-comparison.png",
+      "size_bytes": 404922,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/demo.gif",
+      "size_bytes": 641443,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/mesh-preview.png",
+      "size_bytes": 560446,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/multiple-holes-mesh-preview.png",
+      "size_bytes": 413785,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/scientific-surface-fractal.png",
+      "size_bytes": 88403,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/scientific-workbench-chambers.png",
+      "size_bytes": 80019,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/scientific-workbench-run-results.png",
+      "size_bytes": 44763,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/scientific-workbench.png",
+      "size_bytes": 78342,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/synthetic-surface-comparison.png",
+      "size_bytes": 875000,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/assets/workflow.png",
+      "size_bytes": 51974,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/comparison-data.zip",
+      "size_bytes": 2815955,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/01_deap_error_overview.pdf",
+      "size_bytes": 26852,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/01_deap_error_overview.png",
+      "size_bytes": 145545,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/01_deap_error_overview.svg",
+      "size_bytes": 42405,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/02_real_surface_comparison.pdf",
+      "size_bytes": 57365,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/02_real_surface_comparison.png",
+      "size_bytes": 210287,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/02_real_surface_comparison.svg",
+      "size_bytes": 91379,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/03_contact_decisions.pdf",
+      "size_bytes": 35807,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/03_contact_decisions.png",
+      "size_bytes": 208334,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/03_contact_decisions.svg",
+      "size_bytes": 69325,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/04_contact_section.pdf",
+      "size_bytes": 24107,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/04_contact_section.png",
+      "size_bytes": 202610,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/04_contact_section.svg",
+      "size_bytes": 29962,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/all_contact_cases.pdf",
+      "size_bytes": 471142,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/figures/all_deap_surfaces.pdf",
+      "size_bytes": 443085,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/norm_rounding_matlab.mat",
+      "size_bytes": 197,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/norm_rounding_probe.mat",
+      "size_bytes": 456,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/validation/matlab-parity-2026-09-06/report.pdf",
+      "size_bytes": 1004716,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "docs/workflow.puml",
+      "size_bytes": 2548,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/chambers/chamber_mesh_preview.png",
+      "size_bytes": 975595,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/chambers/chamber_mesh_top.png",
+      "size_bytes": 697145,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/chambers/python_hole_fill_max.bdf",
+      "size_bytes": 326588,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/chambers/python_hole_fill_mean.bdf",
+      "size_bytes": 326588,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/chambers/python_hole_fill_min.bdf",
+      "size_bytes": 326588,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/characterization/1_planar_constant/reference_summary.png",
+      "size_bytes": 163186,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/characterization/2_anisotropic_rough/reference_summary.png",
+      "size_bytes": 194563,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/characterization/3_hydraulic_bottleneck/reference_summary.png",
+      "size_bytes": 156570,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/characterization/4_synthetic_from_characteristics/reference_summary.png",
+      "size_bytes": 197357,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/characterization/5_synthetic_all_options/reference_summary.png",
+      "size_bytes": 185714,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/1_simple/results/deap_output.h5",
+      "size_bytes": 111112,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/1_simple/results/deap_post.h5",
+      "size_bytes": 1155904,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/2_large/results/deap_output.h5",
+      "size_bytes": 132,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/2_large/results/deap_post.h5",
+      "size_bytes": 134,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/3_rebar/results/deap_output.h5",
+      "size_bytes": 132,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/3_rebar/results/deap_post.h5",
+      "size_bytes": 134,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/4_brazilian/results/deap_output.h5",
+      "size_bytes": 133,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/deap/4_brazilian/results/deap_post.h5",
+      "size_bytes": 134,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/multiple-holes/output/combined_ti60_crpa1_smfa5_numsp50_opmin1.bdf",
+      "size_bytes": 2917106,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "examples/output/combined_ti60_crpa1_smfa5_numsp50_opmin1.bdf",
+      "size_bytes": 2742398,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "source_codes/fiss.eso",
+      "size_bytes": 16718,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B01_brazilian_archived.mat",
+      "size_bytes": 87235,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B02_brazilian_early.mat",
+      "size_bytes": 859,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B03_brazilian_tied_component2.mat",
+      "size_bytes": 855,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B04_brazilian_t50.mat",
+      "size_bytes": 2933,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B05_brazilian_component2.mat",
+      "size_bytes": 2395,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B06_brazilian_component2_t85.mat",
+      "size_bytes": 1147,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B07_brazilian_high_threshold.mat",
+      "size_bytes": 20595,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/B08_brazilian_late_component2.mat",
+      "size_bytes": 1461,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L01_large_archived.mat",
+      "size_bytes": 6798,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L04_large_narrow_span.mat",
+      "size_bytes": 9478,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L05_large_midtime.mat",
+      "size_bytes": 12569,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L06_large_very_narrow.mat",
+      "size_bytes": 6813,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L07_large_orientation_xy.mat",
+      "size_bytes": 2249,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/L08_large_mag2.mat",
+      "size_bytes": 8050,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R01_rebar_archived.mat",
+      "size_bytes": 6836,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R04_rebar_narrow_span.mat",
+      "size_bytes": 8108,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R05_rebar_component2_mid.mat",
+      "size_bytes": 1133,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R06_rebar_dense_grid.mat",
+      "size_bytes": 12612,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R07_rebar_component2_late.mat",
+      "size_bytes": 970,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/R08_rebar_orientation_zx_mag2.mat",
+      "size_bytes": 6750,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S01_simple_archived.mat",
+      "size_bytes": 6451,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S04_simple_component2_t2.mat",
+      "size_bytes": 2022,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S05_simple_low_threshold.mat",
+      "size_bytes": 14193,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S06_simple_global_span.mat",
+      "size_bytes": 2733,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S07_simple_orientation_yz.mat",
+      "size_bytes": 3527,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/deap/S08_simple_orientation_zx_mag2.mat",
+      "size_bytes": 2668,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/matlab_arbitrary_outputs.mat",
+      "size_bytes": 93001,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/expected/matlab_contact_outputs.mat",
+      "size_bytes": 931936,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/inputs/arbitrary_inputs.mat",
+      "size_bytes": 107287,
+      "reason": "non-.dgibi binary asset not downloaded"
+    },
+    {
+      "source_id": "dem-crack-surface-mesher",
+      "upstream_path": "tests/data/matlab_r2025b/inputs/contact_inputs.mat",
+      "size_bytes": 38610,
+      "reason": "non-.dgibi binary asset not downloaded"
+    }
+  ],
+  "counts": {
+    "sources": 5,
+    "cases": 13,
+    "dgibi_files": 13,
+    "licenses": 5,
+    "skipped": 91
+  }
+}

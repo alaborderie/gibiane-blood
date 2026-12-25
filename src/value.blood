@@ -1,0 +1,259 @@
+/// Gibiane objects and the typed reading of operator arguments.
+namespace run
+
+pub enum Value {
+    Int(i64)
+    Real(algebra.Number)
+    Word(str)
+    Bool(bool)
+    Point(u64)
+    Mesh(mesh.Mesh)
+    Reals(algebra.Reals)
+    Ints(Vec<i64>)
+    Words(Vec<str>)
+    /// Number of the table in `Machine.tables`: tables are shared, not copied.
+    Table(u64)
+    Model(fem.Model)
+    Element(fem.ElementField)
+    Nodal(fem.NodalField)
+    Stiffness(fem.Stiffness)
+    Evolution(curve.Evolution)
+    Loads(fem.Loads)
+    Deformed(Vec<Layer>)
+    Vectors(Vec<Arrows>)
+}
+
+pub fn Value.type_name(v: Value) -> str {
+    match v {
+        .Int(_) => "ENTIER",
+        .Real(_) => "FLOTTANT",
+        .Word(_) => "MOT",
+        .Bool(_) => "LOGIQUE",
+        .Point(_) => "POINT",
+        .Mesh(_) => "MAILLAGE",
+        .Reals(_) => "LISTREEL",
+        .Ints(_) => "LISTENTI",
+        .Words(_) => "LISTMOTS",
+        .Table(_) => "TABLE",
+        .Model(_) => "MMODEL",
+        .Element(_) => "MCHAML",
+        .Nodal(_) => "CHPOINT",
+        .Stiffness(_) => "RIGIDITE",
+        .Evolution(_) => "EVOLUTIO",
+        .Loads(_) => "CHARGEME",
+        .Deformed(_) => "DEFORME",
+        .Vectors(_) => "VECTEUR",
+    }
+}
+
+/// Table index.
+@derive(Eq, Hash)
+pub enum Key { Int(i64), Real(u64), Word(str), Bool(bool), Point(u64) }
+
+/// Unread arguments of one operator call. Like Cast3M, each read takes the
+/// first remaining argument of the wanted type, wherever it stands.
+pub struct Args {
+    pub op: str
+    pub items: Vec<Value>
+}
+
+pub fn Args.error(a: Args, kind: fault.Kind, msg: str) -> fault.Fault { fault.of(kind, "${a.op} : $msg") }
+
+priv fn Args.missing(a: Args, what: str) -> fault.Fault {
+    let given: Vec<str> = []
+    for v in a.items { given.push(v.type_name()) }
+    let rest = if given.is_empty() { "aucun argument restant" } else { "arguments restants : ${std.text.join(given, ", ")}" }
+    a.error(.Type, "argument de type $what attendu ($rest)")
+}
+
+/// Refuses arguments nobody read.
+pub fn Args.done(a: Args) fails { fault.Fault } {
+    if a.items.is_empty() { return }
+    let first: str = match a.items[0] { .Word(w) => "'$w'", v => v.type_name() }
+    fail a.error(.Type, "argument non utilisable : $first")
+}
+
+priv fn Args.take(mut a: Args, type_name: str) -> Option<Value> {
+    for i in 0..a.items.len() {
+        if a.items[i].type_name() == type_name { return a.items.try_remove(i) }
+    }
+    .None
+}
+
+pub fn Args.opt_int(mut a: Args) -> Option<i64> {
+    match a.take("ENTIER") { .Some(.Int(v)) => .Some(v), _ => .None }
+}
+
+pub fn Args.int(mut a: Args) -> i64 fails { fault.Fault } {
+    let .Some(v) = a.opt_int() else { fail a.missing("ENTIER") }
+    v
+}
+
+/// A strictly positive count or 1-based index.
+pub fn Args.positive(mut a: Args) -> u64 fails { fault.Fault } {
+    let v = a.int()?
+    if v < 1 { fail a.error(.Value, "entier strictement positif attendu (valeur : $v)") }
+    v.to_u64()
+}
+
+/// Integers are accepted where a real is expected.
+pub fn Args.opt_real(mut a: Args) -> Option<f64> { a.opt_number().map { move n => n.x } }
+
+/// The same, with what is known of it.
+pub fn Args.opt_number(mut a: Args) -> Option<algebra.Number> {
+    for i in 0..a.items.len() {
+        let v = a.items[i].known()
+        if v is .Some(_) {
+            let _ = a.items.try_remove(i)
+            return v
+        }
+    }
+    .None
+}
+
+pub fn Args.real(mut a: Args) -> f64 fails { fault.Fault } {
+    let .Some(v) = a.opt_real() else { fail a.missing("FLOTTANT") }
+    v
+}
+
+pub fn Args.number(mut a: Args) -> algebra.Number fails { fault.Fault } {
+    let .Some(v) = a.opt_number() else { fail a.missing("FLOTTANT") }
+    v
+}
+
+pub fn Args.opt_word(mut a: Args) -> Option<str> {
+    match a.take("MOT") { .Some(.Word(w)) => .Some(w), _ => .None }
+}
+
+pub fn Args.word(mut a: Args) -> str fails { fault.Fault } {
+    let .Some(w) = a.opt_word() else { fail a.missing("MOT") }
+    w
+}
+
+/// The next word, reduced to its four upper-case characters.
+pub fn Args.opt_option(mut a: Args) -> Option<str> {
+    let .Some(w) = a.opt_word() else { return .None }
+    .Some(syntax.four(std.text.ascii_upper_str(w)))
+}
+
+/// Takes the word `name` (four characters) if it is among the arguments.
+pub fn Args.flag(mut a: Args, name: str) -> bool {
+    for i in 0..a.items.len() {
+        let hit = match a.items[i] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == name, _ => false }
+        if hit {
+            let _ = a.items.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Takes the word `name` only if it is the very next argument.
+pub fn Args.next_flag(mut a: Args, name: str) -> bool {
+    if a.items.is_empty() { return false }
+    let here = match a.items[0] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == name, _ => false }
+    here && a.flag(name)
+}
+
+pub fn Args.opt_point(mut a: Args) -> Option<u64> {
+    match a.take("POINT") { .Some(.Point(p)) => .Some(p), _ => .None }
+}
+
+pub fn Args.point(mut a: Args) -> u64 fails { fault.Fault } {
+    let .Some(p) = a.opt_point() else { fail a.missing("POINT") }
+    p
+}
+
+pub fn Args.opt_mesh(mut a: Args) -> Option<mesh.Mesh> {
+    match a.take("MAILLAGE") { .Some(.Mesh(m)) => .Some(m), _ => .None }
+}
+
+pub fn Args.mesh(mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let .Some(m) = a.opt_mesh() else { fail a.missing("MAILLAGE") }
+    m
+}
+
+/// A mesh, or a point seen as a one-point mesh. The last point is the support
+/// when a vector (also a POINT) comes first.
+pub fn Args.support(mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    if a.opt_mesh() is .Some(m) { return m }
+    let .Some(p) = a.opt_point() else { fail a.missing("MAILLAGE ou POINT") }
+    mesh.of_part(.Poi1, [p])
+}
+
+pub fn Args.opt_words(mut a: Args) -> Option<Vec<str>> {
+    match a.take("LISTMOTS") { .Some(.Words(w)) => .Some(w), _ => .None }
+}
+
+pub fn Args.model(mut a: Args) -> fem.Model fails { fault.Fault } {
+    match a.take("MMODEL") { .Some(.Model(m)) => m, _ => fail a.missing("MMODEL") }
+}
+
+pub fn Args.opt_reals(mut a: Args) -> Option<algebra.Reals> {
+    match a.take("LISTREEL") { .Some(.Reals(x)) => .Some(x), _ => .None }
+}
+
+pub fn Args.reals(mut a: Args) -> algebra.Reals fails { fault.Fault } {
+    let .Some(x) = a.opt_reals() else { fail a.missing("LISTREEL") }
+    x
+}
+
+pub fn Args.opt_ints(mut a: Args) -> Option<Vec<i64>> {
+    match a.take("LISTENTI") { .Some(.Ints(x)) => .Some(x), _ => .None }
+}
+
+pub fn Args.words(mut a: Args) -> Vec<str> fails { fault.Fault } {
+    let .Some(w) = a.opt_words() else { fail a.missing("LISTMOTS") }
+    w
+}
+
+pub fn Args.opt_evolution(mut a: Args) -> Option<curve.Evolution> {
+    match a.take("EVOLUTIO") { .Some(.Evolution(e)) => .Some(e), _ => .None }
+}
+
+pub fn Args.opt_vectors(mut a: Args) -> Option<Vec<Arrows>> {
+    match a.take("VECTEUR") { .Some(.Vectors(v)) => .Some(v), _ => .None }
+}
+
+/// Every element field given, as one.
+pub fn Args.element_fields(mut a: Args) -> fem.ElementField {
+    let out = fem.ElementField { zones: [] }
+    while a.take("MCHAML") is .Some(.Element(f)) {
+        for z in f.zones { out.zones.push(z.clone()) }
+    }
+    out
+}
+
+pub fn Args.opt_nodal(mut a: Args) -> Option<fem.NodalField> {
+    match a.take("CHPOINT") { .Some(.Nodal(f)) => .Some(f), _ => .None }
+}
+
+pub fn Args.nodal(mut a: Args) -> fem.NodalField fails { fault.Fault } {
+    let .Some(f) = a.opt_nodal() else { fail a.missing("CHPOINT") }
+    f
+}
+
+pub fn Args.stiffness(mut a: Args) -> fem.Stiffness fails { fault.Fault } {
+    match a.take("RIGIDITE") { .Some(.Stiffness(k)) => k, _ => fail a.missing("RIGIDITE") }
+}
+
+/// Any remaining argument, in order.
+pub fn Args.any(mut a: Args) -> Value fails { fault.Fault } {
+    let .Some(v) = a.items.try_remove(0) else { fail a.missing("quelconque") }
+    v
+}
+
+pub fn Args.table(mut a: Args) -> u64 fails { fault.Fault } {
+    match a.take("TABLE") { .Some(.Table(t)) => t, _ => fail a.missing("TABLE") }
+}
+
+/// The next word and the value written right after it, as in `'YOUN' 210.E9`.
+pub fn Args.setting(mut a: Args) -> Option<(str, Value)> fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        if !(a.items[i] is .Word(_)) { continue }
+        let name: str = match a.items.try_remove(i) { .Some(.Word(w)) => std.text.ascii_upper_str(w), _ => "" }
+        let .Some(v) = a.items.try_remove(i) else { fail a.error(.Type, "valeur attendue apres '$name'") }
+        return .Some((name, v))
+    }
+    .None
+}

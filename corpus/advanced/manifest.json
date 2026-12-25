@@ -1,0 +1,595 @@
+{
+  "schema": "gibiane-corpus/v1",
+  "units": "SI: m, Pa, N, N*m, rad, K, Hz, s, W/(m K), W/(m2 K)",
+  "tolerance_rationale": "Pass if |x - ref| <= max(atol, rtol*|ref|). Cases whose discrete solution is exact use rtol 1e-4 (MESS print rounding). Larger tolerances state their discretisation allowance in the formula field.",
+  "oracle_validation": "No case has been run on real Cast3M yet.",
+  "cases": [
+    {
+      "id": "lame_cylinder_axis",
+      "kind": "analytical",
+      "domain": "axisymmetric",
+      "file": "corpus/advanced/axisymmetric/lame_cylinder_axis.dgibi",
+      "sha256": "fc9c695efe3312faa3a42dd86af054e3003d8561b24242a1fb90f7840a21896c",
+      "parameters": {
+        "ri": 0.1,
+        "ro": 0.2,
+        "p": 10000000.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "nr": 80
+      },
+      "quantities": {
+        "RESULT_UR_INNER": {
+          "value": 9.079365079365079e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.002,
+          "formula": "(1+nu)/E*((1-2nu)*A*ri+B/ri); A=p*ri^2/(ro^2-ri^2), B=A*ro^2; rtol covers 80 linear elements through the wall",
+          "domain": "axisymmetric"
+        },
+        "RESULT_UR_OUTER": {
+          "value": 5.777777777777778e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.002,
+          "formula": "(1+nu)/E*((1-2nu)*A*ro+B/ro); A=p*ri^2/(ro^2-ri^2), B=A*ro^2; rtol covers 80 linear elements through the wall",
+          "domain": "axisymmetric"
+        },
+        "RESULT_SMTT_INNER": {
+          "value": 16666666.666666664,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.01,
+          "formula": "p*(ri^2+ro^2)/(ro^2-ri^2); rtol covers first-order extrapolation from Gauss points to the face",
+          "domain": "axisymmetric"
+        },
+        "RESULT_SR_A": {
+          "value": -10000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.04,
+          "formula": "-p, radial stress at the loaded face r=ri; rtol covers first-order extrapolation from Gauss points (2.9% at 80 el.)",
+          "domain": "axisymmetric"
+        }
+      }
+    },
+    {
+      "id": "timoshenko_cantilever",
+      "kind": "analytical",
+      "domain": "beams",
+      "file": "corpus/advanced/beams/timoshenko_cantilever.dgibi",
+      "sha256": "5add2ae31c5370d5af9328f4c5863c7192a9e59ee1894b099b8d89fcdf22bace",
+      "parameters": {
+        "L": 1.0,
+        "b": 0.1,
+        "h": 0.2,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "F": -10000.0,
+        "As": 0.01666666666666667,
+        "I": 6.666666666666668e-05,
+        "n": 40
+      },
+      "quantities": {
+        "RESULT_UY_TIP": {
+          "value": -0.00024552380952380946,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.001,
+          "formula": "F*L^3/(3EI)+F*L/(G*As), G=E/(2(1+nu)), As=5/6*b*h; rtol covers 40 elements",
+          "domain": "beams"
+        },
+        "RESULT_RZ_TIP": {
+          "value": -0.00035714285714285703,
+          "unit": "rad",
+          "atol": 1e-10,
+          "rtol": 0.001,
+          "formula": "F*L^2/(2EI)",
+          "domain": "beams"
+        }
+      }
+    },
+    {
+      "id": "truss_2d_two_bar",
+      "kind": "analytical",
+      "domain": "beams",
+      "file": "corpus/advanced/beams/truss_2d_two_bar.dgibi",
+      "sha256": "490f19e5abfa1e37fe03eab6f9601b301e2c453af9bd7c7feaccf948efe3e11a",
+      "parameters": {
+        "L": 2.0,
+        "A": 0.0001,
+        "E": 210000000000.0,
+        "P": 10000.0
+      },
+      "quantities": {
+        "RESULT_UY_APEX": {
+          "value": -0.0006734350297014738,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "-P*L/(sqrt2*E*A), L = support span",
+          "domain": "beams"
+        },
+        "RESULT_N_MAX": {
+          "value": 7071.067811865475,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "P/sqrt2 (tension)",
+          "domain": "beams"
+        },
+        "RESULT_N_MIN": {
+          "value": 7071.067811865475,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "P/sqrt2 (tension, symmetry)",
+          "domain": "beams"
+        }
+      }
+    },
+    {
+      "id": "quad_qua8_pure_bending",
+      "kind": "analytical",
+      "domain": "quadratic",
+      "file": "corpus/advanced/quadratic/quad_qua8_pure_bending.dgibi",
+      "sha256": "9286d5e50b17c4f9404a8342db500f4ad33c381a095d4526bceb23c3663277b9",
+      "parameters": {
+        "L": 4.0,
+        "H": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0,
+        "nx": 4,
+        "ny": 2
+      },
+      "quantities": {
+        "RESULT_UY_TIP": {
+          "value": -0.0007619047619047619,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "-M*L^2/(2EI)=-sigma*L^2/(E*H); quadratic field is exact for QUA8",
+          "domain": "quadratic"
+        },
+        "RESULT_UX_TOP": {
+          "value": 0.00019047619047619048,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E; quadratic field is exact for QUA8",
+          "domain": "quadratic"
+        },
+        "RESULT_SMXX_TOP": {
+          "value": 10000000.0,
+          "unit": "Pa",
+          "atol": 10.0,
+          "rtol": 0.0001,
+          "formula": "M*(y-H/2)/I at y=H; quadratic field is exact for QUA8",
+          "domain": "quadratic"
+        }
+      }
+    },
+    {
+      "id": "quad_tri6_traction",
+      "kind": "analytical",
+      "domain": "quadratic",
+      "file": "corpus/advanced/quadratic/quad_tri6_traction.dgibi",
+      "sha256": "b5791ecb19c7318561096e9d4892a5087dcd05e16fb3735c951b5362d14ea4e1",
+      "parameters": {
+        "L": 2.0,
+        "H": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0,
+        "nx": 4,
+        "ny": 2
+      },
+      "quantities": {
+        "RESULT_UX_END": {
+          "value": 9.523809523809524e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E",
+          "domain": "quadratic"
+        },
+        "RESULT_UY_TOP": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*H/E",
+          "domain": "quadratic"
+        },
+        "RESULT_SMXX_MAX": {
+          "value": 10000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "sigma",
+          "domain": "quadratic"
+        },
+        "RESULT_SMXX_MIN": {
+          "value": 10000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "sigma",
+          "domain": "quadratic"
+        }
+      }
+    },
+    {
+      "id": "orthotropic_2d_traction",
+      "kind": "analytical",
+      "domain": "materials",
+      "file": "corpus/advanced/materials/orthotropic_2d_traction.dgibi",
+      "sha256": "0d74d5657abc120e470c49dbfd8a9c28533dce25fa25e2e3ad9cd8cf522a46e4",
+      "parameters": {
+        "L": 2.0,
+        "H": 1.0,
+        "E1": 200000000000.0,
+        "E2": 70000000000.0,
+        "nu12": 0.25,
+        "G12": 30000000000.0,
+        "sigma": 10000000.0,
+        "nx": 4,
+        "ny": 2
+      },
+      "quantities": {
+        "RESULT_AXIS1_UX": {
+          "value": 0.0001,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E1",
+          "domain": "materials"
+        },
+        "RESULT_AXIS1_UY": {
+          "value": -1.25e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu12*sigma*H/E1",
+          "domain": "materials"
+        },
+        "RESULT_AXIS2_UX": {
+          "value": -2.5e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu21*sigma*L/E2 = -nu12*sigma*L/E1",
+          "domain": "materials"
+        },
+        "RESULT_AXIS2_UY": {
+          "value": 0.00014285714285714287,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*H/E2",
+          "domain": "materials"
+        }
+      }
+    },
+    {
+      "id": "plate_coq4_pure_bending",
+      "kind": "analytical",
+      "domain": "shells",
+      "file": "corpus/advanced/shells/plate_coq4_pure_bending.dgibi",
+      "sha256": "762c1ed2358fbdd8f1c97e08e748e6d0b088ff4c3b22dbaa4602c8e265d73774",
+      "parameters": {
+        "L": 1.0,
+        "b": 0.2,
+        "h": 0.01,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "M": 100.0,
+        "nx": 10,
+        "ny": 2
+      },
+      "quantities": {
+        "RESULT_UZ_TIP": {
+          "value": -0.0025999999999999994,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.005,
+          "formula": "-M*L^2/(2D), D=E*h^3/(12(1-nu^2)); rtol covers COQ4 shear treatment",
+          "domain": "shells"
+        },
+        "RESULT_RY_TIP": {
+          "value": 0.005199999999999999,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.005,
+          "formula": "M*L/D, D=E*h^3/(12(1-nu^2)); rtol covers COQ4 shear treatment",
+          "domain": "shells"
+        }
+      }
+    },
+    {
+      "id": "rela_tied_bars",
+      "kind": "analytical",
+      "domain": "constraints",
+      "file": "corpus/advanced/constraints/rela_tied_bars.dgibi",
+      "sha256": "26250182573f08c98554bd5409b048d420a1598e3f082be2c3e5f7d69946d41f",
+      "parameters": {
+        "L": 1.0,
+        "E1": 210000000000.0,
+        "A1": 0.0001,
+        "E2": 70000000000.0,
+        "A2": 0.0002,
+        "F": 10000.0
+      },
+      "quantities": {
+        "RESULT_U_P2": {
+          "value": 0.00028571428571428574,
+          "unit": "m",
+          "atol": 1e-11,
+          "rtol": 0.0001,
+          "formula": "F*L/(E1A1+E2A2)",
+          "domain": "constraints"
+        },
+        "RESULT_U_P4": {
+          "value": 0.00028571428571428574,
+          "unit": "m",
+          "atol": 1e-11,
+          "rtol": 0.0001,
+          "formula": "F*L/(E1A1+E2A2) (tied)",
+          "domain": "constraints"
+        },
+        "RESULT_REAC_1": {
+          "value": -6000.0,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-F*E1A1/(E1A1+E2A2)",
+          "domain": "constraints"
+        },
+        "RESULT_REAC_2": {
+          "value": -4000.0000000000005,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-F*E2A2/(E1A1+E2A2)",
+          "domain": "constraints"
+        }
+      }
+    },
+    {
+      "id": "unilateral_contact_gap",
+      "kind": "analytical",
+      "domain": "constraints",
+      "file": "corpus/advanced/constraints/unilateral_contact_gap.dgibi",
+      "sha256": "102cd50c260568ac51a06ee0585533c7a7b1d78cab830ddbe02140d040963186",
+      "parameters": {
+        "L": 1.0,
+        "A": 0.0001,
+        "E": 210000000000.0,
+        "gap": 0.0001,
+        "F": 10000.0
+      },
+      "quantities": {
+        "RESULT_U_END": {
+          "value": 0.0001,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "g, contact active since F > k*g",
+          "domain": "constraints"
+        },
+        "RESULT_REAC_STOP": {
+          "value": -7900.0,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-(F-EA*g/L)",
+          "domain": "constraints"
+        },
+        "RESULT_REAC_LEFT": {
+          "value": -2100.0,
+          "unit": "N",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-EA*g/L",
+          "domain": "constraints"
+        }
+      }
+    },
+    {
+      "id": "thermal_transient_lumped",
+      "kind": "analytical",
+      "domain": "transient",
+      "file": "corpus/advanced/transient/thermal_transient_lumped.dgibi",
+      "sha256": "18b7cc62befd2484ee5f33a763cf23faaca48f771ae1d101893e73c9018071b2",
+      "parameters": {
+        "L": 0.01,
+        "k": 400.0,
+        "rho": 2700.0,
+        "c": 900.0,
+        "h": 40.0,
+        "T0": 400.0,
+        "Te": 300.0,
+        "t": 607.5,
+        "steps": 200
+      },
+      "quantities": {
+        "RESULT_T_BACK": {
+          "value": 336.7879441171442,
+          "unit": "K",
+          "atol": 0.25,
+          "rtol": 0.0,
+          "formula": "Te+(T0-Te)*exp(-h*t/(rho*c*L)) at t=rho*c*L/h; atol covers Bi=h*L/k=0.001 and 200 implicit Euler steps",
+          "domain": "transient"
+        },
+        "RESULT_T_SURF": {
+          "value": 336.7879441171442,
+          "unit": "K",
+          "atol": 0.25,
+          "rtol": 0.0,
+          "formula": "Te+(T0-Te)*exp(-h*t/(rho*c*L)) at t=rho*c*L/h; atol covers Bi=h*L/k=0.001 and 200 implicit Euler steps",
+          "domain": "transient"
+        }
+      }
+    },
+    {
+      "id": "modal_simply_supported_beam",
+      "kind": "analytical",
+      "domain": "transient",
+      "file": "corpus/advanced/transient/modal_simply_supported_beam.dgibi",
+      "sha256": "1ef40e513eb887ac04661d6aee1b1d292e1229e97b00ba8e4b9991f0e03d1c79",
+      "parameters": {
+        "L": 4.0,
+        "A": 0.010000000000000002,
+        "I": 8.333333333333335e-06,
+        "E": 210000000000.0,
+        "rho": 7800.0,
+        "n": 40
+      },
+      "quantities": {
+        "RESULT_FREQ_1": {
+          "value": 14.705223086082306,
+          "unit": "Hz",
+          "atol": 0.001,
+          "rtol": 0.003,
+          "formula": "pi/(2L^2)*sqrt(EI/(rho A)); rtol covers 40 elements and rotary inertia",
+          "domain": "transient"
+        },
+        "RESULT_FREQ_2": {
+          "value": 58.82089234432922,
+          "unit": "Hz",
+          "atol": 0.001,
+          "rtol": 0.003,
+          "formula": "4*pi/(2L^2)*sqrt(EI/(rho A)); rtol covers 40 elements and rotary inertia",
+          "domain": "transient"
+        }
+      }
+    },
+    {
+      "id": "lang_listmots_ops",
+      "kind": "analytical",
+      "domain": "language_adv",
+      "file": "corpus/advanced/language_adv/lang_listmots_ops.dgibi",
+      "sha256": "d0407d4fa776fd569ab1574ba8444d670b97e690a2513094649ef6503e1a91b7",
+      "parameters": {},
+      "quantities": {
+        "RESULT_DIME_INSE": {
+          "value": 4,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "3 words plus one insertion",
+          "domain": "language_adv"
+        },
+        "RESULT_DIME_ENLE": {
+          "value": 3,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "4 words minus one removal",
+          "domain": "language_adv"
+        },
+        "RESULT_EXTR_INSE": {
+          "value": 1,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "word 2 is the inserted RX",
+          "domain": "language_adv"
+        },
+        "RESULT_EXTR_ENLE": {
+          "value": 1,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "word 2 of (RX UY UZ) is UY",
+          "domain": "language_adv"
+        },
+        "RESULT_NOMC_FY": {
+          "value": 4.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "UY value renamed FY",
+          "domain": "language_adv"
+        },
+        "RESULT_COLI_UX": {
+          "value": 9.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "2*3+3*1",
+          "domain": "language_adv"
+        },
+        "RESULT_COLI_UY": {
+          "value": 14.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "2*4+3*2",
+          "domain": "language_adv"
+        },
+        "RESULT_PSCA_FIELD": {
+          "value": 25.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "3*3+4*4",
+          "domain": "language_adv"
+        },
+        "RESULT_PSCA_VEC": {
+          "value": 11.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "3*1+4*2",
+          "domain": "language_adv"
+        },
+        "RESULT_NORM_VEC": {
+          "value": 5.0,
+          "unit": "-",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "sqrt(3^2+4^2)",
+          "domain": "language_adv"
+        },
+        "RESULT_TYPE_OK": {
+          "value": 1,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "TYPE of a LISTMOTS",
+          "domain": "language_adv"
+        },
+        "RESULT_OUBL_EXIS": {
+          "value": 0,
+          "unit": "-",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "formula": "index removed by OUBL",
+          "domain": "language_adv"
+        }
+      }
+    },
+    {
+      "id": "neg_erre_5",
+      "kind": "negative",
+      "domain": "negative",
+      "file": "corpus/advanced/negative/neg_erre_5.dgibi",
+      "sha256": "f0e890a772ac327b5754fd1258d243eb1707ef6dcfcaa0ac597ca95cdbf985a0",
+      "parameters": {},
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "neg_bad_elem_mode",
+      "kind": "negative",
+      "domain": "negative",
+      "file": "corpus/advanced/negative/neg_bad_elem_mode.dgibi",
+      "sha256": "9a028bc93fdc9787cbc2c91444ac9ba10bcbf1fbfcc98043cf18a12d64eb3db0",
+      "parameters": {},
+      "expect_error": true,
+      "quantities": {}
+    }
+  ]
+}

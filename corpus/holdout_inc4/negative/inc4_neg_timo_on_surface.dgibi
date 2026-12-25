@@ -1,0 +1,9 @@
+* Negative case. MODE TIMO on a surface mesh.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'QUA4';
+P1 = 0. 0. 0.;
+P2 = 1. 0. 0.;
+LI = DROI 1 P1 P2;
+SU = LI TRAN 1 (0. 1. 0.);
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'TIMO';
+FIN;

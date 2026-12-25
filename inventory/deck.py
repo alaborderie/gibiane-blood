@@ -1,0 +1,751 @@
+"""A deck read the way Blood reads it, without running it.
+
+Follows src/lexer.blood (tokens, comments), src/parser.blood (statements,
+quoted infix) and Machine.values in src/machine.blood (which word is called and
+which are only its arguments). Operators are those of src/operator.blood.
+
+A procedure hides the operator of the same name from the moment its DEBPROC is
+executed, inside bodies too: a body is read with the definitions active at its
+first call, or at its own definition if nothing calls it. Infix operators are
+never hidden.
+
+Where the answer depends on the path taken (a name defined in a branch, a loop
+or around a procedure), nothing is claimed and the name lands in `ambiguous`.
+A deck the parser would refuse runs nothing and claims nothing.
+
+`OPTI` is read as `Machine.options` reads it, a keyword then its value, so a
+value is never taken for a keyword. As in Machine.values, `OPTI` and `SORT`
+written infix read what stands on their left first. Whether `TRAC 'SVG'` is on
+is followed in execution order, procedures at their calls, each with the
+definition then in force; a `TRAC` or `DESS` is `drawn` only where it is surely
+on. A procedure called before its `DEBPROC` leaves the state unknown.
+
+A call read here is only exposure. `witnesses` is the one narrow case where a
+run that ends without error proves the call was executed and shows its result:
+a top-level `V = OPERATOR ...;` and a top-level `MESS 'LABEL' V;`, where the
+literal is the whole label.
+
+MESS prints every operand, those on its left included, on one line. So a line
+starts with a known text only when MESS leads its statement and a literal
+follows. Any other MESS anywhere in the deck voids every witness.
+"""
+import pathlib
+import re
+
+_TABLE = (pathlib.Path(__file__).resolve().parent.parent / "src"
+          / "operator.blood").read_text(encoding="utf-8")
+_TABLE = _TABLE.split("match syntax.four(name)")[1].split("_ => return")[0]
+OPERATORS = frozenset(re.findall(r'"([A-Z_]+)"', _TABLE))
+# Operator.stands_alone: called even as a lone word on the right of `=`.
+STANDS_ALONE = {"TABL", "PROG", "LECT", "MOTS"}
+# Variables the machine defines before the first line.
+CONSTANTS = {"VRAI", "FAUX"}
+WORD_INFIX = {"ET", "OU", "EGA", "NEG"}
+QUOTED_INFIX = WORD_INFIX | {"+", "-", "*", "/", "**", "<", ">", "<EG", "<=",
+                             ">EG", ">="}
+
+LEXEME = re.compile(
+    r"(?P<newline>\n)|(?P<blank>[ \t\r,:]+)"
+    r"|(?P<string>'(?:[^'\n]|'')*')"
+    r"|(?P<name>[A-Za-z_&@%#!$][A-Za-z0-9_&@%#!$]*)"
+    r"|(?P<number>[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)"
+    r"|(?P<op>\*\*|<EG(?!\w)|>EG(?!\w)|<=|>=|[-+*/<>])"
+    r"|(?P<punct>[();=.])|(?P<bad>.)", re.I)
+
+
+# The `OPTI` keywords of src/ops_data.blood that take one value.
+OPTI_VALUED = {"DIME", "ELEM", "MODE", "DENS", "ERRE", "ECHO", "TRAC", "SORT",
+               "SAUV", "REST", "ISOV", "EPTR", "FTRA", "POTR", "LANG"}
+# persist.format_word: may stand before or after the file of `SAUV` or `REST`.
+FILE_FORMS = {"FORM", "FORMAT", "FORMATE"}
+# Taken wherever they follow `MODE PLAN`.
+PLANE_FLAGS = {"CONT", "GENE", "DEFO"}
+
+
+def settings(flow, procs):
+    """Every value `TRAC 'SVG'` may be set to in `flow`."""
+    for event in flow:
+        kind = event[0]
+        if kind == "unless":
+            if event[1] not in procs:
+                yield from settings(event[2], procs)
+                continue
+            kind, event = "call", ("call", event[1], False)
+        if kind == "set":
+            yield event[1]
+        elif kind == "call":
+            if event[1] in procs:
+                body = procs[event[1]]
+                yield from settings(body, {k: v for k, v in procs.items()
+                                           if k != event[1]})
+            elif event[2]:
+                yield None
+        elif kind == "loop":
+            yield from settings(event[1], procs)
+        elif kind == "if":
+            for branch in event[1]:
+                yield from settings(branch, procs)
+
+
+class Refused(ValueError):
+    """The parser would not accept the script."""
+
+
+def four(name):
+    """syntax.four: the engine knows names and options by four characters."""
+    return name.upper()[:4]
+
+
+def tokenize(text):
+    tokens, position = [], 0
+    fresh_line = spaced = True
+
+    def ends_operand():
+        return bool(tokens) and tokens[-1][0] in ("int", "name", "string", ")")
+
+    while position < len(text):
+        column_one = position == 0 or text[position - 1] == "\n"
+        at_start = not tokens or tokens[-1][0] == ";"
+        if text[position] == "*" and (column_one or (fresh_line and at_start)):
+            end = text.find("\n", position)
+            position = len(text) if end < 0 else end
+            continue
+        match = LEXEME.match(text, position)
+        kind, piece = match.lastgroup, match.group()
+        if kind == "number" and piece[0] in "+-" and not (
+                spaced or not ends_operand()):
+            kind, piece = "op", piece[0]
+        # `T . 1` and `A.5`: a glued dot after an operand is an index.
+        if (kind == "number" and piece[0] == "." and not spaced
+                and ends_operand()):
+            kind, piece = "punct", "."
+        # src/lexer.blood: right after a glued index dot only an integer is read.
+        if (kind == "number" and not spaced and tokens
+                and tokens[-1][0] == "."):
+            piece = re.match(r"[-+]?\d*", piece).group() or piece
+        position += len(piece)
+        if kind == "newline":
+            fresh_line = spaced = True
+            continue
+        if kind == "blank":
+            spaced = True
+            continue
+        fresh_line = spaced = False
+        if kind == "bad":
+            raise Refused(f"unexpected character {piece!r}")
+        if kind == "string":
+            tokens.append(("string", piece[1:-1].replace("''", "'")))
+        elif kind == "name":
+            upper = piece.upper()
+            tokens.append(("op" if upper in WORD_INFIX else "name", upper))
+        elif kind == "number":
+            tokens.append(("int", piece))
+        elif kind == "op":
+            tokens.append(("op", piece.upper()))
+        else:
+            tokens.append((piece, piece))
+    if tokens and tokens[-1][0] != ";":
+        raise Refused("statement without a semicolon")
+    return tokens
+
+
+class Statement:
+    """The expression parser, over the tokens before one `;`."""
+
+    def __init__(self, tokens):
+        self.tokens, self.at = tokens, 0
+
+    def peek(self):
+        return self.tokens[self.at] if self.at < len(self.tokens) else (";", ";")
+
+    def take(self):
+        token = self.peek()
+        self.at += 1
+        return token
+
+    def infix(self):
+        kind, value = self.peek()
+        if kind == "op":
+            return value
+        if kind == "string" and value.upper() in QUOTED_INFIX:
+            # Last operand of a sequence: plain text.
+            following = self.tokens[self.at + 1:self.at + 2]
+            if following and following[0][0] != ")":
+                return value.upper()
+        return None
+
+    def operand(self):
+        left = self.primary()
+        while (operator := self.infix()) is not None:
+            self.at += 1
+            left = ("binary", operator, left, self.primary())
+        return left
+
+    def primary(self):
+        kind, value = self.take()
+        if kind in ("int", "string", "name"):
+            node = (kind, value)
+        elif kind == "op" and value == "-":
+            return ("binary", "*", ("int", "-1"), self.primary())
+        elif kind == "(":
+            node = self.sequence()
+            if self.take()[0] != ")":
+                raise Refused("missing )")
+        else:
+            raise Refused(f"unexpected {value!r}")
+        while self.peek()[0] == ".":
+            self.at += 1
+            node = ("index", node, self.index_key())
+        return node
+
+    def index_key(self):
+        kind, value = self.take()
+        if kind in ("int", "string", "name"):
+            return (kind, value)
+        if kind == "(":
+            node = self.sequence()
+            if self.take()[0] == ")":
+                return node
+        raise Refused("table index expected")
+
+    def sequence(self):
+        items = []
+        kind, value = self.peek()
+        if kind == "op" and value in WORD_INFIX:
+            items.append(("string", value))
+            self.at += 1
+        while self.peek()[0] not in (")", ";"):
+            items.append(self.operand())
+        if not items:
+            raise Refused("empty expression")
+        return ("sequence", items)
+
+    def end(self):
+        if self.at < len(self.tokens):
+            raise Refused("trailing tokens")
+
+
+def statements(tokens):
+    current = []
+    for token in tokens:
+        if token[0] == ";":
+            if current:
+                yield current
+            current = []
+        else:
+            current.append(token)
+
+
+def keyword(tokens):
+    """The instruction word of a statement that is not an assignment."""
+    if any(kind == "=" for kind, _ in tokens):
+        return ""
+    kind, value = tokens[0]
+    if kind not in ("name", "string"):
+        return ""
+    value = value.upper()
+    return four(value) if value == "SI" or len(value) >= 3 else ""
+
+
+def assigned(tokens):
+    """Plain names left of `=`."""
+    kinds = [kind for kind, _ in tokens]
+    if "=" not in kinds:
+        return []
+    left = tokens[:kinds.index("=")]
+    return [value for i, (kind, value) in enumerate(left)
+            if kind == "name" and (i == 0 or left[i - 1][0] != ".")
+            and (i + 1 == len(left) or left[i + 1][0] != ".")]
+
+
+class Deck:
+    """What one deck calls.
+
+    `calls` holds (operator, literal words, operators behind its operands).
+    `drawn` indexes the `calls` of `TRAC` and `DESS` made while SVG output is
+    surely on. `options` holds the (keyword, value) pairs of `OPTI`, both four
+    characters, the value None when not literal; `formats` the format word of
+    each `SORT`.
+    `ops` adds the instruction words, `constants` the predefined names read,
+    `keys` are quoted table indexes, `real_keys`
+    the real numbers written as indexes, `words` every quoted string, `params` the marks of procedure parameters, `code` the
+    source without comments, upper-cased, with empty strings. `witnesses` maps
+    a printed label to the (operator, operators behind) that produced it.
+    """
+
+    def __init__(self, case_id, text):
+        self.case_id = case_id
+        self._reset()
+        self.words = set()
+        lines = text.splitlines()
+        kept = [line for line in lines if not line.lstrip().startswith("*")]
+        self.commented = len(kept) < len(lines)
+        self.code = re.sub(r"'[^'\n]*'", "''", "\n".join(kept)).upper()
+        self.unparsed = False
+        try:
+            tokens = tokenize(text)
+            self.words = {value for kind, value in tokens if kind == "string"}
+            script = list(statements(tokens))
+            # Body number -> times it is called, a time being how many
+            # DEBPROC ran before. Read again until no new call turns up.
+            times = {}
+            while True:
+                self._reset()
+                self._run(script, times)
+                found = {body: times.get(body, set()) | self.called.get(body, set())
+                         for body in times.keys() | self.called.keys()}
+                if found == times:
+                    break
+                times = found
+            self._follow(self.flow, False, {}, ())
+        except Refused:
+            self._reset()
+            self.unparsed = True
+
+    def _follow(self, flow, on, procs, active):
+        """Run `flow` from the state `on` (True, False or None for unknown).
+
+        `procs` holds the body each procedure name has at this point.
+        """
+        for event in flow:
+            kind = event[0]
+            if kind == "unless":
+                # The operator, unless a procedure has taken its name by now.
+                if event[1] not in procs:
+                    on = self._follow(event[2], on, procs, active)
+                    continue
+                kind, event = "call", ("call", event[1], False)
+            if kind == "set":
+                on = event[1]
+            elif kind == "draw":
+                if on is True:
+                    self.drawn.add(event[1])
+            elif kind == "define":
+                procs[event[1]] = event[2]
+            elif kind == "if":
+                ends = [self._follow(branch, on, procs, active)
+                        for branch in event[1]]
+                if not event[2]:
+                    ends.append(on)
+                on = ends[0] if all(end is ends[0] for end in ends) else None
+            elif kind == "loop":
+                # Any turn may start or stop after any of the body's settings.
+                if any(value is not on
+                       for value in settings(event[1], procs)):
+                    on = None
+                self._follow(event[1], on, procs, active)
+            elif kind == "call":
+                name = event[1]
+                if name not in procs:
+                    # Not defined yet: an error, unless the name is an operator.
+                    if event[2]:
+                        on = None
+                    continue
+                if name in active:
+                    on = None
+                    continue
+                before = on
+                on = self._follow(procs[name], on, procs, active + (name,))
+                # `QUIT` may leave the procedure between two settings.
+                if "QUIT" in self.ops and any(
+                        value is not before for value
+                        in settings([event], procs)):
+                    on = None
+        return on
+
+    def _literal(self, node):
+        """The word an argument spells, upper-cased, or None if not literal."""
+        if node[0] == "string" or (
+                node[0] == "name" and self._defined(node[1]) is False):
+            return node[1].upper()
+        # A lone word between parentheses is that word, unless it is a call.
+        if node[0] == "sequence" and len(node[1]) == 1:
+            word = self._literal(node[1][0])
+            if (word is not None and word not in self.later
+                    and self._operator(word) not in STANDS_ALONE):
+                return word
+        return None
+
+    def _effective(self, operator, arguments):
+        """Read `OPTI` or `SORT` from all its arguments, those on its left too."""
+        if operator == "OPTI":
+            self._options(arguments)
+        elif operator == "SORT" and arguments:
+            form = self._literal(arguments[0])
+            if form is not None:
+                self.formats.add(form[:4])
+
+    def _options(self, arguments):
+        """The (keyword, value) pairs of an `OPTI`, as Machine.options reads."""
+        i, planar = 0, False
+        while i < len(arguments):
+            word = self._literal(arguments[i])
+            i += 1
+            if word is None:
+                # Which keyword it is, hence what follows, cannot be told.
+                self.sink.append(("set", None))
+                return
+            key = word[:4]
+            if planar and key in PLANE_FLAGS:
+                self.options.add(("MODE", key))
+                continue
+            if key not in OPTI_VALUED:
+                # The engine refuses it and reads nothing further.
+                self.options.add((key, None))
+                return
+            if i == len(arguments):
+                return
+            value = self._literal(arguments[i])
+            i += 1
+            if key in ("SAUV", "REST"):
+                if value in FILE_FORMS:
+                    i += 1
+                if i < len(arguments) and self._literal(arguments[i]) in FILE_FORMS:
+                    i += 1
+            self.options.add((key, value and value[:4]))
+            if key == "MODE":
+                planar = planar or value is not None and value[:4] == "PLAN"
+            elif key == "TRAC":
+                # The whole word is compared, not its first four characters.
+                self.sink.append(
+                    ("set", None if value is None else value == "SVG"))
+
+    def _reset(self):
+        self.calls, self.ops, self.ambiguous = [], set(), set()
+        self.keys, self.params, self.constants = set(), set(), set()
+        self.real_keys, self.witnesses = set(), {}
+        self.options, self.formats, self.drawn = set(), set(), set()
+
+    # Scope: names surely defined per open block, and names maybe defined.
+    def _defined(self, name):
+        if any(name in frame for frame in self.frames):
+            return True
+        return None if name in self.maybe else False
+
+    def _close(self):
+        self.maybe.update(self.frames.pop())
+
+    def _visible(self, time):
+        """Procedure name -> body number, after `time` DEBPROC."""
+        return {name: body for body, name in enumerate(self.names[:time])}
+
+    def _run(self, script, times):
+        self.frames, self.maybe = [set(CONSTANTS)], set()
+        self.made, self.procs, blocks = {}, {}, []
+        self.names = [tokens[1][1] for tokens in script
+                      if keyword(tokens) == "DEBP" and len(tokens) > 1]
+        # `now`: the times at which the statement being read runs.
+        self.called, self.now, defined = {}, {0}, 0
+        # For witnesses: assignments per name, direct results, printed labels.
+        self.writes, self.direct, printed = {}, {}, []
+        self.labels, self.opaque = [], False
+        # MESS calls read, and those whose line starts with their own literal.
+        self.prints, self.leading = 0, 0
+        # Events for `_follow`: the top level, and one list per `DEBPROC`.
+        self.flow, self.in_body = [], False
+        # Every procedure the script defines, wherever its `DEBPROC` stands.
+        self.later = {tokens[1][1] for tokens in script
+                      if len(tokens) > 1 and keyword(tokens) == "DEBP"}
+        self.sink, outer = self.flow, []
+        top_level = {name for tokens in script for name in assigned(tokens)}
+        for index, tokens in enumerate(script):
+            word = keyword(tokens)
+            rest = Statement(tokens)
+            if not word:
+                self._statement(tokens, top=not blocks, printed=printed)
+                continue
+            rest.at = 1
+            if word in ("SI", "SINO", "FINS", "REPE", "QUIT", "ITER", "FIN",
+                        "DEBP", "FINP", "ARGU", "RESP"):
+                self.ops.add(word)
+            if word == "SI":
+                self._value(rest.sequence())
+                blocks.append("SI")
+                self.frames.append(set())
+                branch = []
+                node = ["if", [branch], False]
+                self.sink.append(node)
+                outer.append((self.sink, node))
+                self.sink = branch
+            elif word == "SINO":
+                if not blocks or blocks[-1] != "SI":
+                    raise Refused("SINON without SI")
+                self._close()
+                self.frames.append(set())
+                node = outer[-1][1]
+                self.sink = []
+                node[1].append(self.sink)
+                node[2] = node[2] or len(tokens) == 1
+            elif word == "FINS":
+                if not blocks or blocks.pop() != "SI":
+                    raise Refused("FINSI without SI")
+                self._close()
+                self.sink = outer.pop()[0]
+            elif word == "REPE":
+                label = rest.take()[1]
+                # A second turn sees what the first one assigned.
+                depth = 1
+                for later in script[index + 1:]:
+                    inner = keyword(later)
+                    depth += inner == "REPE"
+                    if inner == "FIN" and later[1:] == [("name", label)]:
+                        break
+                    self.maybe.update(assigned(later))
+                if rest.peek()[0] != ";":
+                    self._value(rest.sequence())
+                blocks.append(label)
+                self.frames.append({f"&{label}"})
+                self._write(f"&{label}")
+                body = []
+                self.sink.append(("loop", body))
+                outer.append((self.sink, None))
+                self.sink = body
+            elif word == "FIN" and len(tokens) > 1:
+                if not blocks or blocks.pop() != tokens[1][1]:
+                    raise Refused("FIN closes no loop")
+                self._close()
+                self.sink = outer.pop()[0]
+            elif word == "FIN" and not blocks:
+                break
+            elif word == "FIN":
+                # Stops the script from a branch or loop: nothing later is sure.
+                self.opaque = True
+            elif word == "DEBP":
+                if blocks:
+                    raise Refused("DEBPROC inside a block")
+                name = rest.take()[1]
+                blocks.append("DEBP")
+                # A call may come after any top-level assignment.
+                self.maybe.update(top_level - self.frames[0])
+                self.frames.append(set())
+                self._parameters(rest)
+                body = []
+                self.sink.append(("define", name, body))
+                outer.append((self.sink, None))
+                self.sink, self.in_body = body, True
+                number, defined = defined, defined + 1
+                self.now = times.get(number, set())
+                self.procs = self._visible(min(self.now, default=defined))
+            elif word == "FINP":
+                if not blocks or blocks.pop() != "DEBP":
+                    raise Refused("FINPROC without DEBPROC")
+                while rest.peek()[0] != ";":
+                    self._value(rest.operand())
+                self._close()
+                self.sink, self.in_body = outer.pop()[0], False
+                self.now, self.procs = {defined}, self._visible(defined)
+            elif word == "ARGU":
+                self._parameters(rest)
+            elif word == "RESP":
+                while rest.peek()[0] != ";":
+                    self._value(rest.operand())
+            elif word not in ("QUIT", "ITER", "FIN"):
+                self._statement(tokens, top=not blocks, printed=printed)
+        if blocks:
+            raise Refused("block never closed")
+        self._witness(printed)
+
+    def _write(self, name):
+        self.writes[name] = self.writes.get(name, 0) + 1
+
+    def _witness(self, printed):
+        """Keep a label only if nothing else could have produced its line."""
+        if (self.opaque or self.ambiguous or "LIST" in self.ops
+                or self.prints != self.leading):
+            return
+        for label, name, operator in printed:
+            if self.labels.count(label) == 1 and self.writes.get(name) == 1:
+                self.witnesses[label] = operator
+
+    def _parameters(self, rest):
+        while rest.peek()[0] != ";":
+            name = rest.take()[1]
+            self.frames[-1].add(name)
+            self._write(name)
+            kind, value = rest.peek()
+            if kind == "op" and value in "*/":
+                self.params.add(value)
+                rest.at += 2
+
+    def _statement(self, tokens, top, printed):
+        parser = Statement(tokens)
+        if any(kind == "=" for kind, _ in tokens):
+            targets = []
+            while parser.peek()[0] != "=":
+                targets.append(parser.primary())
+            parser.at += 1
+            value = parser.sequence()
+            parser.end()
+            direct = self._direct(value[1])
+            behind = self._value(value)
+            if top and direct and len(targets) == 1 and targets[0][0] == "name":
+                self.direct[targets[0][1]] = (direct, behind)
+            for target in targets:
+                if target[0] == "name":
+                    self.frames[-1].add(target[1])
+                    self._write(target[1])
+                    self.made[target[1]] = behind
+                elif target[0] == "index":
+                    self._value(target)
+                else:
+                    raise Refused("name expected left of =")
+        else:
+            expression = parser.sequence()
+            parser.end()
+            items = expression[1]
+            before = len(self.labels)
+            self._values(items, instruction=True)
+            if self._direct(items) != "MESS":
+                return
+            self.leading += 1
+            if (top and len(self.labels) > before and len(items) == 3
+                    and items[1][0] == "string" and items[2][0] == "name"
+                    and items[1][1].upper() == self.labels[-1]
+                    and items[2][1] in self.direct):
+                printed.append((self.labels[-1], items[2][1],
+                                self.direct[items[2][1]]))
+
+    def _direct(self, items):
+        """The operator a whole sequence calls by its first word, or None."""
+        head = self._callee(items[0])
+        if head is None or head in self.procs or len(items) < 2:
+            return None
+        return self._operator(head)
+
+    def _value(self, node):
+        """Operators behind the value of an expression."""
+        kind = node[0]
+        if kind == "name":
+            if node[1] in CONSTANTS and node[1] not in self.made:
+                self.constants.add(node[1])
+            return self.made.get(node[1], frozenset())
+        if kind == "index":
+            self._value(node[1])
+            if node[2][0] == "string":
+                self.keys.add(node[2][1])
+            else:
+                # A number token with a point or an exponent is a real key.
+                if node[2][0] == "int" and set(node[2][1]) & set(".EeDd"):
+                    self.real_keys.add(node[2][1])
+                self._value(node[2])
+        elif kind == "binary":
+            behind = self._value(node[2]) | self._value(node[3])
+            if node[1] in WORD_INFIX:
+                return self._call(node[1], [], behind)
+            return behind
+        elif kind == "sequence":
+            return self._values(node[1], instruction=False)
+        return frozenset()
+
+    def _callee(self, node):
+        """The operator or procedure an item spells, or None."""
+        if node[0] == "string":
+            return node[1].upper()
+        if node[0] != "name":
+            return None
+        defined = self._defined(node[1])
+        if defined is None and self._operator(node[1]):
+            self.ambiguous.add(node[1])
+        return node[1] if defined is False else None
+
+    def _operator(self, name):
+        name = four(name)
+        # The two aliases of src/operator.blood.
+        if name in ("D", "C"):
+            return "DROI" if name == "D" else "CERC"
+        return name if name in OPERATORS else None
+
+    def _next(self, items, start, same=None):
+        for i in range(start, len(items)):
+            name = self._callee(items[i])
+            operator = name and self._operator(name)
+            # As Machine.next_operator: only lines and arcs chain.
+            if operator and (same is None
+                             or {operator, same} <= {"DROI", "CERC"}):
+                return i
+        return len(items)
+
+    def _call(self, operator, arguments, behind):
+        words = set()
+        for node in arguments:
+            if node[0] == "string" or (
+                    node[0] == "name" and self._defined(node[1]) is False):
+                words.add(four(node[1]))
+        if operator in ("TRAC", "DESS"):
+            self.sink.append(("draw", len(self.calls)))
+        self.calls.append((operator, frozenset(words), behind))
+        if operator == "MESS":
+            self.prints += 1
+            first = arguments[0] if arguments else ("", "")
+            words_said = first[1].upper().split() if first[0] == "string" else []
+            if words_said:
+                self.labels.append(words_said[0])
+            else:
+                # Printed text built at run time could be any label.
+                self.opaque = True
+        self.ops.add(operator)
+        return behind | {operator}
+
+    def _behind(self, nodes):
+        return frozenset().union(*(self._value(node) for node in nodes))
+
+    def _values(self, items, instruction):
+        head = self._callee(items[0])
+        if head is not None:
+            for time in self.now:
+                body = self._visible(time).get(head)
+                if body is not None:
+                    self.called.setdefault(body, set()).add(time)
+            operator = self._operator(head)
+            # A body may call a procedure defined after it, but before it runs.
+            forward = head in self.later and head not in self.procs
+            if head in self.procs or (forward and self.in_body
+                                      and not operator):
+                behind = self._behind(items[1:])
+                self.sink.append(("call", head, not operator))
+                return behind
+            # Too early at the top level is an error.
+            if forward and not operator and (instruction or len(items) > 1):
+                self.sink.append(("set", None))
+            if operator and (len(items) > 1 or instruction
+                             or operator in STANDS_ALONE):
+                if operator == "OUBL" and len(items) == 2:
+                    self.frames[-1].discard(items[1][1])
+                    self._write(items[1][1])
+                    return self._call(operator, [], frozenset())
+                behind = self._behind(items[1:])
+                outer = self.sink
+                if forward and self.in_body:
+                    # A later procedure may replace it in another run of the body.
+                    self.sink = []
+                    outer.append(("unless", head, self.sink))
+                # Only here is every argument of the call in view.
+                self._effective(operator, items[1:])
+                behind = self._call(operator, items[1:], behind)
+                self.sink = outer
+                return behind
+        if len(items) == 1:
+            return self._value(items[0])
+        at = self._next(items, 1)
+        if at >= len(items):
+            # A call to something Blood lacks, such as RELA, is still a call.
+            if (head is not None and items[0][0] == "name"
+                    and not self._operator(head)):
+                return self._call(four(head), items[1:],
+                                  self._behind(items[1:]))
+            return self._behind(items)
+        behind = self._behind(items[:at])
+        left = items[:at]
+        while at < len(items):
+            name = self._callee(items[at])
+            operator = name and self._operator(name)
+            if not operator:
+                break
+            end = self._next(items, at + 1, operator)
+            behind |= self._behind(items[at + 1:end])
+            self._effective(operator, left + items[at + 1:end])
+            behind = self._call(operator, items[at + 1:end], behind)
+            # What this operator returns stands on the left of the next one.
+            left = [("result",)]
+            at = end
+        return behind

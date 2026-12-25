@@ -1,0 +1,116 @@
+/// Four-node flat shell: bilinear membrane, thick plate bending with the
+/// transverse shear interpolated from the middle of the sides (MITC4), which
+/// neither locks when thin nor leaves a mode without energy.
+namespace fem
+
+/// Share of the shear stiffness that ties the rotation about the normal to the
+/// rotation of the membrane. A rigid motion costs nothing.
+const DRILLING: f64 = 1.0e-6
+/// Share of a uniform shear stress that the energy of a parabolic one carries.
+const SHEAR_SHARE: f64 = 5.0 / 6.0
+/// Largest distance to the mean plane, relative to the diagonals.
+const WARP: f64 = 1.0e-6
+
+/// Axis 1 joins the middles of the sides 4-1 and 2-3, axis 3 is the normal by
+/// the right-hand rule around the nodes.
+priv fn facet_frame(x: Vec<mesh.Vec3>) -> Frame fails { fault.Fault } {
+    let one = x[1].plus(x[2]).minus(x[0].plus(x[3]))
+    let normal = x[2].minus(x[0]).cross(x[3].minus(x[1]))
+    if !(normal.norm() > FLAT * one.dot(one)) || !(one.norm() > 0.0) { fail fault.of(.Value, "element COQ4 degenere (aire nulle)") }
+    let ez = normal.times(1.0 / normal.norm())
+    let size = x[2].minus(x[0]).norm() + x[3].minus(x[1]).norm()
+    let rise = ez.dot(x[1].minus(x[0]))
+    if rise.abs() > WARP * size { fail fault.of(.Unsupported, "element COQ4 non plan (gauchissement ${format.exponent(rise.abs() / size, 1, 1)})") }
+    let along = one.minus(ez.times(one.dot(ez)))
+    let ex = along.times(1.0 / along.norm())
+    Frame { length: size, ex, ey: ez.cross(ex), ez }
+}
+
+/// Nine rows: membrane strains, curvatures, transverse shears, then the gap
+/// between the rotation about the normal and that of the membrane.
+fn shell(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    let e = m.positive("YOUN")?
+    let nu = m.poisson()?
+    let h = m.positive("EPAI")?
+    let f = facet_frame(x)?
+    let shear = e * h / (2.0 * (1.0 + nu))
+    let plane = e * h / (1.0 - nu * nu)
+    let plate = plane * h * h / 12.0
+    let cols: u64 = 24
+    let maps = map_element(rule, x, 3)?
+    let out: Vec<Station> = []
+    for i in 0..maps.len() {
+        let g = maps[i].clone()
+        let p = rule.points[i]
+        let b = zeros(9, cols)
+        // Gradients of the reference coordinates.
+        let along_r = v3(0.0, 0.0, 0.0)
+        let along_s = v3(0.0, 0.0, 0.0)
+        for a in 0..4 {
+            along_r = along_r.plus(g.grad[a].times(CORNER_R[a]))
+            along_s = along_s.plus(g.grad[a].times(CORNER_S[a]))
+            let dx = g.grad[a].dot(f.ex)
+            let dy = g.grad[a].dot(f.ey)
+            put(mut b, 0, cols, a, false, f.ex, dx)
+            put(mut b, 1, cols, a, false, f.ey, dy)
+            put(mut b, 2, cols, a, false, f.ex, dy)
+            put(mut b, 2, cols, a, false, f.ey, dx)
+            // A fibre along the normal moves by (ry, -rx) times its height.
+            put(mut b, 3, cols, a, true, f.ey, dx)
+            put(mut b, 4, cols, a, true, f.ex, -dy)
+            put(mut b, 5, cols, a, true, f.ey, dy)
+            put(mut b, 5, cols, a, true, f.ex, -dx)
+            put(mut b, 8, cols, a, false, f.ey, 0.5 * dx)
+            put(mut b, 8, cols, a, false, f.ex, -0.5 * dy)
+            put(mut b, 8, cols, a, true, f.ez, -rule.nodes[i][a].v)
+        }
+        // Shear along each side at its middle, spread linearly to the opposite side.
+        let sides: Vec<(u64, u64, mesh.Vec3, f64)> = [(0, 1, along_r, 0.5 * (1.0 - p.s)), (3, 2, along_r, 0.5 * (1.0 + p.s)), (0, 3, along_s, 0.5 * (1.0 - p.r)), (1, 2, along_s, 0.5 * (1.0 + p.r))]
+        for (from, to, direction, share) in sides {
+            let half = x[to].minus(x[from]).times(0.5)
+            for (row, axis) in [(6u64, f.ex), (7, f.ey)] {
+                let k = share * direction.dot(axis)
+                put(mut b, row, cols, from, false, f.ez, -0.5 * k)
+                put(mut b, row, cols, to, false, f.ez, 0.5 * k)
+                for node in [from, to] {
+                    put(mut b, row, cols, node, true, f.ey, 0.5 * k * half.dot(f.ex))
+                    put(mut b, row, cols, node, true, f.ex, -0.5 * k * half.dot(f.ey))
+                }
+            }
+        }
+        let s = zeros(9, cols)
+        for j in 0..cols {
+            for (row, stiff) in [(0u64, plane), (3, plate)] {
+                let first = b[row * cols + j]
+                let second = b[(row + 1) * cols + j]
+                s[row * cols + j] = stiff * (first + nu * second)
+                s[(row + 1) * cols + j] = stiff * (nu * first + second)
+                s[(row + 2) * cols + j] = stiff * 0.5 * (1.0 - nu) * b[(row + 2) * cols + j]
+            }
+            for row in 6..8 { s[row * cols + j] = SHEAR_SHARE * shear * b[row * cols + j] }
+            s[8 * cols + j] = DRILLING * shear * b[8 * cols + j]
+        }
+        out.push(Station { weight: p.w * g.det.abs(), b, s })
+    }
+    out
+}
+
+/// Mass: translation, and rotation of the fibres. Nothing turns about the normal.
+fn shell_inertia(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    let h = m.positive("EPAI")?
+    let area = m.positive("RHO")? * h
+    let f = facet_frame(x)?
+    let cols: u64 = 24
+    let sizes = weights(z.space, rule, x)?
+    let out: Vec<Station> = []
+    for i in 0..sizes.len() {
+        let b = zeros(5, cols)
+        for a in 0..4 {
+            let n = rule.nodes[i][a].v
+            for (row, turning, axis) in [(0u64, false, f.ex), (1, false, f.ey), (2, false, f.ez), (3, true, f.ex), (4, true, f.ey)] { put(mut b, row, cols, a, turning, axis, n) }
+        }
+        let s = Vec.from_fn(b.len()) { k => b[k] * area * if k / cols < 3 { 1.0 } else { h * h / 12.0 } }
+        out.push(Station { weight: sizes[i], b, s })
+    }
+    out
+}

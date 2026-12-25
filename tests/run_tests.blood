@@ -1,0 +1,96 @@
+namespace run_tests
+
+/// What a script prints, or `KIND line` when it stops on an error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, line, .. } => "${kind.label()} $line",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+test "no operator precedence, left to right" {
+    assert play("MESS (2 + 3 * 4);") == "20"
+    assert play("MESS (2 + (3 * 4));") == "14"
+    assert play("MESS (7 / 2) (-7 / 2) (2 ** 10);") == "3 -3 1024"
+    assert play("MESS (7 / 2.);") == "3.50000000000000E+00"
+}
+
+test "quoted operators and four-letter names" {
+    assert play("A = 3 '*' 4; 'MESSAGE' (A '-' 2);") == "10"
+    assert play("MESS 'a' '-';") == "a -"
+    assert play("mess (abs -3);") == "3"
+}
+
+test "conditions" {
+    assert play("A = 3; SI ((A > 2) ET (A <EG 3)); MESS 'oui'; SINON; MESS 'non'; FINSI;") == "oui"
+    assert play("SI (NON VRAI); MESS 'a'; SINON; SI ('x' EGA 'x'); MESS 'b'; FINSI; FINSI;") == "b"
+    assert play("SI ('x' NEG 'x' OU FAUX); MESS 'a'; FINSI;") == ""
+}
+
+test "loops, counters, QUITTER and ITERER" {
+    assert play("S = 0; REPETER B 10; SI (&B EGA 3); ITERER B; FINSI; SI (&B EGA 6); QUITTER B; FINSI; S = S + &B; FIN B; MESS S;") == "12"
+    assert play("N = 0; REPE A 3; REPE B; N = N + 1; SI (N EGA 5); QUIT A; FINSI; SI (&B EGA 2); QUIT B; FINSI; FIN B; FIN A; MESS N &A;") == "5 3"
+    assert play("REPE A 0; MESS 'jamais'; FIN A;") == ""
+}
+
+test "procedures: typed, optional and swapped arguments, results, recursion" {
+    assert play("DEBPROC CARRE X*FLOTTANT; Y = X * X; FINPROC Y; MESS (CARRE 3.);") == "9.00000000000000E+00"
+    assert play("DEBP DEUX A*ENTIER B/MOT; SI ((TYPE B) EGA (TYPE A)); FINSI; FINP (TYPE A); MESS (DEUX 3);") == "ENTIER"
+    assert play("DEBP F A*MOT N*ENTIER; FINP N A; P Q = F 4 'z'; MESS P Q;") == "4 z"
+    assert play("DEBP FACT N*ENTIER; SI (N <EG 1); R = 1; SINON; R = N * (FACT (N - 1)); FINSI; FINP R; MESS (FACT 10);") == "3628800"
+    assert play("X = 1; DEBP G; X = 2; FINP; G; MESS X;") == "1"
+}
+
+test "tables are shared and nest" {
+    assert play("T = TABLE; T . 1 = 5; T . 'A' = TABLE; T . 'A' . 2 = 'z'; U = T; U . 1 = 6; MESS (T . 1) (T . 'A' . 2) (DIME T);") == "6 z 2"
+    assert play("T = 'TABLE'; T.X = 1; MESS (EXIS T 'X') (EXIS T 'Y');") == "VRAI FAUX"
+}
+
+test "lists" {
+    assert play("L = PROG 0. PAS 0.1 1.; MESS (DIME L) (MAXI L);") == "11 1.00000000000000E+00"
+    assert play("L = LECT 1 2*7 PAS 1 9; MESS (DIME L) (EXTR L 5) (MINI L);") == "5 9 1"
+    assert play("L = (PROG 1. -2.) ET (PROG 3.); MESS (EXTR (2. * L) 2) (MAXI L 'ABS') (SOMM L);") == "-4.00000000000000E+00 3.00000000000000E+00 2.00000000000000E+00"
+}
+
+test "angles are in degrees" {
+    assert play("MESS ('CHAI' 'FORMAT' '(F8.5)' (SIN 30.) (COS 180.) (ATG 1.));") == "0.50000-1.0000045.00000"
+}
+
+test "points and lines" {
+    assert play("OPTI DIME 2 ELEM SEG2; A = 0 0; B = 4. 0.; C = 4. 3.; L = A D 4 B D 3 C; MESS (NBNO L) (NBEL L) (COOR 2 (L POIN 'FINA'));") == "8 7 3.00000000000000E+00"
+    assert play("OPTI DIME 2; DENS 0.5; A = 0. 0.; B = 2. 0.; MESS (NBEL (DROI A B));") == "4"
+    assert play("OPTI DIME 3; A = 1. 2. 3.; X Y Z = COOR A; MESS (X + Y + Z);") == "6.00000000000000E+00"
+}
+
+test "extrusion and point merging" {
+    let base = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; V = 0. 1.; L = DROI 4 A B; S = L TRAN 2 V; "
+    assert play("$base MESS (NBNO S) (NBEL S);") == "15 8"
+    assert play("$base T = S PLUS V; U = S ET T; MESS (NBNO U); ELIM 1.E-6 U; MESS (NBNO U);") == "30\n 25"
+    assert play("$base OPTI DIME 3; W = 0. 0. 1.; X = S TRAN 3 W; MESS (NBNO X) (NBEL X) (NBEL (X ELEM 'CUB8'));") == "60 24 24"
+}
+
+test "errors stop with their kind and line" {
+    assert play("a = 1;\nb = a / 0;") == "DIVISION PAR ZERO 2"
+    assert play("b = 1. / 0.;") == "DIVISION PAR ZERO 1"
+    assert play("b = 'x' + 1;") == "TYPE 1"
+    assert play("\n\nZZZZ 3;") == "OPERATEUR INCONNU 3"
+    assert play("x = TOTO 3;") == "OPERATEUR INCONNU 1"
+    assert play("a = 1. 2.;") == "VALEUR 1"
+    assert play("SI 1; FINSI;") == "TYPE 1"
+    assert play("a = 9223372036854775807 + 1;") == "VALEUR 1"
+    assert play("a = EXP 1000.;") == "VALEUR 1"
+    assert play("a = LOG 0.;") == "VALEUR 1"
+    assert play("a = (-1.) ** 0.5;") == "VALEUR 1"
+    assert play("ERRE 'stop';") == "ERREUR UTILISATEUR 1"
+    assert play("DEBP R; R; FINP; R;").starts_with("LIMITE")
+    assert play("L = PROG 1.; a = EXTR L 2;") == "VALEUR 1"
+    assert play("a b = 3;") == "TYPE 1"
+    assert play("a = ABS 1. 'x';") == "TYPE 1"
+    assert play("OPTI DIME 2 ELEM PYR5;") == "NON SUPPORTE 1"
+    assert play("QUITTER B;") == "SYNTAXE 1"
+}

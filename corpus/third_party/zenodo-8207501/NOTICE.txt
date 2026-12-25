@@ -1,0 +1,7 @@
+Upstream: https://zenodo.org/records/8207501
+Title: CraDis - a 3D mesoscale simulation tool coupling Dislocations dynamics with Crack propagation
+Creators: FIVEL Marc, JOVER CARRASCO Elena
+Publication date: 2023-08-02
+Version: 1.0
+DOI: 10.5281/zenodo.8207501
+License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/legalcode.txt)

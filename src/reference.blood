@@ -1,0 +1,292 @@
+/// Places of a reference element kept by their distances to its sides, and the
+/// proof that an element does not fold.
+///
+/// `shapes` takes (r, s, t), where -1 + 1e-18 is -1 and 1e-18 itself is lost
+/// beside a mid-side node: next to a node of a long element, the small weights
+/// are gone. Here each barycentric coordinate and each direction of a line, a
+/// square or a cube is an anchor of the lattice and an offset from it, and the
+/// shape functions keep the two apart. The offset keeps its digits.
+namespace fem
+
+/// A reference coordinate, `c + d`: `c` is where an anchor of the lattice stands
+/// (0, a half or 1) and `d` the offset from it. They are never added where the
+/// offset matters: beside a mid-side node, `0.5 + 1e-18` is 0.5.
+@derive(Copy)
+struct Axis { c: f64, d: f64 }
+
+fn Axis.value(a: Axis) -> f64 { a.c + a.d }
+
+const NIL: Axis = Axis { c: 0.0, d: 0.0 }
+
+@derive(Copy)
+struct RefPoint {
+    /// Barycentric coordinates of the triangle or of the tetrahedron.
+    l0: Axis, l1: Axis, l2: Axis, l3: Axis
+    /// The end of each direction that runs along a line: (1 + r) / 2.
+    b0: Axis, b1: Axis, b2: Axis
+}
+
+priv fn RefPoint.l(p: RefPoint, k: u64) -> Axis { match k { 0 => p.l0, 1 => p.l1, 2 => p.l2, _ => p.l3 } }
+priv fn RefPoint.b(p: RefPoint, k: u64) -> Axis { match k { 0 => p.b0, 1 => p.b1, _ => p.b2 } }
+
+priv fn place(l: Vec<Axis>, b: Vec<Axis>) -> RefPoint {
+    RefPoint { l0: l[0], l1: l[1], l2: l[2], l3: l[3], b0: b[0], b1: b[1], b2: b[2] }
+}
+
+priv fn parts(p: RefPoint) -> (Vec<Axis>, Vec<Axis>) { ([p.l0, p.l1, p.l2, p.l3], [p.b0, p.b1, p.b2]) }
+
+/// The vertices of the triangle or tetrahedron, none for a box.
+priv fn pointed(shape: mesh.Shape) -> u64 {
+    match shape.linear() { .Tri3 | .Pri6 => 3, .Tet4 => 4, _ => 0 }
+}
+
+/// Whether direction `k` runs along a line, from `a` to `b`.
+priv fn straight(shape: mesh.Shape, k: u64) -> bool {
+    if shape.linear() == .Pri6 { k == 2 } else { pointed(shape) == 0 && k < shape.dim() }
+}
+
+/// The same place, told from the nearest anchor: a corner or the middle of an
+/// edge of a triangle or tetrahedron, and 0, a half or 1 along a line.
+priv fn snapped(shape: mesh.Shape, p: RefPoint) -> RefPoint {
+    let (l, b) = parts(p)
+    let n = pointed(shape)
+    if n > 0 {
+        let (first, second) = (0u64, 0u64)
+        let near = std.f64.INFINITY
+        for i in 0..n {
+            for j in i..n {
+                let far = 0.0
+                for k in 0..n {
+                    let off = l[k].value() - anchored(i, j, k)
+                    far += off * off
+                }
+                if far < near {
+                    near = far
+                    first = i
+                    second = j
+                }
+            }
+        }
+        for k in 0..n {
+            let c = anchored(first, second, k)
+            l[k] = Axis { c, d: (l[k].c - c) + l[k].d }
+        }
+    }
+    for k in 0..3 {
+        if !straight(shape, k) { continue }
+        let x = b[k].value()
+        let c: f64 = if x < 0.25 { 0.0 } else if x > 0.75 { 1.0 } else { 0.5 }
+        b[k] = Axis { c, d: (b[k].c - c) + b[k].d }
+    }
+    place(l, b)
+}
+
+/// Barycentric coordinate `k` of the middle of corners `i` and `j`.
+priv fn anchored(i: u64, j: u64, k: u64) -> f64 { 0.5 * (on(k == i) + on(k == j)) }
+
+/// The place with these weights on the nodes `nodes`: the reference coordinates
+/// are what the shape functions make of those of the nodes.
+priv fn weighed(shape: mesh.Shape, nodes: Vec<u64>, weights: Vec<Axis>) -> RefPoint {
+    let most: u64 = 0
+    for i in 1..weights.len() { if weights[i].value().abs() > weights[most].value().abs() { most = i } }
+    let from = node_point(shape, nodes[most])
+    let (l, b) = parts(centre(shape))
+    for k in 0..4 { l[k] = NIL }
+    for k in 0..3 { b[k] = NIL }
+    for i in 0..nodes.len() {
+        let q = node_point(shape, nodes[i])
+        let w = weights[i]
+        // Offsets add to nothing, so they move what the nodes differ by.
+        for k in 0..4 { l[k] = Axis { c: l[k].c + w.c * q.l(k).c, d: l[k].d + w.d * (q.l(k).c - from.l(k).c) } }
+        for k in 0..3 { b[k] = Axis { c: b[k].c + w.c * q.b(k).c, d: b[k].d + w.d * (q.b(k).c - from.b(k).c) } }
+    }
+    complete(shape, mut l)
+    place(l, b)
+}
+
+/// The largest barycentric coordinate is what the others leave.
+priv fn complete(shape: mesh.Shape, mut l: Vec<Axis>) {
+    let n = pointed(shape)
+    if n == 0 { return }
+    let most: u64 = 0
+    for k in 1..n { if l[k].value() > l[most].value() { most = k } }
+    let rest = 0.0
+    for k in 0..n { if k != most { rest -= l[k].d } }
+    l[most] = Axis { c: l[most].c, d: rest }
+}
+
+/// Reference coordinates of node `i`, which is its own anchor.
+priv fn node_point(shape: mesh.Shape, i: u64) -> RefPoint {
+    let (first, second) = shape.layout()[i]
+    let (p, q) = (corner_at(shape, first), corner_at(shape, second))
+    let x: Vec<f64> = [0.5 * (p.r + q.r), 0.5 * (p.s + q.s), 0.5 * (p.t + q.t)]
+    let l: Vec<Axis> = [NIL, NIL, NIL, NIL]
+    let n = pointed(shape)
+    if n > 0 {
+        let rest = 1.0
+        for k in 1..n {
+            l[k] = Axis { c: x[k - 1], d: 0.0 }
+            rest -= x[k - 1]
+        }
+        l[0] = Axis { c: rest, d: 0.0 }
+    }
+    let b: Vec<Axis> = [NIL, NIL, NIL]
+    for k in 0..3 { if straight(shape, k) { b[k] = Axis { c: 0.5 * (1.0 + x[k]), d: 0.0 } } }
+    place(l, b)
+}
+
+priv fn centre(shape: mesh.Shape) -> RefPoint {
+    let l: Vec<Axis> = [NIL, NIL, NIL, NIL]
+    let n = pointed(shape)
+    for k in 0..n { l[k] = Axis { c: 0.0, d: 1.0 / n.to_f64() } }
+    let b: Vec<Axis> = [NIL, NIL, NIL]
+    for k in 0..3 { if straight(shape, k) { b[k] = Axis { c: 0.5, d: 0.0 } } }
+    snapped(shape, place(l, b))
+}
+
+priv fn halfway(shape: mesh.Shape, p: RefPoint, q: RefPoint) -> RefPoint {
+    let (l, b) = parts(p)
+    for k in 0..4 { l[k] = Axis { c: 0.0, d: 0.5 * (l[k].value() + q.l(k).value()) } }
+    for k in 0..3 { b[k] = Axis { c: 0.0, d: 0.5 * (b[k].value() + q.b(k).value()) } }
+    snapped(shape, place(l, b))
+}
+
+/// A move in the reference element: what each barycentric coordinate of a
+/// triangle or tetrahedron gains, and each of (r, s, t) that runs along a line.
+@derive(Copy)
+struct Move { l0: f64, l1: f64, l2: f64, l3: f64, r: f64, s: f64, t: f64 }
+
+priv fn Move.l(m: Move, k: u64) -> f64 { match k { 0 => m.l0, 1 => m.l1, 2 => m.l2, _ => m.l3 } }
+priv fn Move.along(m: Move, k: u64) -> f64 { match k { 0 => m.r, 1 => m.s, _ => m.t } }
+
+fn Move.times(m: Move, k: f64) -> Move {
+    Move { l0: k * m.l0, l1: k * m.l1, l2: k * m.l2, l3: k * m.l3, r: k * m.r, s: k * m.s, t: k * m.t }
+}
+
+fn Move.most(m: Move) -> f64 {
+    let out = 0.0
+    for k in 0..4 { out = std.f64.max(out, m.l(k).abs()) }
+    for k in 0..3 { out = std.f64.max(out, m.along(k).abs()) }
+    out
+}
+
+/// `p` moved by `m`. Each barycentric coordinate takes its own gain: none is
+/// found again as one less the others, which would lose a small one.
+priv fn stepped(shape: mesh.Shape, p: RefPoint, m: Move) -> RefPoint {
+    let (l, b) = parts(p)
+    let n = pointed(shape)
+    if n > 0 {
+        for k in 0..n { l[k] = Axis { c: l[k].c, d: l[k].d + m.l(k) } }
+        complete(shape, mut l)
+    }
+    for k in 0..3 { if straight(shape, k) { b[k] = Axis { c: b[k].c, d: b[k].d + 0.5 * m.along(k) } } }
+    snapped(shape, place(l, b))
+}
+
+/// Whether `m` is in the last digits of every coordinate at `p`, the small ones
+/// included. The largest barycentric coordinate is what the others leave, so its
+/// own gain does not count.
+priv fn settles(shape: mesh.Shape, p: RefPoint, m: Move) -> bool {
+    let n = pointed(shape)
+    let most: u64 = 0
+    for k in 1..n { if p.l(k).value() > p.l(most).value() { most = k } }
+    for k in 0..n { if k != most && !(m.l(k).abs() <= 4.0 * std.f64.EPSILON * p.l(k).d.abs()) { return false } }
+    for k in 0..3 { if straight(shape, k) && !(m.along(k).abs() <= 8.0 * std.f64.EPSILON * p.b(k).d.abs()) { return false } }
+    true
+}
+
+priv fn same_axis(a: Axis, b: Axis) -> bool { a.c == b.c && a.d == b.d }
+
+priv fn same_point(p: RefPoint, q: RefPoint) -> bool {
+    same_axis(p.l0, q.l0) && same_axis(p.l1, q.l1) && same_axis(p.l2, q.l2) && same_axis(p.l3, q.l3)
+        && same_axis(p.b0, q.b0) && same_axis(p.b1, q.b1) && same_axis(p.b2, q.b2)
+}
+
+/// The nearest point of the reference element, or near it: a coordinate below
+/// zero is zero.
+priv fn clamped(shape: mesh.Shape, p: RefPoint) -> RefPoint {
+    let (l, b) = parts(p)
+    let n = pointed(shape)
+    if n > 0 {
+        let over = 0.0
+        for k in 0..n { if l[k].value() < 0.0 { over -= l[k].value() } }
+        if over > 0.0 {
+            for k in 0..n {
+                let d = if l[k].value() < 0.0 { -l[k].c } else { (l[k].d - l[k].c * over) / (1.0 + over) }
+                l[k] = Axis { c: l[k].c, d }
+            }
+        }
+    }
+    for k in 0..3 {
+        if !straight(shape, k) { continue }
+        if b[k].value() < 0.0 { b[k] = NIL } else if (1.0 - b[k].c) - b[k].d < 0.0 { b[k] = Axis { c: 1.0, d: 0.0 } }
+    }
+    place(l, b)
+}
+
+/// A shape function at a place: its value `c` at the anchor, exact, what it
+/// gains from there `d`, and its derivatives along (r, s, t).
+@derive(Copy)
+struct Split { c: f64, d: f64, g: mesh.Vec3 }
+
+priv fn Split.times(a: Split, b: Split) -> Split {
+    Split { c: a.c * b.c, d: a.c * b.d + a.d * b.c + a.d * b.d, g: a.g.times(b.c + b.d).plus(b.g.times(a.c + a.d)) }
+}
+
+priv fn Split.plus(a: Split, b: Split) -> Split { Split { c: a.c + b.c, d: a.d + b.d, g: a.g.plus(b.g) } }
+
+/// `k * a + c`
+priv fn Split.linear(a: Split, k: f64, c: f64) -> Split { Split { c: k * a.c + c, d: k * a.d, g: a.g.times(k) } }
+
+/// The shape functions of `shapes`, written so that a small offset is never
+/// added to its anchor.
+priv fn shaped_at(shape: mesh.Shape, p: RefPoint) -> Vec<Split> {
+    let base = shape.linear()
+    let quadratic = shape.is_quadratic()
+    let dim = shape.dim()
+    let one = Split { c: 1.0, d: 0.0, g: v3(0.0, 0.0, 0.0) }
+    let bary: Vec<Split> = []
+    let n = pointed(shape)
+    if n > 0 {
+        let flat: Vec<f64> = [-1.0, -1.0, if n == 4 { -1.0 } else { 0.0 }]
+        let ways: Vec<mesh.Vec3> = [v3(flat[0], flat[1], flat[2]), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+        for k in 0..n { bary.push(Split { c: p.l(k).c, d: p.l(k).d, g: ways[k] }) }
+    }
+    let way: Vec<mesh.Vec3> = [v3(0.5, 0.0, 0.0), v3(0.0, 0.5, 0.0), v3(0.0, 0.0, 0.5)]
+    let low: Vec<Split> = Vec.from_fn(3) { k => Split { c: 1.0 - p.b(k).c, d: -p.b(k).d, g: way[k].times(-1.0) } }
+    let high: Vec<Split> = Vec.from_fn(3) { k => Split { c: p.b(k).c, d: p.b(k).d, g: way[k] } }
+    let out: Vec<Split> = []
+    for (i, j) in shape.layout() {
+        if base == .Poi1 {
+            out.push(one)
+        } else if base == .Pri6 {
+            let l = bary[i % 3]
+            let (near, far) = if i < 3 { (low[2], high[2]) } else { (high[2], low[2]) }
+            let v = if !quadratic { l.times(near) } else if i == j {
+                l.times(near).times(l.linear(2.0, -1.0).plus(far.linear(-2.0, 0.0)))
+            } else if i % 3 == j % 3 {
+                l.times(low[2]).times(high[2]).linear(4.0, 0.0)
+            } else {
+                l.times(bary[j % 3]).times(near).linear(4.0, 0.0)
+            }
+            out.push(v)
+        } else if n > 0 {
+            let v = if !quadratic { bary[i] } else if i == j { bary[i].times(bary[i].linear(2.0, -1.0)) } else { bary[i].times(bary[j]).linear(4.0, 0.0) }
+            out.push(v)
+        } else {
+            let v = one
+            let rest = one
+            for k in 0..dim {
+                let sign = corner_sign(i, k)
+                if sign != corner_sign(j, k) {
+                    v = v.times(low[k].times(high[k]).linear(4.0, 0.0))
+                } else {
+                    v = v.times(if sign > 0.0 { high[k] } else { low[k] })
+                    rest = rest.plus((if sign > 0.0 { low[k] } else { high[k] }).linear(-2.0, 0.0))
+                }
+            }
+            out.push(if quadratic && i == j { v.times(rest) } else { v })
+        }
+    }
+    out
+}

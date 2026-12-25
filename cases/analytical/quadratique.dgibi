@@ -1,0 +1,30 @@
+* Bande de hauteur 1 en flexion pure sous pression lineaire, un seul rang de QUA8.
+* Fleche = -(sigma 2 / E) L**2 / 2, contraintes extremes +-sigma ; exact en QUA8.
+* ATTENDU fleche = -8.E-3 1E-9
+* ATTENDU haut = 1000. 1E-9
+* ATTENDU principale = 1000. 1E-9
+* ATTENDU mises = 1000. 1E-9
+* ATTENDU volume = 4. 1E-12
+OPTI DIME 2 ELEM QUA8 MODE PLAN CONT ;
+A = 0. 0. ; B = 4. 0. ; C = 4. 1. ; D1 = 0. 1. ;
+BAS = DROI 3 A B ; DRO1 = DROI 1 B C ;
+GAU = DROI 1 D1 A ;
+S = DALL BAS DRO1 (DROI 3 C D1) GAU ;
+MO = MODE S MECANIQUE ELASTIQUE ISOTROPE ;
+MA = MATE MO YOUN 2.E6 NU 0.3 ;
+PR = IPOL (COOR 2 DRO1) (PROG 0. 1.) (PROG 1000. -1000.) ;
+F = PRES 'MASS' MO PR DRO1 ;
+M0 = GAU POIN 'PROC' (0. 0.5) ;
+DEP = RESO ((RIGI MO MA) ET (BLOQ UX GAU) ET (BLOQ UY M0)) F ;
+SIG = SIGM MO MA DEP ;
+NOE = CHAN 'NOEUD' MO SIG ;
+CHP = CHAN 'CHPO' MO NOE ;
+MESS 'fleche =' (EXTR DEP 'UY' (DRO1 POIN 'PROC' (4. 0.5))) ;
+MESS 'haut =' (EXTR CHP 'SMXX' C) ;
+MESS 'principale =' (MAXI (EXCO (CHAN 'CHPO' MO (PRIN MO NOE)) 'SI11')) ;
+MESS 'mises =' (MAXI (VMIS MO NOE MA)) ;
+OPTI DIME 3 ;
+V = S VOLU 2 'TRAN' (0. 0. 1.) ;
+FACE = PRES 'MASS' (MODE V MECANIQUE ELASTIQUE) 1. S ;
+MESS 'volume =' (MAXI (EXCO 'FZ' (RESU FACE))) ;
+FIN ;

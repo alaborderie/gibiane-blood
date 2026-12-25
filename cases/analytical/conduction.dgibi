@@ -1,0 +1,16 @@
+* Conduction stationnaire 1D : L=1, k=10, T=300/400.
+* ATTENDU T = 350. 1E-10
+* ATTENDU q = -1000. 1E-10
+OPTI DIME 2 ELEM QUA4 ;
+P1 = 0. 0. ; P2 = 1. 0. ; V = 0. 0.1 ;
+BAS = DROI 10 P1 P2 ;
+S = BAS TRAN 1 V ;
+MO = MODE S THERMIQUE ISOTROPE ;
+COEF = 10. ;
+C0 = BLOQ T (S POIN DROI P1 V) ;
+C1 = BLOQ T (S POIN DROI P2 (P2 PLUS V)) ;
+TT = RESO ((COND MO (MATE MO K COEF)) ET C0 ET C1) ((DEPI C0 300.) ET (DEPI C1 400.)) ;
+Q = (0. - COEF) * (GRAD MO TT) ;
+MESS 'T =' (EXTR TT 'T' (BAS POIN PROC (0.5 0.))) ;
+MESS 'q =' (EXTR Q 'T,X' 1 5 1) ;
+FIN ;

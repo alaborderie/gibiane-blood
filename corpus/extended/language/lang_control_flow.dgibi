@@ -1,0 +1,73 @@
+* Control flow: SI/SINO, REPE/QUIT/ITER, logic.
+OPTI 'ECHO' 0;
+* Sum 1..100
+S1 = 0;
+REPE B1 100;
+  S1 = S1 + &B1;
+FIN B1;
+* Primes up to 200 by trial division, leaving early with QUIT
+NP = 0;
+REPE B2 199;
+  NN = &B2 + 1;
+  PRM = VRAI;
+  REPE B3 (NN - 2);
+    DD = &B3 + 1;
+    SI ((DD * DD) > NN);
+      QUIT B3;
+    FINSI;
+    RR = NN - ((NN / DD) * DD);
+    SI (RR EGA 0);
+      PRM = FAUX;
+      QUIT B3;
+    FINSI;
+  FIN B3;
+  SI PRM;
+    NP = NP + 1;
+  FINSI;
+FIN B2;
+* Squares of odd numbers below 50, evens skipped with ITER
+S2 = 0;
+REPE B4 49;
+  II = &B4;
+  SI ((II - ((II / 2) * 2)) EGA 0);
+    ITER B4;
+  FINSI;
+  S2 = S2 + (II ** 2);
+FIN B4;
+* Geometric series
+S3 = 0.;
+REPE B5 20;
+  S3 = S3 + (0.5 ** (&B5 - 1));
+FIN B5;
+* Multiples of 3 or 5 but not of 15, up to 30
+NL = 0;
+REPE B6 30;
+  II = &B6;
+  M3 = (II - ((II / 3) * 3)) EGA 0;
+  M5 = (II - ((II / 5) * 5)) EGA 0;
+  M15 = (II - ((II / 15) * 15)) EGA 0;
+  SI ((M3 OU M5) ET (NON M15));
+    NL = NL + 1;
+  FINSI;
+FIN B6;
+* Nested SI: -1, 0 or +1 weighted by the sign of (i - 5)
+S4 = 0;
+REPE B7 12;
+  II = &B7;
+  SI (II < 5);
+    S4 = S4 - 1;
+  SINON;
+    SI (II > 5);
+      S4 = S4 + 10;
+    SINON;
+      S4 = S4 + 100;
+    FINSI;
+  FINSI;
+FIN B7;
+MESS 'RESULT_SUM_100' S1;
+MESS 'RESULT_PRIME_COUNT' NP;
+MESS 'RESULT_ODD_SQUARES' S2;
+MESS 'RESULT_GEOMETRIC' S3;
+MESS 'RESULT_LOGIC_COUNT' NL;
+MESS 'RESULT_NESTED_IF' S4;
+FIN;

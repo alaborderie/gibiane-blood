@@ -1,0 +1,14 @@
+* Deux barres liees par RELA, l'une contre une butee.
+* ATTENDU BUTEE = -4. 1E-10
+* ATTENDU LIAISON = -3. 1E-10
+OPTI DIME 2 ELEM SEG2 MODE PLAN ;
+A = 0. 0. ; B = 1. 0. ; C = 0. 1. ; D1 = 1. 1. ;
+L = (DROI 2 A B) ET (DROI 2 C D1) ;
+MO = MODE L MECANIQUE ELASTIQUE BARR ;
+K = (RIGI MO (MATE MO YOUN 100. SECT 1.)) ET (BLOQ UY L) ET (BLOQ UX (A ET C)) ;
+LI = RELA 1. 'UX' B - 1. 'UX' D1 ;
+BU = BLOQ 'MAXI' 'UX' B ;
+U = RESO (K ET LI ET BU) ((FORC FX 10. B) ET (DEPI BU 0.03)) ;
+MESS 'BUTEE =' (EXTR (REAC BU U) FX B) ;
+MESS 'LIAISON =' (EXTR (REAC LI U) FX B) ;
+FIN ;

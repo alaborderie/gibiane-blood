@@ -1,0 +1,13 @@
+* Vague 5 : LIRE 'CSV' avec 'DEBU', 'FIN', 'SEPA' et 'LIGN' (--data-dir).
+T = LIRE 'CSV' 'charges.csv' 'DEBU' 3 'FIN' 6 'SEPA' ';' ;
+NC = DIME T ;
+MESS 'RESULT_NB_COLONNES' NC ;
+S1 = SOMM (T . 1) ;
+MESS 'RESULT_SOMME_X' S1 ;
+S2 = SOMM (T . 2) ;
+MESS 'RESULT_SOMME_Y' S2 ;
+U = LIRE 'CSV' 'charges.csv' 'DEBU' 3 'FIN' 6 'SEPA' ';' 'LIGN' ;
+N1 = DIME U ;
+MESS 'RESULT_NB_LIGN' N1 ;
+S3 = SOMM (U . 4) ;
+MESS 'RESULT_SOMME_LIGN' S3 ;

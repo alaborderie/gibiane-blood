@@ -1,0 +1,19 @@
+* Fundamental bending mode of a cantilever.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+P2 = 2. 0. 0.;
+LI = DROI 20 P1 P2;
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'POUT';
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 0.3 'RHO' 7.8E3
+      'SECT' 1.E-2 'INRY' 8.E-6 'INRZ' 8.E-6
+      'TORS' 1.6E-5;
+RI1 = RIGI MO1 MA1;
+MS1 = MASS MO1 MA1;
+CL1 = BLOQ P1 'UY' 'RZ';
+* Keep only bending in the XY plane
+CL2 = BLOQ LI 'UX' 'UZ' 'RX' 'RY';
+TM = VIBR 'PROCHE' (PROG 1.) (LECT 1) (RI1 ET CL1 ET CL2) MS1 'TBAS';
+FA = TM . 'MODES' . 1 . 'FREQUENCE';
+MESS 'RESULT_FREQ_1' FA;
+FIN;

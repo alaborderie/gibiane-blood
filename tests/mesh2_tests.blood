@@ -1,0 +1,219 @@
+/// Mesh generation, transformation and comparison.
+namespace mesh2_tests
+
+/// What a script prints, or `KIND line` when it stops on an error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, line, .. } => "${kind.label()} $line",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+const BOX: str = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI 4 A B; S = L TRAN 3 (0. 1. 0.); V = S VOLU 2 'TRAN' (0. 0. 1.); "
+
+test "volumes, their skin and the outline of a surface" {
+    assert play("$BOX MESS (NBNO V) (NBEL V) (NBEL (V ELEM CUB8));") == "60 24 24"
+    // Skin 2 (4*3 + 4*2 + 3*2) = 52 faces on every outer point; 6 inner points.
+    assert play("$BOX E = ENVE V; MESS (NBEL E) (NBNO E); C = CONT S; MESS (NBEL C) (NBNO C) (EGA (C POIN INIT) (C POIN FINA));") == "52 54\n 14 14 VRAI"
+    assert play("$BOX E = ENVE V; C = CONT E;") == "VALEUR 1"
+    assert play("$BOX E = ENVE V; C = CONT 'NOID' E; MESS (NBEL C);") == "0"
+    assert play("$BOX W = VOLU S 2 (S PLUS (0. 0. 1.)); MESS (NBNO W) (NBEL W);") == "60 24"
+    assert play("OPTI DIME 3 ELEM CU20; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 1 A B) TRAN 1 (0. 1. 0.); V = S VOLU 2 TRAN (0. 0. 1.); MESS (NBNO V) (NBNO (ENVE V)) (NBEL (V ELEM CU20)) (NBNO S) (NBEL (CONT S));") == "32 32 2 8 4"
+    assert play("$BOX W = V VOLU 2 TRAN (1. 0. 0.);") == "TYPE 1"
+    assert play("$BOX W = S VOLU 2 GENE L;") == "NON SUPPORTE 1"
+}
+
+test "sides, ruled and turned surfaces" {
+    let plate = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 2. 0.; L = DROI 4 A B; "
+    // The four sides go round: each starts where the one before ends.
+    let turns = "C1 C2 C3 C4 = COTE S; MESS (NBEL C1) (NBEL C2) (NBEL C3) (NBEL C4); MESS (EGA (C1 POIN FINA) (C2 POIN INIT)) (EGA (C2 POIN FINA) (C3 POIN INIT)) (EGA (C3 POIN FINA) (C4 POIN INIT)) (EGA (C4 POIN FINA) (C1 POIN INIT));"
+    for made in ["L TRAN 3 (0. 1.)", "L REGL 3 (DROI 4 (0. 1.) (3. 2.))", "DALL L (DROI 3 B (2. 1.)) (DROI 4 (2. 1.) (0. 1.)) (DROI 3 (0. 1.) A)"] {
+        let source = if made.starts_with("DALL") { "$plate P = 2. 1.; Q = 0. 1.; S = DALL L (DROI 3 B P) (DROI 4 P Q) (DROI 3 Q A);" } else { "$plate S = $made;" }
+        assert play("$source $turns") == "4 3 4 3\n VRAI VRAI VRAI VRAI"
+    }
+    assert play("$plate S = L ROTA 6 90. (3. 0.); C = COTE 3 S; MESS (NBNO S) (NBEL S) (CHAI FORMAT '(F7.4)' (COOR 2 (S POIN PROC (3. -3.))));") == "35 24 -3.0000"
+    assert play("$plate S = L REGL 2 (DROI 3 (0. 1.) (2. 1.));") == "VALEUR 1"
+    assert play("$plate S = L ROTA 6 90. A;") == "VALEUR 1"
+    assert play("$plate C = COTE 1 L;") == "VALEUR 1"
+    assert play("$plate S = L TRAN 3 (0. 1.); C = COTE 5 S;") == "VALEUR 1"
+    assert play("OPTI DIME 2 ELEM QUA8; S = (DROI 2 (0. 0.) (1. 0.)) TRAN 2 (0. 1.); MESS (NBNO S) (NBNO (CHAN LINE S)) (NBNO (CHAN QUAD (CHAN LINE S))) (NBEL (S ELEM QUA8));") == "21 9 21 4"
+    assert play("OPTI DIME 2 ELEM TRI6; A = 0. 0.; B = 1. 0.; C = 1. 1.; D0 = 0. 1.; S = DALL (DROI 2 A B) (DROI 2 B C) (DROI 2 C D0) (DROI 2 D0 A); MESS (NBNO S) (NBEL S);") == "25 8"
+}
+
+/// Coordinates of `expr` in the plane, to four decimals.
+priv fn place(expr: str) -> str {
+    play("OPTI DIME 2; O = 1. 1.; P = 3. 1.; Q = 1. 2.; R = $expr; MESS (CHAI FORMAT '(F8.4)' (COOR 1 R) (COOR 2 R));")
+}
+
+test "images of points" {
+    assert place("P TOUR 90. O") == "1.0000  3.0000"
+    assert place("P HOMO 0.5 O") == "2.0000  1.0000"
+    assert place("P SYME 'POIN' O") == "-1.0000  1.0000"
+    assert place("P SYME 'DROIT' O Q") == "-1.0000  1.0000"
+    assert play("OPTI DIME 3; P = 1. 2. 3.; Q = P SYME 'PLAN' (0. 0. 1.) (1. 0. 1.) (0. 1. 1.); MESS (COOR 3 Q); R = P TOUR 180. (0. 0. 0.) (0. 0. 5.); MESS (COOR 1 R) (COOR 3 R);") == "-1.00000000000000E+00\n -1.00000000000000E+00 3.00000000000000E+00"
+}
+
+test "images of meshes share their common points, and leave the originals" {
+    let two = "OPTI DIME 2 ELEM SEG2; O = 0. 0.; B = 1. 0.; C = 1. 1.; L = DROI 2 O B; K = DROI 2 B C; "
+    assert play("$two M N = L K TOUR 90. O; MESS (NBNO (M ET N)) (EGA (M POIN FINA) (N POIN INIT)) (COOR 2 (M POIN FINA)) (COOR 2 B);") == "5 VRAI 1.00000000000000E+00 0.00000000000000E+00"
+    assert play("$two DEPL L 'PLUS' (0. 2.); MESS (COOR 2 B); DEPL L 'TOUR' 90. (0. 2.); MESS (COOR 1 B) (COOR 2 B); DEPL B 'HOMO' 2. (0. 2.); MESS (COOR 2 B); DEPL B 'MOIN' (0. 1.); MESS (COOR 2 B);") == "2.00000000000000E+00\n 0.00000000000000E+00 3.00000000000000E+00\n 4.00000000000000E+00\n 3.00000000000000E+00"
+    assert play("$two DEPL L 'PLUS' (MANU CHPO B 2 UX 1. UY 5.); MESS (COOR 1 B) (COOR 2 B) (COOR 2 O);") == "2.00000000000000E+00 5.00000000000000E+00 0.00000000000000E+00"
+}
+
+test "common and different elements" {
+    let two = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 4. 0.; L = DROI 4 A B; M = (L ELEM 1) ET (L ELEM 2); N = (L ELEM 2) ET (L ELEM 3); "
+    assert play("$two MESS (NBEL (M INTE N)) (NBEL (M DIFF N));") == "1 2"
+    // Points written the other way round are the same element.
+    assert play("$two R = MANU SEG2 (L POIN 3) (L POIN 2); MESS (NBEL (INTE M R));") == "1"
+    assert play("$two I = INTE (L ELEM 1) (L ELEM 4);") == "VALEUR 1"
+    assert play("$two I = INTE (L ELEM 1) (L ELEM 4) 'NOVE'; MESS (NBEL I);") == "0"
+    assert play("$two I = DIFF L L; MESS (NBEL I);") == "0"
+}
+
+/// Area, element counts and least piece of a filled surface.
+@derive(Copy)
+struct Filled { area: f64, least: f64, triangles: u64, quads: u64, edges_kept: bool }
+
+/// Closed line through `corners`, `n` elements a side.
+priv fn ring(mut g: mesh.Geometry, corners: Vec<(f64, f64)>, n: u64, quadratic: bool) -> mesh.Mesh {
+    let ids: Vec<u64> = []
+    for (x, y) in corners { ids.push(g.add(mesh.Vec3 { x, y, z: 0.5 * x }, 0.0)) }
+    let out = mesh.empty("DEFA")
+    for i in 0..ids.len() { out = mesh.Mesh.join(move out, mesh.line(mut g, ids[i], ids[(i + 1) % ids.len()], n, quadratic)) }
+    out
+}
+
+/// Fills the lines, drawn in the inclined plane z = x / 2.
+priv fn filled(mut g: mesh.Geometry, contour: mesh.Mesh, quads: bool) -> Filled fails { surface.Refusal } {
+    let m = surface.fill(mut g, contour, quads)?
+    let out = Filled { area: 0.0, least: std.f64.INFINITY, triangles: 0, quads: 0, edges_kept: false }
+    for p in mesh.linearised(m).parts {
+        let size = p.shape.size()
+        if size == 3 { out.triangles += p.count() } else { out.quads += p.count() }
+        for e in 0..p.count() {
+            let v = p.conn.slice(e * size, (e + 1) * size)
+            let a = 0.0
+            for k in 1..(size - 1) {
+                let piece = 0.5 * g.at(v[k]).minus(g.at(v[0])).cross(g.at(v[k + 1]).minus(g.at(v[0]))).z
+                a += piece
+                out.least = std.f64.min(out.least, piece)
+            }
+            out.area += a
+        }
+    }
+    let edge = mesh.boundary(g, m, 2)
+    out.edges_kept = edge.count() == contour.count() && mesh.compare(g, edge, contour, false).count() == 0
+    out
+}
+
+const SQUARE: [(f64, f64); 4] = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
+const NOTCH: [(f64, f64); 6] = [(0.0, 0.0), (6.0, 0.0), (6.0, 1.0), (1.0, 1.0), (1.0, 5.0), (0.0, 5.0)]
+
+test "free meshing covers the inside, keeps the lines and respects holes" {
+    for quads in [false, true] {
+        for quadratic in [false, true] {
+            let g = mesh.Geometry.new()
+            let corners: Vec<(f64, f64)> = []
+            for c in SQUARE { corners.push(c) }
+            let outside = ring(mut g, corners, 10, quadratic)
+            let square = filled(mut g, outside, quads)?
+            assert (square.area - 16.0).abs() < 1.0e-9 && square.least > 0.0 && square.edges_kept
+            // Elements about as large as the edges: neither one fan nor a cloud.
+            assert square.triangles + 2 * square.quads > 150 && square.triangles + 2 * square.quads < 600
+            assert (square.quads > 0) == quads
+            let holes = outside.join(ring(mut g, [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0)], 3, quadratic)).join(ring(mut g, [(2.5, 3.5), (3.5, 3.5), (3.5, 2.5)], 2, quadratic))
+            let pierced = filled(mut g, holes, quads)?
+            assert (pierced.area - 14.5).abs() < 1.0e-9 && pierced.least > 0.0 && pierced.edges_kept
+            let sharp: Vec<(f64, f64)> = []
+            for c in NOTCH { sharp.push(c) }
+            // Clockwise lines give the same surface seen from below.
+            let notch = filled(mut g, ring(mut g, sharp, 4, quadratic), quads)?
+            assert (notch.area - 10.0).abs() < 1.0e-9 && notch.least > 0.0 && notch.edges_kept
+        }
+    }
+}
+
+test "SURF refuses what is not a simple closed plane line" {
+    let a = "OPTI DIME 2 ELEM TRI3; A = 0. 0.; B = 1. 0.; C = 1. 1.; D0 = 0. 1.; "
+    assert play("$a S = SURF ((DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C D0) ET (DROI 1 D0 A)) 'PLANE'; MESS (NBEL S);") == "2"
+    assert play("$a S = SURF ((DROI 1 A B) ET (DROI 1 B C)) 'PLANE';") == "VALEUR 1"
+    assert play("$a S = SURF ((DROI 1 A C) ET (DROI 1 C B) ET (DROI 1 B D0) ET (DROI 1 D0 A)) 'PLANE';") == "VALEUR 1"
+    assert play("$a S = SURF ((DROI 1 A B) ET (DROI 1 B A)) 'PLANE';") == "VALEUR 1"
+    assert play("$a S = SURF ((DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C A)) 'SPHE' A;") == "NON SUPPORTE 1"
+    assert play("OPTI DIME 3 ELEM TRI3; A = 0. 0. 0.; B = 1. 0. 0.; C = 1. 1. 0.; D0 = 0. 1. 1.; S = SURF ((DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C D0) ET (DROI 1 D0 A)) 'PLANE';") == "VALEUR 1"
+}
+
+/// Two SEG2 whose inner ends B and C are 1.E-4 apart.
+const GAP: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1.0001 0.; D = 2. 0.; "
+
+test "ELIM merges inside one mesh, and hands that mesh back" {
+    assert play("$GAP L = (DROI 1 A B) ET (DROI 1 C D); ELIM 1.E-6 L; MESS (NBNO L) (EGA B C); ELIM L 1.E-2; MESS (NBNO L) (NBEL L) (EGA B C);") == "4 FAUX\n 3 2 VRAI"
+    assert play("$GAP L = (DROI 1 A B) ET (DROI 1 C D); N = ELIM L 1.E-2; MESS (NBNO N) (NBNO L) (NBEL N) (COOR 1 (N POIN 3));") == "3 3 2 2.00000000000000E+00"
+    assert play("$GAP N = ELIM ((DROI 1 A B) ET (DROI 1 C D)) 1.E-2; MESS (NBNO N);") == "3"
+    // Every object holding a merged point sees the survivor.
+    assert play("$GAP L = DROI 1 C D; ELIM (B ET C) 1.E-2; MESS (EGA (L POIN 1) B) (COOR 1 (L POIN 1));") == "VRAI 1.00000000000000E+00"
+}
+
+test "ELIM with two meshes merges between them only" {
+    // E and F are 1.E-4 apart inside the second mesh and far from the first.
+    let two = "$GAP E = 5. 0.; F = 5.0001 0.; G = 0.9999 0.; L = (DROI 1 A G) ET (DROI 1 B D); M = (DROI 1 C E) ET (DROI 1 F D); "
+    assert play("$two ELIM L M 1.E-2; MESS (NBNO L) (EGA G B) (EGA C B) (EGA E F) (NBNO M) (NBNO (L ET M));") == "4 FAUX VRAI FAUX 4 6"
+    // The point of the first mesh survives, whichever was made first.
+    assert play("$GAP ELIM (DROI 1 C D) (DROI 1 A B) 1.E-2; MESS (EGA B C) (COOR 1 B);") == "VRAI 1.00010000000000E+00"
+    assert play("$two N = ELIM L M 1.E-2;") == "TYPE 1"
+}
+
+test "ELIM of three objects or more merges them all, as one mesh" {
+    let three = "$GAP G = 0.9999 0.; L = (DROI 1 A G) ET (DROI 1 B D); M = DROI 1 C D; "
+    assert play("$three ELIM L M D 1.E-2; MESS (NBNO L) (EGA G B) (EGA B C);") == "3 VRAI VRAI"
+    assert play("$GAP ELIM A B C 1.E-2; MESS (EGA B C) (EGA A B);") == "VRAI FAUX"
+}
+
+test "ELIM of two points, and the tolerance left to DENS" {
+    assert play("$GAP L = DROI 1 A B; ELIM D B; MESS (EGA B D) (COOR 1 (L POIN 2));") == "VRAI 2.00000000000000E+00"
+    let gap = "OPTI DIME 2 ELEM SEG2 DENS 1.; A = 0. 0.; B = 1. 0.; C = 1.05 0.; D = 2. 0.; L = (DROI 1 A B) ET (DROI 1 C D); "
+    assert play("$gap ELIM L; MESS (NBNO L);") == "3"
+    assert play("$GAP L = DROI 1 A B; ELIM L;") == "VALEUR 1"
+    assert play("$GAP L = DROI 1 A B; ELIM L -1.;") == "VALEUR 1"
+    assert play("$GAP L = DROI 1 A B; M = ELIM L L L 1.;") == "TYPE 1"
+    assert play("$GAP ELIM 1.;") == "TYPE 1"
+    assert play("$GAP ELIM 'UN' 1.;") == "TYPE 1"
+    assert play("$GAP M = ELIM B 1.;") == "TYPE 1"
+}
+
+/// A and C carry the size 0.1, B and E sit on A with the sizes 0.5 and 0.9.
+const SIZES: str = "OPTI DIME 2 ELEM SEG2 DENS 0.1; A = 0. 0.; C = 1. 0.; OPTI DENS 0.5; B = 0.0001 0.; OPTI DENS 0.9; E = 0.0002 0.; OPTI DENS 0.1; "
+
+/// Elements on the lines to C, from and towards each name of a merged point.
+const LINES: str = "MESS (NBEL (DROI A C)) (NBEL (DROI B C)) (NBEL (DROI C A)) (NBEL (DROI C B));"
+
+test "a merged point has the size of its survivor, whichever name reads it" {
+    assert play("$SIZES ELIM A B; $LINES") == "10 10 10 10"
+    assert play("$SIZES ELIM B A; $LINES") == "3 3 3 3"
+    assert play("$SIZES ELIM (A ET B) 1.E-2; $LINES") == "10 10 10 10"
+    assert play("$SIZES ELIM B A 1.E-2; $LINES") == "3 3 3 3"
+    // Transitive: A joins B, then B joins E; all three read the size 0.9.
+    assert play("$SIZES ELIM B A; ELIM E B; $LINES MESS (NBEL (DROI E C));") == "2 2 2 2\n 2"
+    // The line continued from a mesh that ends on a merged point.
+    assert play("$SIZES L = DROI 1 C A; ELIM B A; MESS (NBEL (L DROI C));") == "4"
+}
+
+test "points made from a merged point take the size of its survivor" {
+    let made = "$SIZES ELIM B A; V = 0. 1.; D = 1. 1.; "
+    let count = "MESS (NBEL (DROI P D)) (NBEL (DROI Q D));"
+    // Size 0.5 at both ends: D is made after DENS 0.5.
+    let sized = "$made OPTI DENS 0.5; D = 1. 1.; "
+    for pair in ["P = A PLUS V; Q = B PLUS V;", "P = A MOIN (0. -1.); Q = B MOIN (0. -1.);", "P = A + V; Q = B + V;",
+        "P = A - (0. -1.); Q = B - (0. -1.);"] {
+        assert play("$sized $pair $count") == "2 2"
+    }
+    // A point left in place by the map: the line is 1.41 long.
+    assert play("$sized P = A HOMO 1. V; Q = B HOMO 1. V; $count") == "3 3"
+    // Swept and copied from either name.
+    assert play("$sized L = (DROI 1 B C) PLUS V; MESS (NBEL (DROI (L POIN 1) D));") == "2"
+}

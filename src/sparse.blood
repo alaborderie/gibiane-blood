@@ -1,0 +1,823 @@
+/// Large symmetric positive definite systems, too wide for the band of `Factors`: `L D L^T`
+/// of the whole scaled matrix, one dense front for each layer of `Dissection`.
+///
+/// No trial can tell that a matrix is positive definite, nor how close it is to singular: a
+/// motion that the trial does not hold is missed. Here nothing is tried. The signs of the
+/// pivots are those of the eigenvalues, all of them (Sylvester). The diagonal of the inverse
+/// comes from the factors, for every unknown (Takahashi), with a bound on what rounding did to
+/// it: the largest eigenvalue of the inverse is between its largest term and its sum, and no
+/// motion is softer.
+namespace algebra
+
+/// The matrix with a unit diagonal; the true one is `value / (scale[row] * scale[col])`, and
+/// row `k` is that of the unknown `order[k]`. Up to `TEAM` rows of one point go together, from
+/// `teams[t]` on; `inside[t]` links the rows 0-1, 0-2 and 1-2 of team `t`. Its links to the
+/// teams after it, from `starts[t]` on, are the first row of each in `cols` and a square of
+/// `values`, column by column, with zeros for the rows and columns that are not. The scales
+/// round these numbers and the unit diagonal: `slips` is what is missing, for the residuals.
+pub struct Sparse { pub order: Vec<u64>, pub teams: Vec<u64>, pub inside: Vec<[f64; 3]>, pub starts: Vec<u64>, pub cols: Vec<u32>, pub values: Vec<f64>, pub scale: Vec<f64>, pub slips: Slips = Slips { own: [], inside: [], values: [], lost: [] } }
+
+/// What to add to the diagonal, to `inside` and to `values` for the true matrix; empty when
+/// they are exact. `lost` is at least what this still leaves out, all terms of a row together.
+pub struct Slips { pub own: Vec<f64>, pub inside: Vec<[f64; 3]>, pub values: Vec<f64>, pub lost: Vec<f64> = [] }
+
+pub const TEAM: u64 = 3
+const SQUARE: u64 = TEAM * TEAM
+
+/// Why the fronts do not apply: the matrix is `Singular` at an unknown or too close to it, it
+/// is not positive definite, its factors would take too much room, or rounding leaves either
+/// its inverse without a bound or a larger residual than asked.
+pub enum Unfit { Singular(Singular), NotPositive, TooLarge, Inexact }
+
+/// Largest residual of a solution, relative to its right-hand side, both on the scaled matrix
+/// and on the true one.
+pub const RESIDUAL: f64 = 1.0e-10
+/// The same for a correction of a solution, which has few digits to give.
+pub const CORRECTION: f64 = 1.0e-4
+/// A correction under this share of a solution, each one being as much smaller than the one
+/// before, leaves it no error but rounding.
+const SETTLING: f64 = 1.0e-8
+const MOST_CORRECTIONS: u64 = 20
+/// What a correction may leave beside the largest unknown, on the scaled matrix and on the true
+/// one, of an unknown that is nothing beside the others: the rounding of numbers with twice
+/// the digits of a real, for each unit of `error`, and that of an answer in reals.
+const BLURRED: f64 = 16.0 * std.f64.EPSILON
+const UNSEEN: f64 = std.f64.EPSILON
+/// Bytes of all that lives at once while a matrix is factored and its inverse measured, at most.
+const MOST_BYTES: f64 = 5.0e9
+/// Under this no term of the diagonal of an inverse is right: it is at least 1.
+const LEAST: f64 = 0.99
+/// A pivot this little under zero may be one that rounding pushed there.
+const ROUNDED: f64 = 1.0e-10
+/// The least residual, in the units of the largest true coefficient, that underflow leaves
+/// readable: a smaller one is not told from none.
+const FAINT: f64 = 1.0e-300
+/// Branches of the tree of fronts take at most this share of the work each: a task does one
+/// alone, then the fronts that join them share out their columns.
+const BRANCH: f64 = 0.002
+/// Branches done at once: enough for all tasks, and few enough that little waits in memory
+/// for the fronts that join them.
+const AHEAD: u64 = 16
+
+/// A matrix ready for any right-hand side: the columns of `L` by front, the pivots by step, and
+/// `give`, at least the diagonal of the inverse, by row. No eigenvalue is above `stiffest`.
+/// `error` is what rounding may do, as in `Solution`.
+pub struct Fronts { m: Sparse, plan: Plan, panels: Vec<Vec<f64>>, pivots: Vec<f64>, give: Vec<f64>, stiffest: f64, pub error: f64 }
+
+/// Each term above the diagonal, with its row, its column and its slip.
+priv fn Sparse.each(m: Sparse, f: (u64, u64, f64, f64) -> ()) {
+    let exact = m.slips.values.is_empty() && m.slips.inside.is_empty()
+    for t in 0..m.inside.len() {
+        let (row, size) = (m.teams[t], m.teams[t + 1] - m.teams[t])
+        for (a, b, k) in [(0u64, 1u64, 0u64), (0, 2, 1), (1, 2, 2)] { if b < size && m.inside[t][k] != 0.0 { f(row + a, row + b, m.inside[t][k], if exact { 0.0 } else { m.slips.inside[t][k] }) } }
+        for k in m.starts[t]..m.starts[t + 1] {
+            for b in 0..TEAM {
+                for a in 0..size {
+                    let at = k * SQUARE + b * TEAM + a
+                    if m.values[at] != 0.0 { f(row + a, m.cols[k].to_u64() + b, m.values[at], if exact { 0.0 } else { m.slips.values[at] }) }
+                }
+            }
+        }
+    }
+}
+
+/// `b - A x`.
+priv fn Sparse.left(m: Sparse, b: Vec<f64>, x: Vec<f64>) -> Vec<f64> {
+    let out = Vec.from_fn(x.len()) { i => b[i] - x[i] }
+    m.each({ i, j, value, _ =>
+        out[i] -= value * x[j]
+        out[j] -= value * x[i]
+    })
+    out
+}
+
+/// `b - A x` by row, each at most `blur` away from the true one.
+struct Left { rows: Vec<f64>, blur: Vec<f64> }
+
+/// What a residual must be known to: `goal` on the scaled matrix, `true_goal` on the true one.
+struct Goals { goal: f64, true_goal: f64 }
+
+/// The residuals are known well enough to `SHARE_KNOWN` of what is asked of them.
+const SHARE_KNOWN: f64 = 1.0e-3
+/// Room for the rounding of the norms themselves.
+const ABOVE: f64 = 1.000000001
+
+/// What rounding may leave on each of `count` rows for all to be nothing beside `goal`.
+pub fn fair_share(goal: f64, count: u64) -> f64 { SHARE_KNOWN * goal / count.to_f64().sqrt() }
+
+/// `b - A x` with twice the digits of a real, from numbers with as many. A small unknown whose
+/// scale is large weighs in the true solution, though the others and their last digits hide it.
+///
+/// Terms that cancel may hide more than that, and the scales then make it large. Where the
+/// sizes of the terms do not rule it out, the row is added up again without rounding. `x` is
+/// what is left of the reals `given`, if any, once divided by their scales. No term of the
+/// scaled matrix is above 1: what sinks under the smallest real is nothing beside `FAINT`.
+priv fn Sparse.left_twin(m: Sparse, b: Vec<Twin>, x: Vec<Twin>, need: Goals, given: Option<Vec<f64>>) -> Left {
+    let n = x.len()
+    let out = Vec.from_fn(n) { i => b[i].minus(x[i]) }
+    let sizes = Vec.from_fn(n) { i => faint(b[i].hi) + faint(x[i].hi) }
+    let counts: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..m.slips.own.len() { out[i] = out[i].minus(Twin.of(m.slips.own[i] * x[i].hi)) }
+    m.each({ i, j, value, slip =>
+        let (here, there) = (scaled(value, x[j]), scaled(value, x[i]))
+        out[i] = out[i].minus(Twin { hi: here.hi, lo: here.lo + slip * x[j].hi })
+        out[j] = out[j].minus(Twin { hi: there.hi, lo: there.lo + slip * x[i].hi })
+        sizes[i] += faint(here.hi)
+        sizes[j] += faint(there.hi)
+        counts[i] += 1.0
+        counts[j] += 1.0
+    })
+    let left = Left { rows: out.map { v => v.round() }, blur: Vec.from_fn(n) { i => sum_blur(counts[i], sizes[i]) } }
+    // Where each doubtful row stands among them, `n` for the others.
+    let place: Vec<u64> = Vec.filled(n, n)
+    let doubtful: Vec<u64> = []
+    let least = std.f64.INFINITY
+    for i in 0..n {
+        let share = fair_share(std.f64.min(need.goal, need.true_goal * m.scale[i]), n)
+        least = std.f64.min(least, share)
+        if left.blur[i] <= share { continue }
+        place[i] = doubtful.len()
+        doubtful.push(i)
+    }
+    if !doubtful.is_empty() {
+        let digits: Vec<Exact> = []
+        for i in 0..n { digits.push(match given { .Some(u) => Exact.divided_out(u[i], m.scale[i], SHARE_KNOWN * least / n.to_f64()), .None => Exact.of_twin(x[i]) }) }
+        let sums = doubtful.map { i => Exact.of_twin(b[i]).minus(digits[i]) }
+        for i in 0..m.slips.own.len() { if place[i] < n { sums[place[i]] = sums[place[i]].minus(digits[i].by(m.slips.own[i])) } }
+        m.each({ i, j, value, slip =>
+            for (row, other) in [(i, j), (j, i)] {
+                if place[row] == n { continue }
+                let k = place[row]
+                sums[k] = sums[k].minus(digits[other].by(value))
+                if slip != 0.0 { sums[k] = sums[k].minus(digits[other].by(slip)) }
+            }
+        })
+        for k in 0..doubtful.len() {
+            left.rows[doubtful[k]] = sums[k].round()
+            left.blur[doubtful[k]] = sums[k].lost + std.f64.EPSILON * sums[k].round().abs()
+        }
+    }
+    // Nor are more digits of the matrix known than it was assembled with.
+    if !m.slips.lost.is_empty() {
+        // By team, for terms may cancel to zero and still have lost something.
+        let largest = Vec.from_fn(m.inside.len()) { t =>
+            let most = 0.0
+            for i in m.teams[t]..m.teams[t + 1] { most = std.f64.max(most, x[i].hi.abs()) }
+            most
+        }
+        let team: Vec<u64> = Vec.filled(n, 0)
+        for t in 0..largest.len() { team[m.teams[t]] = t }
+        let widest = largest.clone()
+        for t in 0..largest.len() {
+            for k in m.starts[t]..m.starts[t + 1] {
+                let other = team[m.cols[k].to_u64()]
+                widest[t] = std.f64.max(widest[t], largest[other])
+                widest[other] = std.f64.max(widest[other], largest[t])
+            }
+        }
+        for t in 0..largest.len() { for i in m.teams[t]..m.teams[t + 1] { left.blur[i] += m.slips.lost[i] * widest[t] } }
+    }
+    left
+}
+
+/// Whether the true residual is within `need`, whatever is not known of it.
+priv fn Left.meets(r: Left, m: Sparse, need: Goals) -> bool {
+    let most = Vec.from_fn(r.rows.len()) { i => r.rows[i].abs() + r.blur[i] }
+    ABOVE * norm(most) <= need.goal && ABOVE * m.true_norm(most) <= need.true_goal
+}
+
+/// The size of a scaled residual or right-hand side in the units of the true one.
+priv fn Sparse.true_norm(m: Sparse, r: Vec<f64>) -> f64 { norm(Vec.from_fn(r.len()) { k => r[k] / m.scale[k] }) }
+
+/// The size of a scaled solution in the units of the true one.
+priv fn Sparse.true_size(m: Sparse, x: Vec<f64>) -> f64 { norm(Vec.from_fn(x.len()) { k => x[k] * m.scale[k] }) }
+
+/// The solution by unknown.
+priv fn Sparse.unscaled(m: Sparse, x: Vec<Twin>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(x.len(), 0.0)
+    for k in 0..x.len() { out[m.order[k]] = scaled(m.scale[k], x[k]).round() }
+    out
+}
+
+/// Whether the solution `out`, by unknown and in reals, is finite and for sure leaves no more
+/// of the scaled right-hand side `b` than what is needed.
+priv fn Sparse.holds(m: Sparse, b: Vec<Twin>, out: Vec<f64>, need: Goals) -> bool {
+    if !(out.all { v => v.is_finite() }) { return false }
+    let given = Vec.from_fn(out.len()) { k => out[m.order[k]] }
+    m.left_twin(b, Vec.from_fn(given.len()) { k => shared(given[k], m.scale[k]) }, need, .Some(given)).meets(m, need)
+}
+
+/// The end of the chain from `i`, which it shortens.
+pub fn root(mut first: Vec<u64>, i: u64) -> u64 {
+    let at = i
+    while first[at] != at {
+        first[at] = first[first[at]]
+        at = first[at]
+    }
+    at
+}
+
+/// Where step `s` stands in the front; it is one of its own or of its rows.
+@inline
+priv fn Front.place(f: Front, s: u64) -> u64 {
+    if s < f.first + f.wide { return s - f.first }
+    let (low, high) = (0u64, f.rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if f.rows[middle] < s { low = middle + 1 } else { high = middle }
+    }
+    f.wide + low
+}
+
+/// The first columns of a front before its elimination.
+priv fn Plan.gather(p: Plan, m: Sparse, links: Links, at: u64) -> Vec<f64> {
+    let f = p.fronts[at]
+    let high = f.wide + f.rows.len()
+    let panel: Vec<f64> = Vec.filled(f.wide * high, 0.0)
+    for k in p.layers[at].from..p.layers[at].to {
+        let t = p.teams[k]
+        let size = m.teams[t + 1] - m.teams[t]
+        let col = p.step[t] - f.first
+        for a in 0..size { panel[(col + a) * high + col + a] = 1.0 }
+        if size > 1 { panel[col * high + col + 1] = m.inside[t][0] }
+        if size > 2 {
+            panel[col * high + col + 2] = m.inside[t][1]
+            panel[(col + 1) * high + col + 2] = m.inside[t][2]
+        }
+        for link in links.starts[t]..links.starts[t + 1] {
+            let other = links.team[link].to_u64()
+            if p.step[other] < p.step[t] { continue }
+            let row = f.place(p.step[other])
+            let square = links.square[link] / 2 * SQUARE
+            let turned = links.square[link] % 2 == 1
+            for a in 0..size { for b in 0..(m.teams[other + 1] - m.teams[other]) { panel[(col + a) * high + row + b] = m.values[square + if turned { a * TEAM + b } else { b * TEAM + a }] } }
+        }
+    }
+    panel
+}
+
+/// Adds the square `rest` that an earlier front leaves to columns of a later one: `some`
+/// starts at its column `from`, each of `lead` numbers from its row `top` on. `places` tells
+/// where the rows of `rest` stand in the later front.
+priv fn receive(places: Vec<u64>, rest: Vec<f64>, from: u64, top: u64, lead: u64, mut some: [f64]) {
+    let size = places.len()
+    let until = from + some.len() / lead
+    for j in 0..size {
+        if places[j] < from || places[j] >= until { continue }
+        let source: [f64] = rest[(j * size)..((j + 1) * size)]
+        let start = (places[j] - from) * lead
+        for i in j..size { some[start + places[i] - top] += source[i] }
+    }
+}
+
+/// What the elimination of a front gives: its columns of `L`, what it takes off the later
+/// ones and its pivots.
+struct Done { panel: Vec<f64>, rest: Vec<f64>, pivots: Vec<f64> }
+
+/// Eliminates front `at`, after its kids, which left `rests`.
+priv fn Plan.eliminate(p: Plan, m: Sparse, links: Links, floor: f64, at: u64, rests: Vec<Vec<f64>>) -> Done needs { std.tasks.Tasks } fails { Refused } {
+    let f = p.fronts[at]
+    let beyond = f.rows.len()
+    let high = f.wide + beyond
+    let panel = p.gather(m, links, at)
+    let rest: Vec<f64> = Vec.filled(beyond * beyond, 0.0)
+    if f.kids is .Some((one, two)) {
+        let places = [p.fronts[one].rows.map { s => f.place(s) }, p.fronts[two].rows.map { s => f.place(s) }]
+        let share = if high >= SHARED { SHARE } else { high }
+        if f.wide > 0 { std.tasks.par_for_chunks_mut(mut panel, share * high) { part, mut some => for k in 0..2u64 { receive(places[k], rests[k], part * share, 0, high, mut some) } } }
+        if beyond > 0 { std.tasks.par_for_chunks_mut(mut rest, share * beyond) { part, mut some => for k in 0..2u64 { receive(places[k], rests[k], f.wide + part * share, f.wide, beyond, mut some) } } }
+    }
+    let pivots = eliminate_front(mut panel, mut rest, high, f.wide, floor) catch { Refused { column, pivot } => fail Refused { column: f.first + column, pivot } }
+    Done { panel, rest, pivots }
+}
+
+/// All fronts of a branch, whose last one leaves `rest`.
+struct Branch { panels: Vec<Vec<f64>>, pivots: Vec<f64>, rest: Vec<f64>, refused: Option<Refused> }
+
+priv fn Plan.branch(p: Plan, m: Sparse, links: Links, floor: f64, top: u64) -> Branch needs { std.tasks.Tasks } {
+    let out = Branch { panels: [], pivots: [], rest: [], refused: .None }
+    // The kids of a front are the last two that no other took.
+    let rests: Vec<Vec<f64>> = []
+    for at in p.fronts[top].begin..=top {
+        let own: Vec<Vec<f64>> = []
+        if p.fronts[at].kids is .Some(_) { for back in [2u64, 1] {
+            let k = rests.len() - back
+            own.push(std.mem.take(mut rests[k]))
+        } }
+        rests.truncate(rests.len() - own.len())
+        let done = p.eliminate(m, links, floor, at, own) catch { Refused { column, pivot } => {
+            out.refused = .Some(Refused { column, pivot })
+            return out
+        } }
+        let Done { panel, rest, pivots } = move done
+        out.panels.push(move panel)
+        out.pivots.append_move(move pivots)
+        rests.push(move rest)
+    }
+    out.rest = std.mem.take(mut rests[0])
+    out
+}
+
+/// `L D L^T`: the columns of `L` by front and the pivots by step. Refused at a pivot that is
+/// not above `floor`.
+priv fn Plan.factor(p: Plan, m: Sparse, links: Links, floor: f64) -> (Vec<Vec<f64>>, Vec<f64>) needs { std.tasks.Tasks } fails { Refused } {
+    let count = p.fronts.len()
+    let tops: view Vec<u64> = p.tops
+    let inside: view Vec<bool> = p.inside
+    let panels: Vec<Vec<f64>> = Vec.from_fn(count) { _ => [] }
+    let rests: Vec<Vec<f64>> = Vec.from_fn(count) { _ => [] }
+    let pivots: Vec<f64> = Vec.filled(m.scale.len(), 0.0)
+    let (met, done) = (0u64, 0u64)
+    let at: u64 = 0
+    while at < count {
+        if inside[at] {
+            if met == done {
+                let some = tops[done..std.num.min(tops.len(), done + AHEAD)].to_vec()
+                let branches = std.tasks.par_map_dynamic(some, 1) { top => p.branch(m, links, floor, top) }
+                for branch in move branches {
+                    let Branch { panels: own, pivots: steps, rest, refused } = move branch
+                    if refused is .Some(r) { fail r }
+                    let to = p.fronts[tops[done]].begin
+                    for i in 0..steps.len() { pivots[p.fronts[to].first + i] = steps[i] }
+                    for panel in move own {
+                        panels[to] = move panel
+                        to += 1
+                    }
+                    rests[tops[done]] = move rest
+                    done += 1
+                }
+            }
+            at = tops[met] + 1
+            met += 1
+            continue
+        }
+        let own: Vec<Vec<f64>> = []
+        if p.fronts[at].kids is .Some((one, two)) { for kid in [one, two] { own.push(std.mem.take(mut rests[kid])) } }
+        let Done { panel, rest, pivots: some } = p.eliminate(m, links, floor, at, own)?
+        for i in 0..some.len() { pivots[p.fronts[at].first + i] = some[i] }
+        panels[at] = move panel
+        rests[at] = move rest
+        at += 1
+    }
+    (panels, pivots)
+}
+
+/// The inverse on the later unknowns of a front, by column, and how well it is known, as in
+/// `Known`.
+struct Later { z: Vec<f64>, slip: Vec<f64>, loss: f64 }
+
+/// The inverse on the unknowns of front `at`, from that on its `later` ones, at the
+/// start of `z`, and how well it is known; `later` has `give` and
+/// `slip` for the later ones.
+priv fn Fronts.inverse(g: Fronts, at: u64, give: Vec<f64>, later: Later, mut z: Vec<f64>) -> Known needs { std.tasks.Tasks } {
+    let f = g.plan.fronts[at]
+    let size = f.rows.len()
+    let high = f.wide + size
+    if size > 0 { std.tasks.par_for_chunks_mut(mut z[(f.wide * high)..(high * high)], high * if high >= SHARED { SHARE } else { size }) { part, mut some =>
+        for column in 0..(some.len() / high) {
+            let source: [f64] = later.z[((part * SHARE + column) * size)..((part * SHARE + column + 1) * size)]
+            for i in 0..size { some[column * high + f.wide + i] = source[i] }
+        }
+    } }
+    let known = Known { give: Vec.filled(f.wide, 0.0), slip: Vec.filled(f.wide, 0.0), loss: later.loss, stiffest: g.stiffest, trace: 0.0 }
+    known.give.append_copy(give)
+    known.slip.append_copy(later.slip)
+    invert_front(g.panels[at], g.pivots[f.first..(f.first + f.wide)], high, f.wide, mut z[0..(high * high)], mut known)
+    known
+}
+
+/// What a kid of front `at` needs of its inverse `z`.
+priv fn Fronts.handed(g: Fronts, at: u64, kid: u64, z: Vec<f64>, known: Known) -> Later needs { std.tasks.Tasks } {
+    let f = g.plan.fronts[at]
+    let high = f.wide + f.rows.len()
+    let places = g.plan.fronts[kid].rows.map { s => f.place(s) }
+    let size = places.len()
+    let out: Vec<f64> = Vec.filled(size * size, 0.0)
+    let slip = places.map { i => known.slip[i] }
+    if size == 0 { return Later { z: out, slip, loss: known.loss } }
+    std.tasks.par_for_chunks_mut(mut out, size * if high >= SHARED { SHARE } else { size }) { part, mut some =>
+        for column in 0..(some.len() / size) {
+            let source: [f64] = z[(places[part * SHARE + column] * high)..((places[part * SHARE + column] + 1) * high)]
+            for i in 0..size { some[column * size + i] = source[places[i]] }
+        }
+    }
+    Later { z: out, slip, loss: known.loss }
+}
+
+/// Room for the largest inverse of the fronts `from..until` that are `wanted`.
+priv fn Plan.widest(p: Plan, from: u64, until: u64, wanted: (u64) -> bool) -> u64 {
+    let most: u64 = 0
+    for at in from..until { if wanted(at) { most = std.num.max(most, p.fronts[at].wide + p.fronts[at].rows.len()) } }
+    most * most
+}
+
+/// The most that the diagonal of the inverse may be on the branch of front `top`, by step, and
+/// the sum of what was computed, from the inverse on its `later` unknowns and what was `found`
+/// for them.
+priv fn Fronts.inverted_branch(g: Fronts, top: u64, later: Later, found: Vec<f64>) -> (Vec<f64>, f64) needs { std.tasks.Tasks } {
+    let begin = g.plan.fronts[top].begin
+    let first = g.plan.fronts[begin].first
+    let end = g.plan.fronts[top].first + g.plan.fronts[top].wide
+    let out: Vec<f64> = Vec.filled(end - first, 0.0)
+    let z: Vec<f64> = Vec.filled(g.plan.widest(begin, top + 1) { _ => true }, 0.0)
+    let trace = 0.0
+    let waiting: Vec<(u64, Later)> = []
+    let at = top
+    let given = Later { z: [], slip: [], loss: 0.0 }
+    loop {
+        let f = g.plan.fronts[at]
+        let give = f.rows.map { s => if s < end { out[s - first] } else { found[s] } }
+        let known = g.inverse(at, give, if at == top { later } else { given }, mut z)
+        for k in 0..f.wide { out[f.first - first + k] = known.give[k] }
+        trace += known.trace
+        if f.kids is .Some((one, two)) { for kid in [one, two] { waiting.push((kid, g.handed(at, kid, z, known))) } }
+        let (next, mine) = waiting.pop() ?? break
+        at = next
+        given = move mine
+    }
+    (out, trace)
+}
+
+/// The most that the diagonal of `A^-1` may be, by step, and the sum of what was computed, from
+/// the last front back.
+priv fn Fronts.inverted(g: Fronts) -> (Vec<f64>, f64) needs { std.tasks.Tasks } {
+    let count = g.plan.fronts.len()
+    let inside: view Vec<bool> = g.plan.inside
+    let given: Vec<Later> = Vec.from_fn(count) { _ => Later { z: [], slip: [], loss: 0.0 } }
+    let out: Vec<f64> = Vec.filled(g.pivots.len(), 0.0)
+    let z: Vec<f64> = Vec.filled(g.plan.widest(0, count) { at => !inside[at] }, 0.0)
+    let trace = 0.0
+    let tops: Vec<u64> = []
+    let at = count
+    while at > 0 {
+        at -= 1
+        let f = g.plan.fronts[at]
+        if inside[at] {
+            tops.push(at)
+            at = f.begin
+        } else {
+            let known = g.inverse(at, f.rows.map { s => out[s] }, given[at], mut z)
+            given[at].z = []
+            for k in 0..f.wide { out[f.first + k] = known.give[k] }
+            trace += known.trace
+            if f.kids is .Some((one, two)) { for kid in [one, two] { given[kid] = g.handed(at, kid, z, known) } }
+        }
+        if tops.len() < AHEAD && at > 0 { continue }
+        let found = std.tasks.par_map_dynamic(tops, 1) { top => g.inverted_branch(top, given[top], out) }
+        for k in 0..tops.len() {
+            let first = g.plan.fronts[g.plan.fronts[tops[k]].begin].first
+            for i in 0..found[k].0.len() { out[first + i] = found[k].0[i] }
+            trace += found[k].1
+            given[tops[k]].z = []
+        }
+        tops = []
+    }
+    (out, trace)
+}
+
+/// Bytes of the blocks that the elimination and the inverse of a front pack beside it.
+priv fn Front.packed(f: Front) -> f64 {
+    let depth = std.num.min(f.wide, DEEP).to_f64()
+    // Two copies of the columns under a block, one with room to spare, and two triangles.
+    8.0 * (2.0 * (depth + WIDE.to_f64()) * ((f.wide + f.rows.len()).to_f64() + 2.0 * TALL.to_f64()) + 3.0 * depth * depth + (TALL * SPAN * AHEAD).to_f64())
+}
+
+/// What a front leaves to the next one, or needs of the inverse, in bytes.
+priv fn Front.square(f: Front) -> f64 { 8.0 * f.rows.len().to_f64() * f.rows.len().to_f64() }
+
+/// The squares of the kids of a front.
+priv fn Plan.squares(p: Plan, f: Front) -> f64 { match f.kids { .Some((one, two)) => p.fronts[one].square() + p.fronts[two].square(), .None => 0.0 } }
+
+/// The most bytes that live at once while front `at` is eliminated beside `live` others, and
+/// those that stay. What its kids left is part of `live` until it is done.
+priv fn Plan.eliminating(p: Plan, at: u64, live: f64) -> (f64, f64) {
+    let f = p.fronts[at]
+    let own = live + 8.0 * f.terms() + f.square()
+    (own + f.packed(), own - p.squares(f))
+}
+
+/// The same for the elimination of a whole branch.
+priv fn Plan.eliminating_branch(p: Plan, top: u64) -> (f64, f64) {
+    let (most, live) = (0.0f64, 0.0f64)
+    for at in p.fronts[top].begin..=top {
+        let (peak, after) = p.eliminating(at, live)
+        most = std.f64.max(most, peak)
+        live = after
+    }
+    (most, live)
+}
+
+/// The same for the inverse on a branch, which leaves nothing but its diagonal.
+priv fn Plan.inverting_branch(p: Plan, top: u64) -> f64 {
+    let begin = p.fronts[top].begin
+    let (most, waits) = (0.0f64, 0.0f64)
+    let waiting: Vec<u64> = [top]
+    while !waiting.is_empty() {
+        let at = waiting.pop() ?? break
+        let f = p.fronts[at]
+        most = std.f64.max(most, waits + std.f64.max(f.packed(), p.squares(f)))
+        waits += p.squares(f) - if at == top { 0.0 } else { f.square() }
+        if f.kids is .Some((one, two)) { waiting.append_copy([one, two]) }
+    }
+    most + 8.0 * p.widest(begin, top + 1) { _ => true }.to_f64()
+}
+
+/// The most bytes that live at once in `factor` and in `Fronts.inverted`, step by step as they
+/// go, before anything is reserved. All branches done at once are taken at their worst
+/// together, whatever the number of tasks: the answer is the same on every machine.
+priv fn Plan.peak(p: Plan, m: Sparse) -> f64 {
+    let count = p.fronts.len()
+    let tops: view Vec<u64> = p.tops
+    let inside: view Vec<bool> = p.inside
+    let (most, live) = (0.0f64, 0.0f64)
+    let (met, done) = (0u64, 0u64)
+    let at: u64 = 0
+    while at < count {
+        if inside[at] {
+            if met == done {
+                let (peaks, left) = (0.0f64, 0.0f64)
+                for top in tops[done..std.num.min(tops.len(), done + AHEAD)] {
+                    let (peak, after) = p.eliminating_branch(top)
+                    peaks += peak
+                    left += after
+                    done += 1
+                }
+                most = std.f64.max(most, live + peaks)
+                live += left
+            }
+            at = tops[met] + 1
+            met += 1
+            continue
+        }
+        let (peak, after) = p.eliminating(at, live)
+        most = std.f64.max(most, peak)
+        live = after
+        at += 1
+    }
+    // The inverse keeps all panels, `live` by now, and room for the largest front.
+    live += 8.0 * p.widest(0, count) { at => !inside[at] }.to_f64()
+    let some: Vec<u64> = []
+    while at > 0 {
+        at -= 1
+        if inside[at] {
+            some.push(at)
+            at = p.fronts[at].begin
+        } else {
+            let f = p.fronts[at]
+            most = std.f64.max(most, live + std.f64.max(f.packed(), p.squares(f)))
+            live += p.squares(f) - f.square()
+        }
+        if some.len() < AHEAD && at > 0 { continue }
+        let peaks = 0.0
+        for top in some { peaks += p.inverting_branch(top) }
+        most = std.f64.max(most, live + peaks)
+        for top in some { live -= p.fronts[top].square() }
+        some = []
+    }
+    // The matrix with its slips and links, the rows of each front, and a few numbers by unknown.
+    let rows = 0.0
+    for f in p.fronts { rows += f.rows.len().to_f64() }
+    most + 16.0 * m.values.len().to_f64() + 28.0 * m.cols.len().to_f64() + 16.0 * rows + 200.0 * m.scale.len().to_f64()
+}
+
+/// `sum_k d_k (sum_i |L_ik| sizes_i)^2` over the columns `k` of front `at`.
+priv fn Fronts.weight(g: Fronts, at: u64, sizes: Vec<f64>) -> f64 {
+    let f = g.plan.fronts[at]
+    let high = f.wide + f.rows.len()
+    let near = Vec.from_fn(high) { i => if i < f.wide { sizes[f.first + i] } else { sizes[f.rows[i - f.wide]] } }
+    let sum = 0.0
+    for k in 0..f.wide {
+        let column = near[k] + weighed(g.panels[at][(k * high + k + 1)..((k + 1) * high)], near[(k + 1)..high])
+        sum += g.pivots[f.first + k] * column * column
+    }
+    sum
+}
+
+/// How far the matrix may be from the `L D L^T` that rounding left, as quadratic forms: they
+/// differ by at most this share of `L D L^T`. The pivots alone do not tell it, each one bears
+/// the roundings of those before. `give` is at least the diagonal of the inverse, by step.
+///
+/// The term `(i, j)` of the matrix is off by at most `N u sum_k |L_ik| d_k |L_jk|`, for the `N`
+/// roundings of a real that one product goes through. A `v` with `v^T L D L^T v = 1` has no
+/// term above `s = sqrt(give)`, so the share is under `u sum_k d_k (sum_i sqrt(N_i) |L_ik| s_i)^2`.
+/// What the scales rounded, which `slips` tells, adds up the same way.
+priv fn Fronts.strayed(g: Fronts, give: Vec<f64>) -> f64 needs { std.tasks.Tasks } {
+    // Steps down the tree: blocks taken off one after the other, then two sums by front.
+    let count = g.plan.fronts.len()
+    let steps: Vec<u64> = Vec.filled(count, 0)
+    let deepest: u64 = 0
+    for at in 0..count {
+        let f = g.plan.fronts[at]
+        steps[at] = parts(f.wide, DEEP) + 2
+        if f.kids is .Some((one, two)) { steps[at] += std.num.max(steps[one], steps[two]) }
+        deepest = std.num.max(deepest, steps[at])
+    }
+    // The terms of each row of `L`: a product with zero rounds nothing.
+    let terms: Vec<f64> = Vec.filled(give.len(), 0.0)
+    for at in 0..count {
+        let f = g.plan.fronts[at]
+        let high = f.wide + f.rows.len()
+        let some: Vec<f64> = Vec.filled(high, 0.0)
+        for k in 0..f.wide {
+            let column: [f64] = g.panels[at][(k * high)..((k + 1) * high)]
+            for i in (k + 1)..high { some[i] += if column[i] != 0.0 { 1.0 } else { 0.0 } }
+        }
+        for i in 0..f.wide { terms[f.first + i] += some[i] }
+        for i in 0..f.rows.len() { terms[f.rows[i]] += some[f.wide + i] }
+    }
+    // A chain of sums within a block and one over the blocks; beside them, the division by the
+    // pivot, twice, the product, and as much again to spare.
+    let sizes = Vec.from_fn(give.len()) { i => ((6.0 + std.f64.min(terms[i], DEEP.to_f64()) + std.f64.min(terms[i], deepest.to_f64())) * give[i]).sqrt() }
+    let shares = std.tasks.par_map_dynamic(Vec.from_fn(count) { at => at }, 16) { at => g.weight(at, sizes) }
+    let share = 0.0
+    for x in shares { share += x }
+    share *= 0.5 * std.f64.EPSILON
+    let sides = g.rows_of(give.map { x => x.sqrt() })
+    for i in 0..g.m.slips.own.len() { share += g.m.slips.own[i].abs() * sides[i] * sides[i] }
+    g.m.each({ i, j, _, slip => share += 2.0 * slip.abs() * sides[i] * sides[j] })
+    share
+}
+
+/// Factors `A`, then measures its whole inverse. `spots` tells where each row stands: it only
+/// makes the factors smaller.
+pub fn Fronts.of(move m: Sparse, spots: Vec<[f64; 3]>) -> Fronts needs { std.tasks.Tasks } fails { Unfit } {
+    let n = m.scale.len()
+    // A true diagonal that no real holds.
+    if !(m.scale.all { s => s > 0.0 && (1.0 / s / s).is_finite() }) { fail Unfit.Inexact }
+    let links = Links.of(m)
+    let plan = Plan.of(m, links, Vec.from_fn(m.inside.len()) { t => spots[m.teams[t]] })
+    if !(plan.peak(m) <= MOST_BYTES) { fail Unfit.TooLarge }
+    let (panels, pivots) = plan.factor(m, links, std.f64.EPSILON / UNUSABLE) catch {
+        // No eigenvalue is above a pivot.
+        Refused { column, pivot } => fail (if pivot >= -ROUNDED { Unfit.Singular(Singular { index: m.order[plan.row(m, column)], pivot }) } else { Unfit.NotPositive }),
+    }
+    let sizes: Vec<f64> = Vec.filled(n, 1.0)
+    m.each({ i, j, value, _ =>
+        sizes[i] += value.abs()
+        sizes[j] += value.abs()
+    })
+    let stiffest = 0.0
+    for x in sizes { stiffest = std.f64.max(stiffest, x) }
+    let g = Fronts { m: move m, plan: move plan, panels: move panels, pivots: move pivots, give: [], stiffest, error: 0.0 }
+    let (give, trace) = g.inverted()
+    g.give = g.rows_of(give)
+    // Under a unit diagonal each term is at least 1: one that is not was lost to rounding.
+    if !(g.give.all { x => x.is_finite() && x >= LEAST }) { fail Unfit.Inexact }
+    // `A` is above `1 - strayed` times what was factored, and its inverse under the other's.
+    let strayed = g.strayed(give)
+    let sure = strayed <= SPARE
+    if sure { for i in 0..n { g.give[i] /= 1.0 - strayed } }
+    let (all, softest) = (0.0f64, 0u64)
+    for i in 0..n {
+        all += g.give[i]
+        if g.give[i] > g.give[softest] { softest = i }
+    }
+    // The largest eigenvalue of the inverse is under the sum of all, which are positive.
+    let error = std.f64.EPSILON * all
+    if !sure || !(error <= UNUSABLE) {
+        // Too soft for sure, or only not known to be stiff enough.
+        if std.f64.EPSILON * trace > UNUSABLE { fail Unfit.Singular(Singular { index: g.m.order[softest], pivot: 1.0 / g.give[softest] }) }
+        fail Unfit.Inexact
+    }
+    // Nor is an inverse taken whose true terms no real holds.
+    if !(g.inverse_diagonal().all { x => x.is_finite() }) { fail Unfit.Inexact }
+    g.error = error
+    g
+}
+
+/// The row of a step.
+priv fn Plan.row(p: Plan, m: Sparse, step: u64) -> u64 {
+    for t in 0..p.step.len() { if step >= p.step[t] && step - p.step[t] < m.teams[t + 1] - m.teams[t] { return m.teams[t] + step - p.step[t] } }
+    0
+}
+
+/// Numbers by step, in the order of the rows, and back.
+priv fn Fronts.rows_of(g: Fronts, y: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(y.len(), 0.0)
+    for t in 0..g.plan.step.len() { for i in 0..(g.m.teams[t + 1] - g.m.teams[t]) { out[g.m.teams[t] + i] = y[g.plan.step[t] + i] } }
+    out
+}
+
+priv fn Fronts.steps_of(g: Fronts, b: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(b.len(), 0.0)
+    for t in 0..g.plan.step.len() { for i in 0..(g.m.teams[t + 1] - g.m.teams[t]) { out[g.plan.step[t] + i] = b[g.m.teams[t] + i] } }
+    out
+}
+
+/// `A^-1 b` on the scaled matrix, but for rounding.
+priv fn Fronts.apply(g: Fronts, b: Vec<f64>) -> Vec<f64> {
+    let n = b.len()
+    let y = g.steps_of(b)
+    for at in 0..g.panels.len() {
+        let f = g.plan.fronts[at]
+        let high = f.wide + f.rows.len()
+        let x = y[f.first..(f.first + f.wide)].to_vec()
+        for k in 0..f.wide {
+            let factor = [x[k]]
+            less_columns(g.panels[at][(k * high)..((k + 1) * high)], high, k + 1, factor, mut x[(k + 1)..f.wide])
+        }
+        let sums: Vec<f64> = Vec.filled(f.rows.len(), 0.0)
+        less_columns(g.panels[at], high, f.wide, x, mut sums)
+        for k in 0..f.wide { y[f.first + k] = x[k] }
+        for i in 0..sums.len() { y[f.rows[i]] += sums[i] }
+    }
+    for k in 0..n { y[k] /= g.pivots[k] }
+    for back in 0..g.panels.len() {
+        let at = g.panels.len() - 1 - back
+        let f = g.plan.fronts[at]
+        let high = f.wide + f.rows.len()
+        let later = f.rows.map { s => y[s] }
+        let x = y[f.first..(f.first + f.wide)].to_vec()
+        less_rows(g.panels[at], high, f.wide, later, mut x)
+        for up in 0..f.wide {
+            let k = f.wide - 1 - up
+            x[k] -= product(g.panels[at][(k * high + k + 1)..(k * high + f.wide)], x[(k + 1)..f.wide])
+        }
+        for k in 0..f.wide { y[f.first + k] = x[k] }
+    }
+    g.rows_of(y)
+}
+
+/// Solves `A x = rhs`, corrected until only rounding is left. The residual, computed anew, is
+/// under that `share` for the scaled matrix and for the true one, what rounding may hide of it
+/// included: a soft part beside a stiff
+/// one weighs in the first, the stiff part in the second. It is that of the very numbers given
+/// back, once they are reals. Where the nearest reals leave more, it is refused.
+pub fn Fronts.solve(g: Fronts, rhs: Vec<f64>, share: f64) -> Vec<f64> fails { Unfit } { g.approach(rhs, share, false)? }
+
+/// The same; a `draft` is only settled as a whole, for a caller that corrects it with more
+/// digits, then weighs each unknown and what is left itself. One that asks no more than
+/// `CORRECTION` gets no more digits than it asks, unless its residual hides in them.
+pub fn Fronts.approach(g: Fronts, rhs: Vec<f64>, share: f64, draft: bool) -> Vec<f64> fails { Unfit } {
+    let n = rhs.len()
+    let b = Vec.from_fn(n) { k => scaled(g.m.scale[k], Twin.of(rhs[g.m.order[k]])) }
+    let short = b.map { v => v.hi }
+    let (goal, true_goal) = (share * norm(short), share * norm(rhs))
+    if !goal.is_finite() || !true_goal.is_finite() { fail Unfit.Inexact }
+    if (rhs.any { x => x != 0.0 }) {
+        let stiff = 0.0
+        for s in g.m.scale { stiff = std.f64.max(stiff, 1.0 / s) }
+        if !(goal >= FAINT && true_goal >= FAINT * stiff) { fail Unfit.Inexact }
+    }
+    let need = Goals { goal, true_goal }
+    if !draft && share >= CORRECTION {
+        let x = g.apply(short)
+        for _ in 0..MOST_CORRECTIONS {
+            let left = g.m.left(short, x)
+            if norm(left) <= goal && g.m.true_norm(left) <= true_goal {
+                let out = g.m.unscaled(x.map { v => Twin.of(v) })
+                if g.m.holds(b, out, need) { return out }
+                // Reals do not see what is left: twice their digits may.
+                break
+            }
+            let more = g.apply(left)
+            for k in 0..n { x[k] += more[k] }
+        }
+    }
+    let x = g.apply(short).map { v => Twin.of(v) }
+    for _ in 0..MOST_CORRECTIONS {
+        let more = g.apply(g.m.left_twin(b, x, need, .None).rows)
+        for k in 0..n { x[k] = x[k].plus(Twin.of(more[k])) }
+        if draft {
+            let whole = x.map { v => v.hi }
+            if norm(more) <= SETTLING * norm(whole) && g.m.true_size(more) <= SETTLING * g.m.true_size(whole) {
+                let out = g.m.unscaled(x)
+                if (out.all { v => v.is_finite() }) { return out }
+                fail Unfit.Inexact
+            }
+            continue
+        }
+        if !g.settled(x, more) { continue }
+        let out = g.m.unscaled(x)
+        if g.m.holds(b, out, need) { return out }
+        fail Unfit.Inexact
+    }
+    fail Unfit.Inexact
+}
+
+/// Whether the correction `more` leaves each unknown of `x` no error but rounding, or one that
+/// is nothing beside the others, both on the scaled matrix and on the true one. A norm alone
+/// would hide an unknown whose scale makes it large in the true solution only.
+priv fn Fronts.settled(g: Fronts, x: Vec<Twin>, more: Vec<f64>) -> bool {
+    let (most, true_most) = (0.0f64, 0.0f64)
+    for k in 0..x.len() {
+        most = std.f64.max(most, x[k].hi.abs())
+        true_most = std.f64.max(true_most, x[k].hi.abs() * g.m.scale[k])
+    }
+    let (small, unseen) = (BLURRED * g.error * most, UNSEEN * true_most)
+    for k in 0..x.len() {
+        let gap = more[k].abs()
+        if !(gap <= SETTLING * x[k].hi.abs() || (gap <= small && gap * g.m.scale[k] <= unseen)) { return false }
+    }
+    true
+}
+
+/// The diagonal of the inverse, or a little more, in the order of the unknowns.
+pub fn Fronts.inverse_diagonal(g: Fronts) -> Vec<f64> { g.m.unscaled(Vec.from_fn(g.give.len()) { i => Twin.of(g.give[i] * g.m.scale[i]) }) }
+
+/// Operations of one `solve`.
+pub fn Fronts.effort(g: Fronts) -> f64 {
+    let terms = 0.0
+    for f in g.plan.fronts { terms += f.terms() }
+    4.0 * terms
+}

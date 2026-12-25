@@ -1,0 +1,4 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+ERRE 5;
+FIN;

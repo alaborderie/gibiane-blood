@@ -1,0 +1,78 @@
+/// Defects found by the first independent review.
+namespace review1_tests
+
+/// What a script prints, or its rendered error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, line, msg } => fault.Fault { kind, line, msg }.render("t"),
+            std.Malformed { .. } => "sortie illisible",
+        }
+    }
+}
+
+test "a malformed or non-ASCII format is an error, not a trap" {
+    for spec in ["(é8.2)", "(Eé.2)", "(1Pé)", "é", "(E8.2é)", "()", "(E)", "(E8.)", "(E99999999999999999999.2)"] {
+        assert play("X = CHAI 'FORMAT' '$spec' 1.;").starts_with("***** ERREUR [NON SUPPORTE] t:1 : CHAI")
+    }
+}
+
+const HEAT: str = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 2 A B; M = MODE L THERMIQUE; K = COND M (MATE M K 10.); BA = BLOQ T A; BB = BLOQ T B; "
+
+test "an imposed value whose BLOQ is not solved is refused" {
+    let solved = "MESS (CHAI FORMAT '(F6.1)' (EXTR U T (L POIN PROC (POIN 0.5))));"
+    assert play("$HEAT U = RESO (K ET BA ET BB) ((DEPI BA 300.) ET (DEPI BB 400.)); $solved") == "350.0"
+    // Same point and unknown, but another BLOQ than the one in the matrix.
+    assert play("$HEAT B2 = BLOQ T B; U = RESO (K ET BA ET BB) ((DEPI BA 300.) ET (DEPI B2 400.)); $solved").starts_with("***** ERREUR [VALEUR]")
+    assert play("$HEAT U = RESO (K ET BA) ((DEPI BA 300.) ET (DEPI BB 400.)); $solved").starts_with("***** ERREUR [VALEUR]")
+}
+
+/// Assembles one QUA4 through the four given points.
+priv fn quad(options: str, p: str, thermal: bool) -> str {
+    let law = if thermal { "M = MODE Q THERMIQUE; K = COND M (MATE M K 1.);" } else { "M = MODE Q MECANIQUE; K = RIGI M (MATE M YOUN 1. NU 0.3);" }
+    play("OPTI $options; Q = MANU QUA4 $p; $law MESS 'fait';")
+}
+
+test "crossed QUA4 are refused in conduction and mechanics" {
+    for thermal in [true, false] {
+        assert quad("DIME 2", "(0. 0.) (1. 0.) (1. 1.) (0. 1.)", thermal) == "fait"
+        assert quad("DIME 2", "(0. 0.) (0. 1.) (1. 1.) (1. 0.)", thermal) == "fait"
+        // Bow tie, uneven bow tie, and a crossing near one side, positive at every Gauss point.
+        for p in ["(0. 0.) (1. 0.) (0. 1.) (1. 1.)", "(0. 0.) (1. 0.) (0. 1.) (3. 1.)", "(0.1 0.) (0. 0.) (1. 1.) (0. 1.)"] {
+            assert quad("DIME 2", p, thermal).starts_with("***** ERREUR [VALEUR]")
+        }
+    }
+    assert quad("DIME 3", "(0. 0. 1.) (1. 0. 1.) (1. 1. 1.) (0. 1. 1.)", true) == "fait"
+    assert quad("DIME 3", "(0. 0. 1.) (1. 0. 1.) (0. 1. 1.) (3. 1. 1.)", true).starts_with("***** ERREUR [VALEUR]")
+}
+
+test "quoted keywords ignore case, words keep theirs" {
+    let script = "'SI' ('Oui' 'EGA' 'Oui'); 'MESS' 'Oui'; 'SINON'; 'MESS' 'Non'; 'FINSI'; 'REPETER' B 2; 'SI' (&B '>EG' 2); 'QUITTER' B; 'FINSI'; 'FIN' B; 'MESS' &B; 'FIN';"
+    let lower = script
+        .replace("'SI'", "'si'").replace("'SINON'", "'sinon'").replace("'FINSI'", "'FinSi'").replace("'MESS'", "'mess'")
+        .replace("'REPETER'", "'repeter'").replace("'QUITTER'", "'quitter'").replace("'FIN'", "'fin'").replace("'EGA'", "'ega'").replace("'>EG'", "'>eg'")
+    assert play(script) == "Oui\n 2"
+    assert play(lower) == "Oui\n 2"
+}
+
+test "LECT keeps integers exact" {
+    assert play("L = LECT 9007199254740993 PAS 2 9007199254740997 -9223372036854775807; MESS (EXTR L 1) (EXTR L 3) (EXTR L 4) (DIME L);") == "9007199254740993 9007199254740997 -9223372036854775807 4"
+    assert play("L = LECT 5 PAS -2 1 PAS 3 NPAS 2 PAS 1 7; MESS (EXTR L 3) (EXTR L 5) (DIME L);") == "1 7 5"
+    assert play("L = LECT 1 PAS 2 0;").starts_with("***** ERREUR [VALEUR]")
+    assert play("L = LECT 9223372036854775807 PAS 1 NPAS 1;").starts_with("***** ERREUR [VALEUR]")
+    assert play("L = LECT 1 2.;").starts_with("***** ERREUR [TYPE]")
+}
+
+test "extreme integers are errors or exact, never traps" {
+    assert play("L = LECT 1 PAS -1 -9223372036854775807;").starts_with("***** ERREUR [LIMITE] t:1")
+    assert play("L = LECT 9223372036854775807 PAS -1 -9223372036854775808;").starts_with("***** ERREUR [LIMITE]")
+    // The span exceeds an i64, but the list itself is short.
+    assert play("L = LECT -9223372036854775807 PAS 9223372036854775807 9223372036854775807; MESS (DIME L) (EXTR L 2) (EXTR L 3);") == "3 0 9223372036854775807"
+    assert play("L = LECT 0 PAS -9223372036854775808 -9223372036854775808; MESS (DIME L);") == "2"
+    for script in ["A = -9223372036854775808 / -1;", "A = ABS -9223372036854775808;", "A = MAXI (LECT 3 -9223372036854775808) 'ABS';"] {
+        assert play(script).starts_with("***** ERREUR [VALEUR] t:1")
+    }
+}

@@ -1,0 +1,1168 @@
+/// Revolution, Timoshenko beams, orthotropy, flat shells, relations and
+/// one-sided supports against closed forms, invariants and refusals.
+namespace inc4_tests
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+/// The kind of error that stops a script, or nothing.
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+/// Whether a script stops because a radius is negative.
+priv fn beyond_axis(src: str) -> bool {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            false
+        } catch { fault.Fault { msg, .. } => msg.contains("rayon negatif") }
+    }
+}
+
+/// Relative agreement; a zero is judged against the largest expected value.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        let scale = if want[i] == 0.0 { largest } else { want[i].abs() }
+        if !((got[i] - want[i]).abs() <= tol * scale) { return false }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- revolution
+
+priv fn turned(shape: str) -> str { "OPTI DIME 2 ELEM $shape MODE AXIS; A = 0. 0.; B = 2. 0.; L = DROI 3 A B; V = L TRAN 2 (0. 5.); H = V COTE 3; C = V COTE 2; M = MODE V MECANIQUE ELASTIQUE; E1 = MATE M YOUN 1.E5 NU 0.25; K = RIGI M E1; " }
+
+test "a solid cylinder pulled along its axis, on every shape, down to the axis" {
+    for shape in ["QUA4", "TRI3", "QUA8", "TRI6"] {
+        // Pressure -100 on the top: ur = -nu s r / E, uz = s z / E.
+        let got = numbers("${turned(shape)} CL = BLOQ UZ L; F = PRES MASS M -100. H; U = RESO (K ET CL) F; S = SIGM M E1 U; R = RESU (REAC CL U); MESS (EXTR U UR (V POIN PROC (2. 5.))) (EXTR U UZ (V POIN PROC (0. 5.))) (MAXI (EXCO R FZ)) (MAXI (EXCO S SMZZ)) (MINI (EXCO S SMZZ)); MESS (MAXI (EXCO (EPSI M U) EPTT)) (MAXI ABS (EXCO S SMTT)) (MAXI (EXCO (RESU F) FZ));")
+        let force = 100.0 * std.f64.PI * 4.0
+        assert got.len() == 8
+        assert agree([got[0], got[1], got[2], got[3], got[4], got[5], got[7]], [-5.0e-4, 5.0e-3, -force, 100.0, 100.0, -2.5e-4, force], 1.0e-9)
+        assert got[6] < 1.0e-7
+    }
+}
+
+test "in revolution an axial translation costs nothing and a radial one stretches hoops" {
+    let got = numbers("${turned("QUA8")} CA = BLOQ UR V; CB = BLOQ UZ V; U = RESO (K ET CA ET CB) (DEPI CB 3.); W = RESO (K ET CA ET CB) (DEPI CA 1.E-3); MESS (MAXI ABS (REAC (CA ET CB) U)) (MAXI ABS (REAC (CA ET CB) W)) (MINI (EXCO (EPSI M W) EPTT)) (MAXI ABS (EXCO (EPSI M W) EPRR));")
+    assert got.len() == 4 && got[0] < 1.0e-6 && got[1] > 1.0 && got[2] >= 5.0e-4 && got[3] < 1.0e-12
+}
+
+/// Lame: (radial displacement inside, outside) of a tube held along its axis.
+priv fn tube(shape: str, n: u64, inside: f64, outside: f64) -> Vec<f64> {
+    numbers("OPTI DIME 2 ELEM $shape MODE AXIS; A = 1. 0.; B = 2. 0.; L = DROI $n A B; V = L TRAN 1 (0. 0.25); M = MODE V MECANIQUE ELASTIQUE; E1 = MATE M YOUN 1.E5 NU 0.3; F = (PRES MASS M $inside (V COTE 4)) ET (PRES MASS M $outside (V COTE 2)); U = RESO ((RIGI M E1) ET (BLOQ UZ V)) F; MESS (EXTR U UR A) (EXTR U UR B);")
+}
+
+test "Lame tube under inner and outer pressure converges at the order of the element" {
+    let cases: Vec<(f64, f64)> = [(100.0, 0.0), (0.0, 70.0), (100.0, 70.0)]
+    for (inside, outside) in cases {
+        let a = (inside - 4.0 * outside) / 3.0
+        let b = (inside - outside) * 4.0 / 3.0
+        let want: Vec<f64> = [1.3 / 1.0e5 * (0.4 * a + b), 1.3 / 1.0e5 * (0.4 * a * 2.0 + b / 2.0)]
+        for shape in ["QUA4", "QUA8"] {
+            let order: f64 = if shape == "QUA4" { 4.0 } else { 16.0 }
+            let coarse = tube(shape, 4, inside, outside)
+            let fine = tube(shape, 8, inside, outside)
+            assert coarse.len() == 2 && fine.len() == 2
+            for i in 0..2 {
+                let before = (coarse[i] - want[i]).abs()
+                let after = (fine[i] - want[i]).abs()
+                assert after < 0.01 * want[i].abs() && before / after > 0.8 * order
+            }
+        }
+    }
+}
+
+test "heat in revolution: logarithm of the radius, total flow, volume source" {
+    let model = "OPTI DIME 2 ELEM QUA8 MODE AXIS; A = 1. 0.; B = 2. 0.; L = DROI 8 A B; V = L TRAN 1 (0. 0.5); M = MODE V THERMIQUE; C = MATE M K 10.; I = V COTE 4; O = V COTE 2;"
+    let got = numbers("$model CI = BLOQ T I; CO = BLOQ T O; U = RESO ((COND M C) ET CI ET CO) (DEPI CI 100.); MESS (EXTR U T (V POIN PROC (1.5 0.))) (MAXI (RESU (REAC CI U))); MESS (MAXI (RESU (SOUR M 3. V))) (MAXI (RESU (FLUX M 3. I)));")
+    let two: f64 = 2.0
+    let ratio: f64 = 4.0 / 3.0
+    let pi = std.f64.PI
+    assert agree(got, [100.0 * ratio.ln() / two.ln(), 2.0 * pi * 0.5 * 10.0 * 100.0 / two.ln(), 3.0 * pi * 3.0 * 0.5, 3.0 * 2.0 * pi * 0.5], 1.0e-5)
+}
+
+test "in revolution, free heating strains without stress and an axial wave has its frequency" {
+    let hot = numbers("${turned("QUA8")} E1 = MATE M YOUN 1.E5 NU 0.25 ALPH 1.E-5; Q = THET M E1 (MANU CHPO V 1 T 50.); U = RESO (K ET (BLOQ UZ L)) (BSIG M E1 Q); MESS (EXTR U UR B) (MAXI ABS ((SIGM M E1 U) - Q));")
+    assert hot.len() == 2 && agree([hot[0]], [1.0e-3], 1.0e-9) && hot[1] < 1.0e-8
+    // Without Poisson effect: f = sqrt(E / rho) / (4 l).
+    let f = numbers("${turned("QUA8")} E1 = MATE M YOUN 1.E5 NU 0. RHO 10.; T = VIBR PROCHE 0. 1 ((RIGI M E1) ET (BLOQ UZ L) ET (BLOQ UR V)) (MASS M E1) TBAS; MESS (T . MODES . 1 . FREQUENCE);")
+    assert agree(f, [100.0 / 20.0], 1.0e-3)
+}
+
+test "a plastic tube carries its limit pressure and no more" {
+    // Limit pressure in plane strain: 2 / sqrt 3 * yield * ln(b / a) = 80.04.
+    let run = "OPTI DIME 2 ELEM QUA8 MODE AXIS; A = 1. 0.; B = 2. 0.; V = (DROI 20 A B) TRAN 1 (0. 0.25); M = MODE V MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE; T = EVOL MANU (PROG 0. 1.E-3 1.) (PROG 0. 100. 100.); E1 = MATE M YOUN 1.E5 NU 0.3 TRAC T; X = TABLE; X . MODELE = M; X . CARACTERISTIQUES = E1; X . BLOCAGES_MECANIQUES = BLOQ UZ V; X . TEMPS_CALCULES = PROG 0. PAS 0.25 1.; X . CHARGEMENT = CHAR MECA (PRES MASS M PMAX (V COTE 4)) (EVOL MANU (PROG 0. 1.) (PROG 0. 1.)); PASAPAS X; MESS (MAXI (X . VARIABLES_INTERNES . 4)) (MAXI (VMIS M (X . CONTRAINTES . 4)));"
+    let below = numbers(run.replace("PMAX", "79."))
+    assert below.len() == 2 && below[0] > 1.0e-3 && agree([below[1]], [100.0], 1.0e-6)
+    // Just above, the strains leave any physical range: 16.7 at 80.1.
+    assert numbers(run.replace("PMAX", "80."))[0] < 0.02 && numbers(run.replace("PMAX", "80.1"))[0] > 1.0
+}
+
+/// The axial force of a pressure on one side of a block between two radii.
+priv fn pressed(shape: str, a: str, b: str, side: str) -> str { "OPTI DIME 2 ELEM $shape MODE AXIS; A = $a 0.; B = $b 0.; V = (DROI 3 A B) TRAN 2 (0. 5.); M = MODE V MECANIQUE ELASTIQUE; F = PRES MASS M -100. (V COTE $side); MESS (MAXI (EXCO (RESU F) FZ));" }
+
+test "pressure in revolution refuses what lies beyond the axis, and accepts what touches it" {
+    for shape in ["QUA4", "TRI6"] {
+        // Beyond, touching from beyond, across a node and across an element.
+        for (a, b) in [("-2.", "-1."), ("-2.", "0."), ("-1.", "2."), ("-1.", "1.")] { for side in ["1", "3"] { assert failure(pressed(shape, a, b, side)) == "VALEUR" } }
+        assert failure(pressed(shape, "-1.", "1.", "2")) == "VALEUR"
+        assert agree(numbers(pressed(shape, "0.", "2.", "3")), [400.0 * std.f64.PI], 1.0e-12)
+        assert agree(numbers(pressed(shape, "1.", "2.", "3")), [300.0 * std.f64.PI], 1.0e-12)
+        // The axis itself has no area.
+        assert agree(numbers("${pressed(shape, "0.", "2.", "3")} MESS (MAXI ABS (PRES MASS M -100. (V COTE 4)));"), [400.0 * std.f64.PI, 0.0], 1.0e-12)
+    }
+}
+
+/// One element whose left side bends through radii `a`, `c` and `b`. The other
+/// nodes stay at radius 2, or 3 for the point of a triangle.
+priv fn bent(shape: str, a: str, c: str, b: str, then: str) -> str {
+    let made = if shape == "QUA8" { "V = L TRAN 1 (2. 0.);" } else { "D = 2. 0.75; E = 3. 0.5; G = 2. 0.25; V = MANU TRI6 A N B D E G;" }
+    "OPTI DIME 2 ELEM QUA8 MODE AXIS; A = $a 0.; B = $b 1.; N = $c 0.5; L = MANU SEG3 A N B; $made M = MODE V MECANIQUE ELASTIQUE; T = MODE V THERMIQUE; CV = MODE L THERMIQUE CONVECTION; $then"
+}
+
+const BENT_WORK: [str; 7] = [
+    "F = PRES MASS M -100. L;",
+    "K = RIGI M (MATE M YOUN 1000. NU 0.3);",
+    "X = MASS M (MATE M RHO 1.);",
+    "K = COND T (MATE T K 1.);",
+    "X = CAPA T (MATE T RHO 1. C 1.);",
+    "X = SOUR T 1. V;",
+    "K = COND CV (MATE CV H 1.);",
+]
+
+test "a curved side may touch the axis between its nodes, not cross it" {
+    for shape in ["QUA8", "TRI6"] {
+        for work in BENT_WORK {
+            // Radius 2 t^2 - t, down to -1/8; then (t - 1/3)^2 less a millionth.
+            assert beyond_axis(bent(shape, "0.", "0.", "1.", work))
+            assert beyond_axis(bent(shape, "1.", "0.", "0.", work))
+            assert beyond_axis(bent(shape, "0.111110111111111", "0.027776777777778", "0.444443444444444", work))
+            // t^2 and (t - 1/3)^2 touch; a straight side lies on the axis.
+            assert failure(bent(shape, "0.", "0.25", "1.", work)) == ""
+            assert failure(bent(shape, "0.1111111111111111", "0.0277777777777778", "0.4444444444444444", work)) == ""
+            assert failure(bent(shape, "0.", "0.", "0.", work)) == ""
+        }
+        let force = "F = PRES MASS M -100. L; MESS (MAXI (EXCO (RESU F) FR));"
+        assert agree(numbers(bent(shape, "0.", "0.25", "1.", force)), [-200.0 * std.f64.PI / 3.0], 1.0e-12)
+        assert agree(numbers(bent(shape, "0.1111111111111111", "0.0277777777777778", "0.4444444444444444", force)), [-200.0 * std.f64.PI / 9.0], 1.0e-12)
+    }
+    // Every side stays at a radius of 1/4 or more, the middle falls to -1/2.
+    assert beyond_axis("OPTI DIME 2 ELEM QUA8 MODE AXIS; A = 1. 0.; B = 0.25 0.; C = 1. 0.; D = 0.25 0.5; E = 1. 1.; F = 0.25 1.; G = 1. 1.; H = 0.25 0.5; V = MANU QUA8 A B C D E F G H; M = MODE V MECANIQUE ELASTIQUE; P = PRES MASS M 1. (MANU SEG3 A B C);")
+}
+
+test "refusals in revolution" {
+    assert failure("OPTI DIME 3 ELEM CUB8 MODE AXIS;") == "VALEUR"
+    assert failure("OPTI MODE AXIS DIME 3;") == "VALEUR"
+    assert failure("OPTI MODE AXIS;") == "VALEUR"
+    assert failure("${turned("QUA4")} C1 = BLOQ UX L;") == "VALEUR"
+    assert failure("${turned("QUA4")} F = FORC FX 1. B;") == "VALEUR"
+    assert failure("${turned("QUA4")} N = MODE L MECANIQUE ELASTIQUE BARR;") == "NON SUPPORTE"
+    assert failure("OPTI DIME 2 ELEM QUA4 MODE AXIS; V = (DROI 2 (-1. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE V MECANIQUE ELASTIQUE; K = RIGI M (MATE M YOUN 1. NU 0.);") == "VALEUR"
+    assert failure("OPTI DIME 2 MODE PLAN CONT; A = 0. 0.; C = BLOQ UR A;") == "VALEUR"
+}
+
+// ---------------------------------------------------------------- Timoshenko
+
+const SECTION: str = "YOUN 2.E11 NU 0.25 SECT 0.02 INRY 1.E-5 INRZ 4.E-5 TORS 3.E-5 SECY 0.015 SECZ 0.01"
+
+test "one thick beam element is exact in both planes, in any direction" {
+    // G = 8e10. Tip: F l^3 / 3EI + F l / G As.
+    let l: f64 = 3.0
+    let deep = 1.0e4 * l * l * l / (3.0 * 2.0e11 * 4.0e-5) + 1.0e4 * l / (8.0e10 * 0.015)
+    let wide = 1.0e4 * l * l * l / (3.0 * 2.0e11 * 1.0e-5) + 1.0e4 * l / (8.0e10 * 0.01)
+    for n in [1u64, 5] {
+        // Axis (2, 2, 1), local y (1, -1, 0) / sqrt 2, local z the cross product.
+        let got = numbers("OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 2. 2. 1.; EY = (1. -1. 0.) / (2. ** 0.5); EZ = PVEC (B / 3.) EY; L = DROI $n A B; M = MODE L MECANIQUE ELASTIQUE TIMO; E1 = MATE M $SECTION VECT EY; K = RIGI M E1; CL = BLOQ DEPL ROTA A; U = RESO (K ET CL) (FORC (EY * 1.E4) B); W = RESO (K ET CL) (FORC (EZ * 1.E4) B); U1 = EXTR U UX B; U2 = EXTR U UY B; U3 = EXTR U UZ B; W1 = EXTR W UX B; W2 = EXTR W UY B; W3 = EXTR W UZ B; DU = U1 U2 U3; DW = W1 W2 W3; S = SIGM M E1 U; Q = EPSI M U E1; R = SIGM M E1 W; MESS (PSCA EY DU) (PSCA EZ DW) (PSCA EZ DU) (MAXI (EXCO S EFFY)) (MAXI (EXCO S MOMZ)) (MAXI (EXCO Q GAXY)) (MAXI (EXCO R EFFZ)) (MAXI ABS (EXCO R MOMY));")
+        assert got.len() == 8 && got[2].abs() < 1.0e-12
+        assert agree([got[0], got[1], got[3], got[4], got[5], got[6], got[7]], [deep, wide, 1.0e4, 3.0e4, 1.0e4 / (8.0e10 * 0.015), 1.0e4, 3.0e4], 1.0e-8)
+    }
+}
+
+test "in the plane, shear adds to a clamped span, and nodal forces balance the stresses" {
+    let run = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 4 A B; M = MODE L MECANIQUE ELASTIQUE LAW; E1 = MATE M YOUN 2.E11 NU 0.25 SECT 0.02 INRZ 4.E-5 SHEAR; CL = BLOQ DEPL ROTA (A ET B); C = L POIN PROC (0.5 0.); U = RESO ((RIGI M E1) ET CL) (FORC FY 1.E6 C); R = REAC CL U; G = BSIG M E1 (SIGM M E1 U); MESS (EXTR U UY C) (EXTR R FY A) (EXTR R MZ A) (EXTR G FY C) (EXTR G MZ A);"
+    // F l^3 / 192 EI + F l / 4 G As
+    let bending = 1.0e6 / (192.0 * 8.0e6)
+    let thick = numbers(run.replace("LAW", "TIMO").replace("SHEAR", "SECY 0.015"))
+    assert agree(thick, [bending + 1.0e6 / (4.0 * 8.0e10 * 0.015), -5.0e5, -1.25e5, 1.0e6, -1.25e5], 1.0e-9)
+    let stiff = numbers(run.replace("LAW", "TIMO").replace("SHEAR", "SECY 1.E9"))
+    let thin = numbers(run.replace("LAW", "POUT").replace("SHEAR", ""))
+    assert agree(thin, [bending, -5.0e5, -1.25e5, 1.0e6, -1.25e5], 1.0e-9) && agree(stiff, thin, 1.0e-9)
+}
+
+test "a thick beam on two supports vibrates at the frequency of the exact equation" {
+    // Root of the pinned Timoshenko characteristic equation.
+    let f = numbers("OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 2. 0.; L = DROI 20 A B; M = MODE L MECANIQUE ELASTIQUE TIMO; E1 = MATE M YOUN 2.1E11 NU 0.3 RHO 7800. SECT 0.08 INRZ 1.0666666666666667E-3 SECY 0.0666666666666667; T = VIBR PROCHE 200. 1 ((RIGI M E1) ET (BLOQ UX L) ET (BLOQ UY (A ET B))) (MASS M E1) TBAS; MESS (T . MODES . 1 . FREQUENCE);")
+    assert agree(f, [221.08577783803173], 1.0e-4)
+}
+
+test "refusals of thick beams" {
+    let base = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 1 A B;"
+    assert failure("$base M = MODE L MECANIQUE ELASTIQUE TIMO; K = RIGI M (MATE M YOUN 1. NU 0. SECT 1. INRZ 1.);") == "VALEUR"
+    assert failure("$base M = MODE L MECANIQUE ELASTIQUE POUT; E1 = MATE M YOUN 1. NU 0. SECT 1. INRZ 1. SECY 1.;") == "TYPE"
+    assert failure("$base M = MODE L MECANIQUE ELASTIQUE PLASTIQUE ISOTROPE TIMO;") == "NON SUPPORTE"
+    assert failure("OPTI DIME 2 ELEM QUA4 MODE PLAN; S = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE TIMO;") == "TYPE"
+}
+
+// ---------------------------------------------------------------- orthotropy
+
+const WOOD: str = "YG1 2.E4 YG2 1.E4 YG3 5.E3 NU12 0.3 NU13 0.2 NU23 0.1 G12 4.E3"
+/// Uniform traction 10 along x on a 2 x 1 plate; prints the uniform strains.
+priv fn pulled(mode: str, material: str) -> Vec<f64> {
+    numbers("OPTI DIME 2 ELEM QUA4 MODE PLAN $mode; A = 0. 0.; V = (DROI 3 A (2. 0.)) TRAN 2 (0. 1.); M = MODE V MECANIQUE ELASTIQUE ORTHOTROPE; E1 = MATE M $material; F = PRES MASS M -10. ((V COTE 2) ET (V COTE 4)); U = RESO ((RIGI M E1) ET (BLOQ UX UY A) ET (BLOQ UY (V POIN PROC (2. 0.)))) F; E = EPSI M E1 U; S = SIGM M E1 U; MESS (MAXI (EXCO E EPXX)) (MAXI (EXCO E EPYY)) (MAXI (EXCO E EPZZ)) (MAXI (EXCO E GAXY)) (MAXI (EXCO S SMXX)) (MAXI ABS (EXCO S SMYY)) (MAXI ABS (EXCO S SMXY)) (MAXI (EXCO S SMZZ));")
+}
+
+test "off-axis traction follows the turned compliance" {
+    let angles: Vec<f64> = [0.0, 30.0, 45.0, 90.0, 117.0]
+    for degrees in angles {
+        let angle = degrees * std.f64.PI / 180.0
+        let c = angle.cos()
+        let s = angle.sin()
+        let s11 = 1.0 / 2.0e4
+        let s22 = 1.0 / 1.0e4
+        let s12 = -0.3 / 2.0e4
+        let s66 = 1.0 / 4.0e3
+        let xx = s11 * c.pow(4.0) + s22 * s.pow(4.0) + (2.0 * s12 + s66) * s * s * c * c
+        let xy = s12 * (s.pow(4.0) + c.pow(4.0)) + (s11 + s22 - s66) * s * s * c * c
+        let gxy = 2.0 * (s11 - s12) * s * c * c * c - 2.0 * (s22 - s12) * s * s * s * c - s66 * s * c * (c * c - s * s)
+        let zz = -0.2 / 2.0e4 * c * c - 0.1 / 1.0e4 * s * s
+        for direction in ["DIRECTION ($c $s) PARALLELE", "DIRECTION (1. 0.) INCLINE $degrees", "DIRECTION ($s ${-c}) PERPENDICULAIRE"] {
+            let got = pulled("CONT", "$direction $WOOD")
+            assert got.len() == 8
+            for i in 0..4 { assert (got[i] - 10.0 * [xx, xy, zz, gxy][i]).abs() < 1.0e-12 }
+            assert agree([got[4]], [10.0], 1.0e-9) && got[5] < 1.0e-8 && got[6] < 1.0e-8 && got[7].abs() < 1.0e-12
+        }
+    }
+}
+
+test "plane strain holds the thickness, with a stress across it" {
+    let got = pulled("DEFO", "DIRECTION (1. 0.) PARALLELE $WOOD")
+    // eps3 = 0 gives s3 = E3 nu13 / E1 s1.
+    let s3 = 5.0e3 * 0.2 / 2.0e4 * 10.0
+    assert got.len() == 8
+    assert agree([got[0], got[1], got[4], got[7]], [10.0 / 2.0e4 - 0.2 / 2.0e4 * s3, -0.3 / 2.0e4 * 10.0 - 0.1 / 1.0e4 * s3, 10.0, s3], 1.0e-8)
+    assert got[2].abs() < 1.0e-14
+}
+
+test "equal constants give back the isotropic solid, whatever the direction" {
+    let iso = "YOUN 1.E4 NU 0.25"
+    let same = "YG1 1.E4 YG2 1.E4 YG3 1.E4 NU12 0.25 NU13 0.25 NU23 0.25 G12 4.E3"
+    for mode in ["PLAN CONT", "PLAN DEFO", "AXIS"] {
+        let u = if mode == "AXIS" { "UR UZ" } else { "UX UY" }
+        let run = "OPTI DIME 2 ELEM QUA8 MODE $mode; L = DROI 2 (1. 0.) (3. 0.5); V = L TRAN 2 (0.2 1.); M = MODE V MECANIQUE ELASTIQUE KIND; E1 = MATE M LIST; U = RESO ((RIGI M E1) ET (BLOQ $u L)) (PRES MASS M 3. (V COTE 2)); MESS (MAXI U) (MINI U) (MAXI (VMIS M (SIGM M E1 U)));"
+        let a = numbers(run.replace("KIND", "").replace("LIST", iso))
+        let b = numbers(run.replace("KIND", "ORTHOTROPE").replace("LIST", "DIRECTION (0.6 0.8) PARALLELE $same"))
+        assert a.len() == 3 && agree(b, a, 1.0e-10)
+    }
+    let solid = "OPTI DIME 3 ELEM CUB8; S = (DROI 1 (0. 0. 0.) (1. 0. 0.)) TRAN 1 (0. 1. 0.); V = S TRAN 2 (0.1 0.2 2.); M = MODE V MECANIQUE ELASTIQUE KIND; E1 = MATE M LIST; U = RESO ((RIGI M E1) ET (BLOQ DEPL S)) (FORC (1. 2. 3.) (V POIN PROC (1.1 1.2 2.))); MESS (MAXI U) (MINI U) (MAXI (VMIS M (SIGM M E1 U)));"
+    let a = numbers(solid.replace("KIND", "").replace("LIST", iso))
+    let b = numbers(solid.replace("KIND", "ORTHOTROPE").replace("LIST", "DIRECTION (1. 2. 2.) (3. 0. 1.) PARALLELE $same G13 4.E3 G23 4.E3"))
+    assert a.len() == 3 && agree(b, a, 1.0e-10)
+}
+
+test "a cube pulled along each material axis in turn" {
+    // Material axis 1 is y, 2 is z, 3 is x.
+    let columns: Vec<(str, str, [f64; 3])> = [
+        ("Y", "X Z", [-0.2 / 2.0e4, 1.0 / 2.0e4, -0.3 / 2.0e4]),
+        ("Z", "X Y", [-0.1 / 1.0e4, -0.3 / 2.0e4, 1.0 / 1.0e4]),
+        ("X", "Y Z", [1.0 / 5.0e3, -0.2 / 2.0e4, -0.1 / 1.0e4]),
+    ]
+    for (side, others, want) in columns {
+        let two = others.split(" ")
+        let got = numbers("OPTI DIME 3 ELEM CUB8; O = 0. 0. 0.; X = 1. 0. 0.; Y = 0. 1. 0.; Z = 0. 0. 1.; V = ((DROI 1 O X) TRAN 1 Y) TRAN 1 Z; M = MODE V MECANIQUE ELASTIQUE ORTHOTROPE; E1 = MATE M DIRECTION Y Z PARALLELE $WOOD G13 3.E3 G23 2.E3; F = PRES MASS M -10. ((ENVE V) ELEM APPUYE STRICTEMENT (V POIN PLAN $side ($side PLUS ${two[0]}) ($side PLUS ${two[1]}))); U = RESO ((RIGI M E1) ET (BLOQ UX (V POIN PLAN O Y Z)) ET (BLOQ UY (V POIN PLAN O X Z)) ET (BLOQ UZ (V POIN PLAN O X Y))) F; P = V POIN PROC (1. 1. 1.); MESS (EXTR U UX P) (EXTR U UY P) (EXTR U UZ P);")
+        assert agree(got, [10.0 * want[0], 10.0 * want[1], 10.0 * want[2]], 1.0e-9)
+    }
+}
+
+test "refusals of orthotropic materials" {
+    let base = "OPTI DIME 2 ELEM QUA4 MODE PLAN DEFO; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE V MECANIQUE ELASTIQUE ORTHOTROPE;"
+    assert failure("$base K = RIGI M (MATE M DIRECTION (1. 0.) PARALLELE $WOOD);") == ""
+    assert failure("$base K = RIGI M (MATE M $WOOD);") == "VALEUR"
+    assert failure("$base K = RIGI M (MATE M DIRECTION (1. 0.) PARALLELE YG1 1. YG2 1. NU12 0. G12 1.);") == "VALEUR"
+    assert failure("$base K = RIGI M (MATE M DIRECTION (1. 0.) PARALLELE YG1 1. YG2 1. YG3 1. NU12 0.6 NU13 0.6 NU23 0.6 G12 1.);") == "VALEUR"
+    assert failure("$base K = MATE M DIRECTION (0. 0.) PARALLELE $WOOD;") == "VALEUR"
+    assert failure("$base K = MATE M YOUN 1. NU 0.3;") == "TYPE"
+    assert failure("OPTI DIME 2 ELEM QUA4 MODE PLAN; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE V MECANIQUE ELASTIQUE; K = MATE M YG1 1.;") == "TYPE"
+    assert failure("OPTI DIME 2 ELEM QUA4 MODE PLAN; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE V THERMIQUE ORTHOTROPE;") == "NON SUPPORTE"
+}
+
+// ---------------------------------------------------------------- flat shells
+
+/// A distorted 2 x 1 mesh of five COQ4, material E 1000, nu 0.25, thickness 0.1.
+/// `place` turns the plane: words of a rotation, or nothing.
+priv fn patch(place: str) -> str {
+    "OPTI DIME 3 ELEM QUA4; P1 = 0. 0. 0.; P2 = 2. 0. 0.; P3 = 2. 1. 0.; P4 = 0. 1. 0.; Q1 = 0.4 0.2 0.; Q2 = 1.5 0.3 0.; Q3 = 1.3 0.8 0.; Q4 = 0.6 0.7 0.; V = (MANU QUA4 P1 P2 Q2 Q1) ET (MANU QUA4 P2 P3 Q3 Q2) ET (MANU QUA4 P3 P4 Q4 Q3) ET (MANU QUA4 P4 P1 Q1 Q4) ET (MANU QUA4 Q1 Q2 Q3 Q4); $place M = MODE V MECANIQUE ELASTIQUE COQ4; E1 = MATE M YOUN 1000. NU 0.25 EPAI 0.1; K = RIGI M E1; BO = MANU POI1 P1 P2 P3 P4; IN = MANU POI1 Q1 Q2 Q3 Q4; "
+}
+
+test "constant membrane strain on a distorted patch" {
+    // u = 1e-3 x + 2e-3 y, v = 3e-3 x - 1e-3 y; the drilling rotation follows, 5e-4.
+    let hold = ["P1", "P2", "P3", "P4"]
+    let at: Vec<(f64, f64)> = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]
+    let blocks = ""
+    let loads = ""
+    for i in 0..4 {
+        let (x, y) = at[i]
+        blocks.push("CU$i = BLOQ UX ${hold[i]}; CV$i = BLOQ UY ${hold[i]}; K = K ET CU$i ET CV$i; ")
+        loads.push("${if i > 0 { "ET " } else { "" }}(DEPI CU$i ${1.0e-3 * x + 2.0e-3 * y}) ET (DEPI CV$i ${3.0e-3 * x - 1.0e-3 * y}) ")
+    }
+    let got = numbers("${patch("")} $blocks K = K ET (BLOQ UZ RX RY V); U = RESO K ($loads); G = BSIG M E1 (SIGM M E1 U); MESS (EXTR U UX Q3) (EXTR U UY Q3) (EXTR U RZ Q1) (XTY U G (MOTS UX UY) (MOTS FX FY)) (EXTR G FX Q2);")
+    // Twice the energy: area 2, strains 1e-3, -1e-3 and shear 5e-3.
+    let energy = 2.0 * 0.1 * (1000.0 / 0.9375 * 1.5e-6 + 400.0 * 25.0e-6)
+    assert got.len() == 5 && agree([got[0], got[1], got[2], got[3]], [1.0e-3 * 1.3 + 2.0e-3 * 0.8, 3.0e-3 * 1.3 - 1.0e-3 * 0.8, 5.0e-4, energy], 1.0e-9) && got[4].abs() < 1.0e-12
+}
+
+test "constant curvature and twist on a distorted patch" {
+    // w = -(a x^2 + b y^2) / 2 - c x y with ry = -w,x and rx = w,y: no shear.
+    let a: f64 = 2.0e-3
+    let b: f64 = 1.0e-3
+    let c: f64 = 1.5e-3
+    let hold = ["P1", "P2", "P3", "P4"]
+    let at: Vec<(f64, f64)> = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]
+    let blocks = ""
+    let loads = ""
+    for i in 0..4 {
+        let (x, y) = at[i]
+        blocks.push("CW$i = BLOQ UZ ${hold[i]}; CX$i = BLOQ RX ${hold[i]}; CY$i = BLOQ RY ${hold[i]}; K = K ET CW$i ET CX$i ET CY$i; ")
+        loads.push("${if i > 0 { "ET " } else { "" }}(DEPI CW$i ${-0.5 * (a * x * x + b * y * y) - c * x * y}) ET (DEPI CX$i ${-(b * y + c * x)}) ET (DEPI CY$i ${a * x + c * y}) ")
+    }
+    let got = numbers("${patch("")} $blocks K = K ET (BLOQ UX UY RZ V); U = RESO K ($loads); S = SIGM M E1 U; MESS (EXTR U UZ Q3) (EXTR U RY Q3) (EXTR U RX Q3) (MAXI ABS (EXCO S V1)) (MAXI ABS (EXCO S V2));")
+    assert got.len() == 5
+    assert agree([got[0], got[1], got[2]], [-0.5 * (a * 1.69 + b * 0.64) - c * 1.04, a * 1.3 + c * 0.8, -(b * 0.8 + c * 1.3)], 1.0e-8)
+    assert got[3] < 1.0e-10 && got[4] < 1.0e-10
+}
+
+test "one thin square plate twists as Kirchhoff under corner forces" {
+    // w = F x y / (2 (1 - nu) D) with M12 = F / 2, when thin.
+    let d = 1000.0 * 1.0e-9 / (12.0 * (1.0 - 0.0625))
+    let got = numbers("OPTI DIME 3 ELEM QUA4; A = 0. 0. 0.; B = 1. 0. 0.; V = (DROI 1 A B) TRAN 1 (0. 1. 0.); C = V POIN PROC (1. 1. 0.); D1 = V POIN PROC (0. 1. 0.); M = MODE V MECANIQUE ELASTIQUE COQ4; E1 = MATE M YOUN 1000. NU 0.25 EPAI 1.E-3; CL = (BLOQ UZ (A ET B ET D1)) ET (BLOQ UX UY RZ V); U = RESO ((RIGI M E1) ET CL) (FORC FZ 1.E-3 C); S = SIGM M E1 U; MESS (EXTR U UZ C) (MAXI ABS (EXCO S M12)) (EXTR (REAC CL U) FZ A) (EXTR (REAC CL U) FZ B) (MAXI ABS (EXCO S M11));")
+    assert got.len() == 5 && agree([got[0], got[1], got[2], got[3]], [1.0e-3 / (2.0 * 0.75 * d), 5.0e-4, 1.0e-3, -1.0e-3], 1.0e-5) && got[4] < 1.0e-12
+}
+
+test "a shell answers alike in any plane and stores nothing in a rigid motion" {
+    let run = "F = (FORC (PLUSX) P2) ET (FORC (PLUSZ) P3); U = RESO (K ET (BLOQ DEPL ROTA (P1 ET P4))) F; MESS (XTY U F (MOTS UX UY UZ) (MOTS FX FY FZ)) (MAXI (EXCO (SIGM M E1 U) N11)) (MAXI (EXCO (SIGM M E1 U) M22));"
+    let flat = numbers("${patch("")} ${run.replace("PLUSX", "0.3 0.1 0.").replace("PLUSZ", "0. 0. 1.E-2")}")
+    // The same after y -> z, z -> x, x -> y.
+    let turned = numbers("${patch("DEPL (V ET P1) TOUR 120. (0. 0. 0.) (1. 1. 1.);")} ${run.replace("PLUSX", "0. 0.3 0.1").replace("PLUSZ", "1.E-2 0. 0.")}")
+    assert flat.len() == 3 && flat[0] > 0.0 && agree(turned, flat, 1.0e-8)
+    let rigid = numbers("${patch("")} Y = COOR 2 V; U = MANU CHPO V 1 UX 0. UY 0. RX 0.01 RY 0. RZ 0.; W = (NOMC UZ (Y * 0.01)) ET U; S = SIGM M E1 W; MESS (MAXI ABS S);")
+    assert rigid.len() == 1 && rigid[0] < 1.0e-15
+}
+
+test "a thin plate on simple supports does not lock, bends and vibrates as Navier" {
+    // Uniform load as nodal shares; w = 0.00406235 q a^4 / D at the centre.
+    for h in [1.0e-1f64, 1.0e-3] {
+        let got = numbers("OPTI DIME 3 ELEM QUA4; O = 0. 0. 0.; V = (DROI 8 O (5. 0. 0.)) TRAN 8 (0. 5. 0.); M = MODE V MECANIQUE ELASTIQUE COQ4; E1 = MATE M YOUN 1.E9 NU 0.3 EPAI $h RHO 1000.; X0 = V POIN PLAN O (0. 1. 0.) (0. 0. 1.); Y0 = V POIN PLAN O (1. 0. 0.) (0. 0. 1.); X1 = X0 PLUS (5. 0. 0.); Y1 = Y0 PLUS (0. 5. 0.); ELIM 1.E-6 (V ET X1 ET Y1); K = (RIGI M E1) ET (BLOQ UX UY RZ V) ET (BLOQ UZ RX X0) ET (BLOQ UZ RY Y0) ET (BLOQ RY X1) ET (BLOQ RX Y1); F = MANU CHPO V 1 FZ 0.; REPETER BE (NBEL V); F = F ET (FORC FZ (25. / 64.) (V ELEM &BE)); FIN BE; U = RESO K F; T = VIBR PROCHE 0. 1 K (MASS M E1) TBAS; MESS (EXTR U UZ (V POIN PROC (5. 5. 0.))) (T . MODES . 1 . FREQUENCE);")
+        let d = 1.0e9 * h * h * h / (12.0 * 0.91)
+        assert agree(got, [0.00406235 * 1.0e4 / d, std.f64.PI / 100.0 * (d / (1000.0 * h)).sqrt()], 1.5e-2)
+    }
+}
+
+test "a heated clamped shell carries membrane forces only" {
+    let got = numbers("${patch("")} E1 = MATE M YOUN 1000. NU 0.25 EPAI 0.1 ALPH 1.E-5; Q = THET M E1 (MANU CHPO V 1 T 10.); U = RESO (K ET (BLOQ UZ RX RY RZ V) ET (BLOQ UX UY P1) ET (BLOQ UY P2)) (BSIG M E1 Q); MESS (MAXI (EXCO Q N11)) (MAXI ABS (EXCO Q M11)) (EXTR U UX P3) (EXTR U UY P3) (MAXI ABS ((SIGM M E1 U) - Q));")
+    assert got.len() == 5 && agree([got[0], got[1], got[2], got[3]], [1000.0 * 0.1 * 1.0e-4 / 0.75, 0.0, 2.0e-4, 1.0e-4], 1.0e-9) && got[4] < 1.0e-12
+}
+
+test "refusals of shells" {
+    assert failure("OPTI DIME 3 ELEM QUA4; V = MANU QUA4 (0. 0. 0.) (1. 0. 0.) (1. 1. 0.1) (0. 1. 0.); M = MODE V MECANIQUE ELASTIQUE COQ4; K = RIGI M (MATE M YOUN 1. NU 0. EPAI 1.);") == "NON SUPPORTE"
+    assert failure("${patch("")} K = RIGI M (MATE M YOUN 1. NU 0.);") == "VALEUR"
+    assert failure("$PLATE K = MATE M YOUN 1. NU 0. EPAI 1.;") == "TYPE"
+    assert failure("OPTI DIME 3 ELEM SEG2; L = DROI 1 (0. 0. 0.) (1. 0. 0.); M = MODE L MECANIQUE ELASTIQUE COQ4;") == "TYPE"
+    assert failure("OPTI DIME 2 ELEM QUA4 MODE PLAN; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE V MECANIQUE ELASTIQUE COQ4;") == "TYPE"
+}
+
+// ---------------------------------------------------------------- relations
+
+/// A 1 x 1 plate, E 100, nu 0, plane stress, corners A B C D0.
+const PLATE: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; L = DROI 3 A B; V = L TRAN 3 (0. 1.); C = V POIN PROC (1. 1.); D0 = V POIN PROC (0. 1.); M = MODE V MECANIQUE ELASTIQUE; K = RIGI M (MATE M YOUN 100. NU 0.); "
+
+test "a slope support, its reaction along the normal, and an imposed jump" {
+    // Bar along x resting on a 30 degree slope: normal n = (-s, c), F = 10 along x.
+    let s: f64 = 0.5
+    let c = 0.75f64.sqrt()
+    let got = numbers("OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; C = 1. 1.; L = (DROI 1 A B) ET (DROI 1 B C); M = MODE L MECANIQUE ELASTIQUE BARR; K = RIGI M (MATE M YOUN 1000. SECT 1.); CL = BLOQ UX UY (A ET C); R = RELA $c 'UY' B - $s 'UX' B; U = RESO (K ET CL ET R) (FORC FX 10. B); Q = REAC R U; T = REAC (CL ET R) U; MESS (EXTR U UX B) (EXTR U UY B) (EXTR Q FX B) (EXTR Q FY B) (MAXI (EXCO (RESU T) FX));")
+    // Both bars have stiffness 1000: motion along the slope t is F c / 1000.
+    let t = 10.0 * c / 1000.0
+    assert agree(got, [t * c, t * s, -10.0 * s * s, 10.0 * s * c, -10.0], 1.0e-10)
+}
+
+test "tied sides move together, node by node, with opposite forces" {
+    let got = numbers("$PLATE G = V COTE 4; DR = V COTE 2; G = MANU POI1 A (V POIN PROC (0. 0.3333)) (V POIN PROC (0. 0.6667)) D0; DR = MANU POI1 B (V POIN PROC (1. 0.3333)) (V POIN PROC (1. 0.6667)) C; R = RELA 'UX' DR - 'UX' G; U = RESO (K ET R ET (BLOQ UY V) ET (BLOQ UX A)) (DEPI R 0.02); S = REAC R U; MESS (EXTR U UX C) ((EXTR U UX C) - (EXTR U UX D0)) (MAXI (RESU (EXCO FX S))) (MAXI (EXCO (SIGM M (MATE M YOUN 100. NU 0.) U) SMXX)) (EXTR S FX C);")
+    assert got.len() == 5 && agree([got[0], got[1], got[3], got[4]], [0.02, 0.02, 2.0, 2.0 / 6.0], 1.0e-10) && got[2].abs() < 1.0e-12
+}
+
+test "a relation reaches held points, scales with its factors and adds up repeated terms" {
+    let base = "$PLATE CL = BLOQ UX (V COTE 4); K = K ET CL ET (BLOQ UY V);"
+    // 2 ux(C) = ux(D0) = 0.1, then the same written in other ways.
+    for relation in ["2. 'UX' C - 1. 'UX' D0", "-4. 'UX' C + 2. 'UX' D0", "'UX' C + 'UX' C - 'UX' D0", "2. 'UX' C -1. 'UX' D0"] {
+        let got = numbers("$base R = RELA $relation; U = RESO (K ET R) (DEPI CL 0.1); T = REAC (R ET CL) U; MESS (EXTR U UX C) ((EXTR (REAC R U) FX C) / (EXTR (REAC R U) FX D0)) (MAXI (RESU T));")
+        assert got.len() == 3 && agree([got[0], got[1]], [0.05, -2.0], 1.0e-9) && got[2].abs() < 1.0e-10
+    }
+}
+
+test "refusals of relations" {
+    assert failure("$PLATE R = RELA 1. 'UX' A - 1. 'UX' L;") == "VALEUR"
+    assert failure("$PLATE R = RELA 1. 'UX' A 1. 'UY' A - ;") != ""
+    assert failure("$PLATE R = RELA 1. 'DEPL' A - 1. 'UX' B;") == "NON SUPPORTE"
+    assert failure("$PLATE R = RELA 1. 'UX' A - 1. 'UX' A; U = RESO (K ET R ET (BLOQ UX UY L)) (FORC FX 1. C);") == "VALEUR"
+    assert failure("$PLATE R = RELA 1. 'UX' A - 1. 'UX' B; U = RESO (K ET R ET (BLOQ UX UY L)) (DEPI R 1.);") == "VALEUR"
+    assert failure("$PLATE R = (RELA 1. 'UX' C - 1. 'UX' D0) ET (RELA 1. 'UX' C - 1. 'UX' D0); U = RESO (K ET R ET (BLOQ UX UY L)) (DEPI (RELA 1. 'UX' C) 1.);") == "VALEUR"
+    assert failure("$PLATE R = RELA 1. 'UX' C - 1. 'UX' D0; T = VIBR PROCHE 0. 1 (K ET R) (MASS M (MATE M RHO 1.)) TBAS;") == "NON SUPPORTE"
+    assert failure("$PLATE R = RELA 1. 'UX' C - 1. 'UX' D0; U = RESO (K ET (BLOQ UX UY L)) (FORC FX 1. C); Q = REAC R U;") == "VALEUR"
+}
+
+// ---------------------------------------------------------------- one-sided supports
+
+test "a stop closes, stays open, pushes and never pulls" {
+    // One bar of stiffness 100 against a stop at 0.05.
+    let bar = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 4 A B; M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 100. SECT 1.)) ET (BLOQ UX A) ET (BLOQ UY L);"
+    let forces: Vec<f64> = [10.0, 3.0, 5.0, -10.0]
+    for force in forces {
+        for (word, sign) in [("MAXI", 1.0f64), ("MINI", -1.0)] {
+            let got = numbers("$bar C = BLOQ $word UX B; U = RESO (K ET C) ((FORC FX ${force * sign} B) ET (DEPI C ${0.05 * sign})); MESS (EXTR U UX B) (EXTR (REAC C U) FX B);")
+            let want = if force > 5.0 { [0.05 * sign, (5.0 - force) * sign] } else { [force * sign / 100.0, 0.0] }
+            assert got.len() == 2 && (got[0] - want[0]).abs() < 1.0e-12 && (got[1] - want[1]).abs() < 1.0e-9
+        }
+        // Between two stops, the matching one answers.
+        let got = numbers("$bar C = BLOQ MAXI UX B; D1 = BLOQ MINI UX B; U = RESO (K ET C ET D1) ((FORC FX $force B) ET (DEPI C 0.05) ET (DEPI D1 -0.02)); MESS (EXTR U UX B) (EXTR (REAC C U) FX B) (EXTR (REAC D1 U) FX B);")
+        let at = std.f64.max(-0.02, std.f64.min(0.05, force / 100.0))
+        let held = 100.0 * at - force
+        assert got.len() == 3 && (got[0] - at).abs() < 1.0e-12
+        assert (got[1] - std.f64.min(held, 0.0)).abs() < 1.0e-9 && (got[2] - std.f64.max(held, 0.0)).abs() < 1.0e-9
+    }
+}
+
+test "a beam laid on many stops: gaps, forces and both never at once" {
+    // Clamped at A, loads up and down along it, a stop under every node.
+    let got = numbers("OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 10. 0.; L = DROI 20 A B; M = MODE L MECANIQUE ELASTIQUE POUT; K = (RIGI M (MATE M YOUN 1.E6 SECT 1. INRZ 1.E-2)) ET (BLOQ UX L) ET (BLOQ UY RZ A); PP = CHAN POI1 L; C = BLOQ MINI UY PP; F = (FORC FY -100. (L POIN 4)) ET (FORC FY 80. (L POIN 9)) ET (FORC FY -150. (L POIN 13)) ET (FORC FY 60. (L POIN 17)) ET (FORC FY -5. B); G = -1.E-4; U = RESO (K ET C) (F ET (DEPI C G)); R = REAC C U; REPETER BB 21; P = L POIN &BB; MESS ((EXTR U UY P) - G) (EXTR R FY P); FIN BB;")
+    assert got.len() == 42
+    let touching: u64 = 0
+    for i in 0..21 {
+        let gap = got[2 * i]
+        let push = got[2 * i + 1]
+        assert gap > -1.0e-13 && push > -1.0e-7
+        assert gap < 1.0e-13 || push == 0.0
+        if push > 0.0 { touching += 1 }
+    }
+    assert touching > 2 && touching < 15
+}
+
+test "a block held by its stops alone finds which ones carry it" {
+    // Free along y on stops below and above: a push up or down finds its side.
+    for (force, low, high) in [(-6.0f64, 6.0f64, 0.0f64), (6.0, 0.0, -6.0)] {
+        let got = numbers("$PLATE H = V COTE 3; C = BLOQ MINI UY L; D1 = BLOQ MAXI UY H; U = RESO (K ET (BLOQ UX V) ET C ET D1) ((FORC FY $force V) ET (DEPI D1 0.1) ET (DEPI C -0.1)); MESS (MAXI (RESU (EXCO FY (REAC C U)))) (MAXI (RESU (EXCO FY (REAC D1 U)))) (MAXI (EXCO UY U));")
+        assert got.len() == 3 && (got[0] - low).abs() < 1.0e-9 && (got[1] - high).abs() < 1.0e-9
+        assert (got[2] - 0.1).abs() < 0.05 == (force > 0.0)
+    }
+    // Pulled away from its only stops, nothing holds it.
+    assert failure("$PLATE C = BLOQ MINI UY L; U = RESO (K ET (BLOQ UX V) ET C) (FORC FY 6. V);") == "MATRICE SINGULIERE"
+}
+
+test "a slender beam held by its stops alone rests on them, not on the search cushion" {
+    // 300 stops, bending 1e-9 as stiff as one element; statics give the total.
+    let got = numbers("OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 10. 0.; L = DROI 150 A B; M = MODE L MECANIQUE ELASTIQUE POUT; K = (RIGI M (MATE M YOUN 1.E6 SECT 1. INRZ 1.E-2)) ET (BLOQ UX L); C = BLOQ MINI UY L; D1 = BLOQ MAXI UY L; F = (FORC FY 90. (L POIN 20)) ET (FORC FY -160. (L POIN 71)) ET (FORC FY 30. (L POIN 140)); U = RESO (K ET C ET D1) (F ET (DEPI C -0.002) ET (DEPI D1 0.003)); X = COOR 1 L; R = REAC (C ET D1) U; MESS (MINI (EXCO UY U)) (MAXI (EXCO UY U)) (MAXI (RESU R)) (XTY R X (MOTS FY) (MOTS SCAL)) (XTY F X (MOTS FY) (MOTS SCAL)) (MINI (REAC C U)) (MAXI (REAC D1 U));")
+    assert got.len() == 7 && agree([got[0], got[1], got[2], got[3]], [-0.002, 0.003, 40.0, -got[4]], 1.0e-6) && got[5] > -1.0e-6 && got[6] < 1.0e-6
+}
+
+/// Two bars on two stops: B is pulled back from its stop, C pushed onto its own.
+/// `side` turns the whole problem over. `more` adds to the stiffness and `extra`
+/// to the load, after or before the rest.
+priv fn two_stops(side: str, more: str, extra: str, first: bool) -> Vec<f64> {
+    let s = if side == "MAXI" { "" } else { "-" }
+    let t = if side == "MAXI" { "-" } else { "" }
+    let stiff = "(RIGI M (MATE M YOUN 1000. SECT 1.)) ET CL ET P ET Q ET (BLOQ UY L)"
+    let load = "(FORC FX ${t}1. B) ET (FORC FX ${s}3. C)"
+    let k = if more == "" { stiff } else if first { "$more ET $stiff" } else { "$stiff ET $more" }
+    let f = if first { "$extra ET $load" } else { "$load ET $extra" }
+    numbers("OPTI DIME 2 ELEM SEG2 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; C = 2. 0.; D = 0. 5.; E = 1. 5.; L = (DROI 1 A B) ET (DROI 1 B C); LD = DROI 1 D E; M = MODE L MECANIQUE ELASTIQUE BARR; MD = MODE LD MECANIQUE ELASTIQUE BARR; KD = (RIGI MD (MATE MD YOUN 1000. SECT 1.)) ET (BLOQ UX UY D) ET (BLOQ UY E); CL = BLOQ UX A; P = BLOQ $side UX B; Q = BLOQ $side UX C; R = BLOQ $side UX E; U = RESO ($k) ($f); MESS (EXTR U UX B) (EXTR (REAC P U) FX B) (EXTR (REAC Q U) FX C);")
+}
+
+test "a stop answers for its own force, whatever is carried elsewhere" {
+    for side in ["MAXI", "MINI"] {
+        let s: f64 = if side == "MAXI" { 1.0 } else { -1.0 }
+        let push = if side == "MAXI" { "" } else { "-" }
+        let want: Vec<f64> = [-5.0e-4 * s, 0.0, -2.5 * s]
+        for first in [true, false] {
+            // On the support, on a part of its own, and on the stop of that part.
+            assert agree(two_stops(side, "", "(FORC FX 1.E11 A)", first), want, 1.0e-9)
+            assert agree(two_stops(side, "", "(FORC FX -1.E11 A)", first), want, 1.0e-9)
+            assert agree(two_stops(side, "KD", "(FORC FX 1.E11 E)", first), want, 1.0e-9)
+            assert agree(two_stops(side, "KD ET R", "(FORC FX ${push}1.E11 E)", first), want, 1.0e-9)
+        }
+    }
+}
+
+/// One bar whose ends are given places near `far`; `more` adds supports, `values`
+/// their gaps, in either order.
+priv fn placed(more: str, values: str, first: bool, show: str) -> str {
+    let k = if first { "($more) ET K" } else { "K ET ($more)" }
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 1000. SECT 1.)) ET (BLOQ UY L); P = BLOQ UX A; Q = BLOQ UX B; P2 = BLOQ UX A; HI = BLOQ MAXI UX B; LO = BLOQ MINI UX B; RI = RELA MAXI 1. 'UX' B - 1. 'UX' A; RO = RELA MINI 1. 'UX' B - 1. 'UX' A; RT = RELA MAXI -3. 'UX' A + 3. 'UX' B; RE = RELA 1. 'UX' B - 1. 'UX' A; U = RESO ($k) ($values); MESS $show;"
+}
+
+test "given places are compared by their gap, however far from zero" {
+    let shift = "((EXTR U UX B) - (EXTR U UX A))"
+    for first in [true, false] {
+        for (far, over, under) in [("1.E11", "100000000001.", "99999999999."), ("-1.E11", "-99999999999.", "-100000000001."), ("1.E11", "100000000000.001", "99999999999.999"), ("1000.", "1000.000000001", "999.999999999")] {
+            for (rule, bad, good) in [("RI", over.clone(), under.clone()), ("RT", over.clone(), under.clone()), ("RO", under.clone(), over.clone())] {
+                assert failure(placed("P ET Q ET $rule", "(DEPI P $far) ET (DEPI Q $bad)", first, "1")) == "VALEUR"
+                assert failure(placed("$rule ET Q ET P", "(DEPI Q $bad) ET (DEPI P $far)", first, "1")) == "VALEUR"
+                assert failure(placed("P ET Q ET $rule", "(DEPI P $far) ET (DEPI Q $good)", first, "1")) == ""
+                assert failure(placed("P ET Q ET $rule", "(DEPI P $far) ET (DEPI Q $far)", first, "1")) == ""
+            }
+            for wrong in [over.clone(), under.clone()] {
+                assert failure(placed("P ET Q ET RE", "(DEPI P $far) ET (DEPI Q $wrong)", first, "1")) == "VALEUR"
+                assert failure(placed("P ET P2 ET Q", "(DEPI P $far) ET (DEPI P2 $wrong)", first, "1")) == "VALEUR"
+            }
+            assert failure(placed("P ET HI ET LO", "(DEPI HI $under) ET (DEPI LO $far)", first, "1")) == "VALEUR"
+            assert failure(placed("P ET P2 ET Q ET RE", "(DEPI P $far) ET (DEPI P2 $far) ET (DEPI Q $far)", first, "1")) == ""
+        }
+        // Between two stops one apart, the bar follows its other end and leans on neither.
+        assert numbers(placed("P ET HI ET LO", "(DEPI P 1.E11) ET (DEPI LO 1.E11) ET (DEPI HI 100000000001.)", first, "$shift (EXTR (REAC HI U) FX B) (EXTR (REAC LO U) FX B)")) == [0.0, 0.0, 0.0]
+        // A free end pushed by 1 N, which would move by 1E-3, stays or leaves.
+        assert agree(numbers(placed("P ET RI", "(DEPI P 1.E11) ET (FORC FX 1. B)", first, "$shift (EXTR (REAC RI U) FX B)")), [0.0, -1.0], 1.0e-9)
+        assert agree(numbers(placed("P ET RO", "(DEPI P 1.E11) ET (FORC FX -1. B)", first, "$shift (EXTR (REAC RO U) FX B)")), [0.0, 1.0], 1.0e-9)
+        // Decimal values that no real holds exactly still agree.
+        for (rule, gap) in [("RI", "0.2"), ("RO", "0.2"), ("RE", "0.2"), ("RT", "0.6")] {
+            assert failure(placed("P ET Q ET $rule", "(DEPI P 0.1) ET (DEPI Q 0.3) ET (DEPI $rule $gap)", first, "1")) == ""
+        }
+    }
+}
+
+/// A bar A-B whose relations `list` join K in that order; A is at 1E11.
+priv fn related(list: str, held: str, loads: str, show: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE BARR; P = BLOQ UX A; Q = BLOQ UX B; R = RELA MAXI 1. 'UX' B - 1. 'UX' A; S = RELA MAXI 1. 'UX' B - 0.99999999999995 'UX' A; T = RELA MINI -3. 'UX' B + 3. 'UX' A; RI = RELA MINI 1. 'UX' B - 1. 'UX' A; SI = RELA MINI 1. 'UX' B - 1.00000000000005 'UX' A; TI = RELA MAXI -3. 'UX' B + 3. 'UX' A; RE = RELA 1. 'UX' B - 1. 'UX' A; SE = RELA 1. 'UX' B - 0.99999999999995 'UX' A; TE = RELA -3. 'UX' B + 3. 'UX' A; K = (RIGI M (MATE M YOUN 1000. SECT 1.)) ET (BLOQ UY L) ET P $held; U = RESO (K ET $list) ((DEPI P 1.E11) $loads); X = (EXTR U UX B) - 1.E11; MESS $show;"
+}
+
+test "nearly proportional relations stay distinct, in any order" {
+    let sets: Vec<(str, str, str, str, f64)> = [("R", "S", "T", "FORC FX 9. B", -1.0), ("RI", "SI", "TI", "FORC FX -9. B", 1.0)]
+    for (r, s, t, push, way) in sets {
+        for list in ["$r ET $s ET $t", "$r ET $t ET $s", "$s ET $r ET $t", "$s ET $t ET $r", "$t ET $r ET $s", "$t ET $s ET $r"] {
+            // Both ends given at one place: S asks for 0.005 more.
+            assert failure(related(list, "ET Q", "ET (DEPI Q 1.E11)", "X")) == "VALEUR"
+            // A free end pushed past them stops on S, which alone carries 9 + 5 N.
+            let got = numbers(related(list, "", "ET ($push)", "X (EXTR (REAC $r U) FX B) (EXTR (REAC $s U) FX B) (EXTR (REAC $s U) FX A) (EXTR (REAC $t U) FX B) (EXTR (REAC P U) FX A)"))
+            // Displacements of 1E11 are known to 1.5E-5, forces to 1000 times that.
+            assert got.len() == 6 && (got[0] - way * 0.005).abs() < 2.0e-5
+            assert got[1] == 0.0 && (got[2] - way * 14.0).abs() < 0.02 && (got[3] + way * 14.0).abs() < 0.02 && got[4] == 0.0
+            // At A, 1000 (uA - uB) is the support plus the relation: 9 N are left.
+            assert (got[5] - way * 9.0).abs() < 0.04
+        }
+        // Without S, the others are one relation and one force.
+        for list in ["$r ET $t", "$t ET $r", "$r ET $t ET $r"] {
+            assert failure(related(list, "ET Q", "ET (DEPI Q 1.E11)", "X")) == ""
+            assert agree(numbers(related(list, "", "ET ($push)", "X ((EXTR (REAC $r U) FX B) + (EXTR (REAC $t U) FX B)) (EXTR (REAC P U) FX A)")), [0.0, way * 9.0, way * 9.0], 1.0e-9)
+        }
+    }
+    for list in ["RE ET SE", "SE ET RE", "TE ET SE ET RE", "SE ET TE"] {
+        assert failure(related(list, "ET Q", "ET (DEPI Q 1.E11)", "X")) == "VALEUR"
+        assert failure(related(list, "", "", "X")) == "VALEUR"
+    }
+    for list in ["RE ET TE", "TE ET RE"] {
+        assert failure(related(list, "ET Q", "ET (DEPI Q 1.E11)", "X")) == ""
+        assert agree(numbers(related(list, "", "ET (FORC FX 9. B)", "X ((EXTR (REAC RE U) FX B) + (EXTR (REAC TE U) FX B))")), [0.0, -9.0], 1.0e-9)
+    }
+}
+
+test "a bar standing almost upright on a stopped point hides nothing" {
+    // K_e,xx = 1000 dx^2 / (1 + dx^2)^(3/2) at B, from 0 to 1E-21 to 8.5 N/m.
+    let leans: Vec<(str, f64)> = [("1.", 0.0), ("1.000000000001", 1.0e-12), ("1.000000001", 1.0e-9), ("0.999999999", 1.0e-9), ("1.0000001", 1.0e-7), ("1.00001", 1.0e-5), ("1.001", 1.0e-3), ("0.9", 0.1)]
+    let stops: Vec<(str, str, f64)> = [("BLOQ MAXI UX B", "", 1.0), ("BLOQ MINI UX B", "-", -1.0), ("RELA MAXI 1. 'UX' B - 1. 'UX' A", "", 1.0), ("RELA MINI 1. 'UX' B - 1. 'UX' A", "-", -1.0), ("RELA MINI 2. 'UX' C - 2. 'UX' B", "", 1.0)]
+    for (x, dx) in leans {
+        let side = 1000.0 * dx * dx / (1.0 + dx * dx).pow(1.5)
+        for (stop, sign, way) in stops {
+            for order in ["K ET J ET S ET D", "S ET D ET J ET K", "J ET S ET K ET D"] {
+                let got = numbers(leaning(x, stop, order, "${sign}1."))
+                assert got.len() == 3 && got[0].abs() < 1.0e-15 && (got[1] + way).abs() < 1.0e-12 && got[2].abs() < 1.0e-12
+                // Pushed away, the stop stays open and the bars share the load.
+                let open = numbers(leaning(x, stop, order, if sign == "" { "-1." } else { "1." }))
+                assert open.len() == 3 && agree([open[0]], [-way / (1000.0 + side)], 1.0e-9) && open[1] == 0.0 && open[2].abs() < 1.0e-12
+            }
+        }
+    }
+}
+
+/// Displacement of B, force of the stop on it, and what is left of the balance.
+priv fn leaning(x: str, stop: str, order: str, push: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = $x 1.; L = DROI 1 A B; T = DROI 1 B C; M = MODE L MECANIQUE ELASTIQUE BARR; N = MODE T MECANIQUE ELASTIQUE BARR; K = RIGI M (MATE M YOUN 1000. SECT 1.); J = RIGI N (MATE N YOUN 1000. SECT 1.); S = $stop; D = (BLOQ UX A) ET (BLOQ UX C) ET (BLOQ UY (L ET T)); KT = $order; U = RESO KT (FORC FX $push B); MESS (EXTR U UX B) (EXTR (REAC S U) FX B) ((MAXI (EXCO (RESU (REAC KT U)) FX)) + ($push));"
+}
+
+/// Bars P0 to P3 in a row, held at P0, with relations `list`.
+priv fn row_of_bars(list: str, load: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 2. 0.; D = 3. 0.; L = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C D); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 1000. SECT 1.)) ET (BLOQ UX A) ET (BLOQ UY L); R0 = RELA MAXI 1. 'UX' C - 1. 'UX' D; R1 = RELA MINI 1. 'UX' C - 1. 'UX' D; R2 = RELA MAXI 1.00000000000005 'UX' C - 1. 'UX' D; R3 = RELA MAXI 0.99999999999995 'UX' C - 1. 'UX' D; Q0 = RELA MAXI 1. 'UX' B - 1. 'UX' C; Q2 = RELA MAXI 1. 'UX' D - 1. 'UX' B; U = RESO (K ET $list) ($load); MESS (EXTR U UX B) (EXTR U UX C) (EXTR U UX D);"
+}
+
+test "relations that leave one point find it, exact loops are solved" {
+    let gaps = "(FORC FX 2. B) ET (DEPI R0 -0.25) ET (DEPI R1 -0.25) ET (DEPI R2 -0.25) ET (DEPI R3 -0.25)"
+    // R0 and R1 give D = C + 1/4; R2 and R3 then ask C <= 0 and C >= 0, at 1E-16.
+    for list in ["R0 ET R1 ET R2 ET R3", "R3 ET R1 ET R2 ET R0", "R2 ET R3 ET R0 ET R1"] {
+        assert agree(numbers(row_of_bars(list, gaps)), [0.001, 0.0, 0.25], 1.0e-12)
+    }
+    // Three one-sided relations in a ring: all three points move together.
+    for list in ["Q0 ET R0 ET Q2", "Q2 ET Q0 ET R0", "R0 ET Q2 ET Q0"] {
+        assert agree(numbers(row_of_bars(list, "FORC FX 5. D")), [0.005, 0.005, 0.005], 1.0e-12)
+        assert agree(numbers(row_of_bars(list, "FORC FX -5. B")), [-0.005, -0.005, -0.005], 1.0e-12)
+    }
+}
+
+/// Bars B-C-D from a held A. R0 and R1 hold `c uC - uD` on `value`; R2 and R3
+/// bound it with `c` a little above and below, at `room` from it.
+priv fn framed(c: str, above: str, below: str, value: str, bound: str, order: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 2. 0.; D = 3. 0.; L = (DROI 1 A B) ET (DROI 1 B C) ET (DROI 1 C D); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 1000. SECT 1.)) ET (BLOQ UX A) ET (BLOQ UY L); R0 = RELA MAXI $c 'UX' C - 1. 'UX' D; R1 = RELA MINI $c 'UX' C - 1. 'UX' D; R2 = RELA MAXI $above 'UX' C - 1. 'UX' D; R3 = RELA MAXI $below 'UX' C - 1. 'UX' D; U = RESO (K ET $order) ((FORC FX 2. B) ET (DEPI R0 $value) ET (DEPI R1 $value) ET (DEPI R2 $bound) ET (DEPI R3 $bound)); MESS (EXTR U UX B) (EXTR U UX C) (EXTR U UX D);"
+}
+
+priv fn orders() -> Vec<str> {
+    let out: Vec<str> = []
+    for a in 0..4 { for b in 0..4 { for c in 0..4 {
+        if a == b || a == c || b == c { continue }
+        out.push("R$a ET R$b ET R$c ET R${6 - a - b - c}")
+    } } }
+    out
+}
+
+test "an equality framed by two near ones holds its point, at any scale and in any order" {
+    let list = orders()
+    assert list.len() == 24
+    // R2 and R3 on the same bound leave uC = 0, so uD = -value and uB = F / 2 K.
+    let shapes: Vec<(str, str, str)> = [("1.E-8", "1.00000005E-8", "9.9999995E-9"), ("1.", "1.00000000000005", "0.99999999999995"), ("1.", "1.001", "0.999"), ("300.", "300.0003", "299.9997"), ("1.E-4", "1.00000000001E-4", "0.99999999999E-4")]
+    let values: Vec<(str, f64)> = [("-0.25", -0.25), ("100.", 100.0), ("3.E-9", 3.0e-9)]
+    for (c, above, below) in shapes {
+        for (value, v) in values {
+            for order in list {
+                let got = numbers(framed(c, above, below, value, value, order))
+                assert got.len() == 3 && (got[0] - 0.001).abs() < 1.0e-12 && got[1].abs() < 1.0e-12 && (got[2] + v).abs() <= 1.0e-13 * (1.0 + v.abs())
+            }
+        }
+    }
+    // With room, only the equality acts: uB = F / 2 K + uC / 2, uD = c uC + 1/4 and
+    // uC (3/2 - 2 c + c^2) = 0.251 - c / 4.
+    let c: f64 = 1.0e-8
+    let there = (0.251 - 0.25 * c) / (1.5 - 2.0 * c + c * c)
+    for order in list {
+        assert agree(numbers(framed("1.E-8", "1.00000005E-8", "9.9999995E-9", "-0.25", "-0.2", order)), [0.001 + 0.5 * there, there, 0.25 + c * there], 1.0e-12)
+        // uC - uD = 1/4 with bounds at 0 asks for uC <= -250 and uC >= 250.
+        assert numbers(framed("1.", "1.001", "0.999", "0.25", "0.", order)).is_empty()
+    }
+}
+
+/// The framed equality solved in `U` with one more load, between multipliers of
+/// 5e17 whose sum is 250 at D and -251 at C.
+priv fn squeezed(foreign: str, order: str) -> str {
+    let deck = framed("1.E-8", "1.00000005E-8", "9.9999995E-9", "-0.25", "-0.25", order).replace("U = RESO", "KS = K; U = RESO").replace("(FORC FX 2. B)", "(FORC FX 2. B) $foreign")
+    "$deck KR = R0 ET R1 ET R2 ET R3;"
+}
+
+test "reactions of near relations keep their sum, whole, by parts and reused" {
+    let far: Vec<str> = ["", "ET (FORC FY 1.E12 A)", "ET (FORC FY 1.E40 D)"]
+    for foreign in far {
+        for order in orders() {
+            let deck = squeezed(foreign, order)
+            let whole = numbers("$deck R = REAC K U; S = RESU (REAC (KS ET KR) U); G = REAC KR U; MESS (EXTR (REAC KS U) FX A) (EXTR G FX C) (EXTR G FX D) (MAXI (EXCO S FX));")
+            assert agree(whole[3..7].to_vec(), [-1.0, -251.0, 250.0, -2.0], 1.0e-9)
+            // One by one, in any combination: the terms are 5e17.
+            let parts = numbers("$deck Q1 = (REAC R0 U) + (REAC R1 U) + (REAC R2 U) + (REAC R3 U); Q2 = (REAC (R3 ET R1) U) ET (REAC (R0 ET R2) (2. * U / 2.)); Q3 = 0.5 * (EXCO FX Q2); MESS (EXTR Q1 FX C) (EXTR Q1 FX D) (EXTR Q2 FX C) (EXTR Q2 FX D) (EXTR Q3 FX D);")
+            assert agree(parts[3..8].to_vec(), [-251.0, 250.0, -251.0, 250.0, 125.0], 1.0e-9)
+            // As loads, together or not, they stand for the relations.
+            let again = numbers("$deck W = RESO KS (FORC FX 2. B) (REAC KR U); V = RESO KS (FORC FX 2. B) (REAC R0 U) (REAC R1 U) (REAC R2 U) (REAC R3 U); MESS (EXTR W UX B) (EXTR W UX C) (EXTR W UX D) (EXTR V UX B) (EXTR V UX C) (EXTR V UX D) (EXTR (REAC KS V) FX A);")
+            assert agree(again[3..10].to_vec(), [0.001, 0.0, 0.25, 0.001, 0.0, 0.25, -1.0], 1.0e-12)
+        }
+    }
+}
+
+test "PASAPAS adds the reactions given as loads before it rounds them" {
+    let parts = "(CHAR MECA (FORC FX 2. B) E) ET (CHAR MECA (REAC R0 U) E) ET (CHAR MECA (REAC R1 U) E) ET (CHAR MECA (REAC R2 U) E) ET (CHAR MECA (REAC R3 U) E)"
+    let deck = squeezed("", "R2 ET R0 ET R3 ET R1")
+    let got = numbers("$deck E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); X = TABLE; X . MODELE = M; X . CARACTERISTIQUES = MATE M YOUN 1000. SECT 1.; X . BLOCAGES_MECANIQUES = (BLOQ UX A) ET (BLOQ UY L); X . CHARGEMENT = $parts; X . TEMPS_CALCULES = PROG 0. 1.; PASAPAS X; W = X . DEPLACEMENTS . 1; MESS (EXTR W UX B) (EXTR W UX C) (EXTR W UX D);")
+    assert agree(got[3..6].to_vec(), [0.001, 0.0, 0.25], 1.0e-12)
+}
+
+/// Multipliers near 5e30 leave 250 at D and next to nothing at C.
+priv fn stretched(order: str) -> str {
+    let deck = framed("1.E-21", "1.00000005E-21", "9.9999995E-22", "-0.25", "-0.25", order).replace("U = RESO", "KS = K; U = RESO")
+    "$deck T1 = REAC (R0 ET R2) U; T2 = REAC (R1 ET R3) U; BIG = FORC FX 1.E33 D;"
+}
+
+test "reactions keep their sum through every operation" {
+    // Each leaves T1 as it was; BIG times 2, over 2 or over 4 is exact.
+    let ways: Vec<str> = ["T1 * 3. / 3.", "T1 / 3. * 3.", "T1 / 7. / 1.E15 * 1.E15 * 7.", "T1 * 0.375 / 0.375", "(T1 ET BIG) - BIG", "((T1 + (2. * BIG)) / 4. - (BIG / 2.)) * 4.", "(COLI T1 3. T2 5. T1 -2.) - (5. * T2)", "(EXCO FX T1) + (T1 / 3.) - (T1 / 3.)", "(ABS T1) - (ABS T1) + T1", "(0. - 1.) * ((0. - 1.) * T1)", "T1 * 0.1 * 10.", "T1 * 1.E-40 * 1.E40", "T1 / 0.3 * 0.3"]
+    for order in orders() {
+        let deck = stretched(order)
+        for way in ways {
+            let got = numbers("$deck T = $way; V = T ET T2; X = RESO KS (FORC FX 2. B) V; Y = (T ET (FORC FX 0.01 D)) ET T2; Z = RESO KS (FORC FX 2. B) Y; MESS (EXTR V FX D) (EXTR X UX D) (EXTR Y FX D) (EXTR Z UX D);")
+            assert agree(got[3..7].to_vec(), [250.0, 0.25, 250.01, 0.25003], 1.0e-9)
+        }
+        // So do products and multipliers taken through the same operations.
+        let more = numbers("$deck LM = MOTS FX; ONE = FORC FX 1. D; V = (PSCA T1 ONE LM LM) + (PSCA T2 ONE LM LM); Q = REAC (R0 ET R1 ET R2 ET R3) (U / 3. + (ABS U) - (ABS U) * 3.); MESS (EXTR V SCAL D) (XTY (T1 ET T2) ONE LM LM) (EXTR Q FX D);")
+        assert agree(more[3..6].to_vec(), [250.0, 250.0, 250.0], 1.0e-9)
+        // One solution for each part: the displacements add up too.
+        let apart = numbers("$deck W1 = RESO KS T1; W2 = RESO KS T2; W = W1 + W2 + (RESO KS (FORC FX 2. B)); MESS (EXTR W UX D);")
+        assert agree(apart[3..4].to_vec(), [0.25], 1.0e-9)
+    }
+}
+
+test "an operation that rounds large reactions away is refused before any use" {
+    let deck = "${stretched("R2 ET R0 ET R3 ET R1")} LM = MOTS FX; ONE = FORC FX 1. D; XS = PROG -1.E40 1.E40; I1 = IPOL T1 XS XS; I2 = IPOL T2 XS XS;"
+    let lost: Vec<str> = ["V = (T1 * (1. / 3.) * 3.) ET T2", "V = I1 ET I2", "V = I1 ET T2", "V = (I1 * 3. / 3.) + I2", "V = (PSCA I1 ONE LM LM) + (PSCA I2 ONE LM LM)", "V = XTY (T1 ET BIG) ONE LM LM; V = REAC (R0 ET R1 ET R2 ET R3) (IPOL U XS XS)"]
+    for one in lost { assert failure("$deck $one;") == "VALEUR" }
+    // A written 1e33 divided by 3 rounds nothing. A computed one does.
+    assert agree(numbers("$deck V = ((T1 ET BIG) / 3. - (BIG / 3.)) * 3. ET T2; MESS (EXTR V FX D);")[3..4].to_vec(), [250.0], 1.0e-9)
+    assert failure("$deck V = ((T1 ET BIG) / 3. - (BIG * (1. / 3.))) * 3. ET T2;") == "VALEUR"
+}
+
+test "PASAPAS takes reactions that were multiplied and divided" {
+    let deck = stretched("R1 ET R3 ET R0 ET R2")
+    let got = numbers("$deck E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); X = TABLE; X . MODELE = M; X . CARACTERISTIQUES = MATE M YOUN 1000. SECT 1.; X . BLOCAGES_MECANIQUES = (BLOQ UX A) ET (BLOQ UY L); X . CHARGEMENT = (CHAR MECA (FORC FX 2. B) E) ET (CHAR MECA (T1 * 3. / 3.) E) ET (CHAR MECA (T2 / 7. * 7.) E); X . TEMPS_CALCULES = PROG 0. 1.; PASAPAS X; W = X . DEPLACEMENTS . 1; MESS (EXTR W UX D);")
+    assert agree(got[3..4].to_vec(), [0.25], 1.0e-9)
+}
+
+test "ordinary reactions stand every operation, sums of zero included" {
+    let bars = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 1.5 0.; D = 2.5 0.; L = (DROI 1 A B) ET (DROI 1 C D); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 100. SECT 1.)) ET (BLOQ UX (A ET D)) ET (BLOQ UY L); R = RELA MAXI 1. 'UX' B - 1. 'UX' C; U = RESO (K ET R) ((FORC FX 10. B) ET (DEPI R 0.02)); Q = REAC R U; F = FORC FX 0.1 B; LM = MOTS FX;"
+    let got = numbers("$bars V = (Q / 3.) + (0.7 * F) - (Q / 3.) - (0.7 * F); MESS (EXTR V FX B) (MAXI (EXCO FX (RESU (Q / 3.)))) (EXTR ((SIN Q) - (SIN Q)) FX B) (EXTR (U - U) UX B); W = RESO K (FORC FX 10. B) (Q * 0.1 / 0.1); Z = W - U; MESS (EXTR W UX B) (EXTR Z UX B) (XTY Q (FORC FX 1. (B ET C)) LM LM) (EXTR ((REAC K W) - (REAC K U)) FX A);")
+    assert agree(got, [0.0, 0.0, 0.0, 0.0, 0.06, 0.0, 0.0, 0.0], 1.0e-14)
+}
+
+/// Three springs of 1000 held at both ends, the far one by `support`, and the
+/// reaction of that end under `big` at P2.
+priv fn sprung(support: str, big: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; P0 = 0. 0.; P1 = 1. 0.; P2 = 2. 0.; P3 = 3. 0.; L = (DROI 1 P0 P1) ET (DROI 1 P1 P2) ET (DROI 1 P2 P3); M = MODE L MECANIQUE ELASTIQUE BARR; MA = MATE M YOUN 1000. SECT 1.; BL = (BLOQ UY L) ET (BLOQ UX P0); K = (RIGI M MA) ET BL; B = $support; U = RESO (K ET B) (FORC FX $big P2); R = REAC B U; SM = FORC FX 0.01 P3; "
+}
+
+priv fn far_supports() -> Vec<str> { ["BLOQ UX P3", "BLOQ MAXI UX P3", "RELA 1. 'UX' P3"] }
+
+test "a small load next to reactions that cancel moves what it should" {
+    for support in far_supports() {
+        for big in ["250.", "1.E6", "1.E12", "1.E17"] {
+            for sum in ["((R * 0.1) - (R / 10.)) ET SM", "SM ET ((R / 10.) - (R * 0.1))", "(R * 0.7) - (R * 7. / 10.) + SM", "R ET SM - R"] {
+                let got = numbers("${sprung(support, big)} V = $sum; X = RESO K V; E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); X1 = TABLE; X1 . MODELE = M; X1 . CARACTERISTIQUES = MA; X1 . BLOCAGES_MECANIQUES = BL; X1 . CHARGEMENT = CHAR MECA V E; X1 . TEMPS_CALCULES = PROG 0. 1.; PASAPAS X1; W = X1 . DEPLACEMENTS . 1; MESS (EXTR V FX P3) (EXTR X UX P3) (EXTR W UX P3);")
+                assert agree(got, [0.01, 3.0e-5, 3.0e-5], 1.0e-12)
+            }
+        }
+        // A third computed by the script is not a third: 1e17 of it hides 0.01.
+        assert failure("${sprung(support, "1.E17")} V = ((R * (1. / 3.)) - (R / 3.)) ET SM;") == "VALEUR"
+        let near = numbers("${sprung(support, "250.")} V = ((R * (1. / 3.)) - (R / 3.)) ET SM; X = RESO K V; MESS (EXTR V FX P3) (EXTR X UX P3);")
+        assert agree(near, [0.01, 3.0e-5], 1.0e-10)
+    }
+}
+
+test "a second solve gives back the small load it carries, or nothing" {
+    for support in far_supports() {
+        for big in ["250.", "1.E6", "1.E17"] {
+            // The reaction and the small load go through one more solve, at one end.
+            for load in ["(FORC FX 1. P3) ET R", "R ET (FORC FX 1. P3)"] {
+                let got = numbers("${sprung(support, big)} H = BLOQ UX P3; Y = RESO (K ET H) ($load); Z = (REAC H Y) + R; X = RESO K Z; MESS (EXTR Z FX P3) (EXTR X UX P3);")
+                assert agree(got, [-1.0, -0.003], 1.0e-9)
+            }
+        }
+    }
+    // The large load and the small one on two nodes: told, or refused.
+    let deck = "H = BLOQ UX P3; Y = RESO (K ET H) ((FORC FX 1.E12 P2) ET (FORC FX -3. P1)); Z = (REAC H Y) - R; MESS (EXTR Z FX P3);"
+    for support in far_supports() {
+        let got = numbers("${sprung(support, "1.E12")} $deck")
+        assert got.is_empty() || agree(got, [1.0], 1.0e-6)
+        assert agree(numbers("${sprung(support, "1.E3")} ${deck.replace("1.E12", "1.E3")}"), [1.0], 1.0e-9)
+    }
+}
+
+test "PASAPAS tells how far its results are known" {
+    // The reaction at P3 is 2/3 of the load at P2 and the 10 on P3, 2E17 as a real.
+    let steps = "SP = B ET BL; E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); X1 = TABLE; X1 . MODELE = M; X1 . CARACTERISTIQUES = MA; X1 . BLOCAGES_MECANIQUES = SP; X1 . CHARGEMENT = CHAR MECA (LD ET (FORC FX 10. P3)) E; X1 . TEMPS_CALCULES = PROG 0. 1.; PASAPAS X1; R1 = X1 . REACTIONS . 1;"
+    for far in ["3.E17", "3.E3"] {
+        let deck = "${sprung("BLOQ UX P3", far)} LD = FORC FX $far P2; $steps G2 = FORC FX ${far.replace("3.", "2.")} P3;"
+        for use in ["Z = (R1 + G2) + SM; MESS (EXTR Z FX P3);", "Z = SM ET R1 ET G2; MESS (EXTR Z FX P3);", "X = RESO K (R1 ET G2 ET (FORC FX 0.01 P2)); Z = X; MESS ((EXTR Z UX P3) / 3. * 1000.);"] {
+            if far == "3.E17" { assert failure("$deck $use") == "VALEUR" } else {
+                let got = numbers("$deck $use")
+                assert agree(got, [if use.contains("RESO") { -10.0 + 0.02 / 3.0 } else { -9.99 }], 1.0e-9)
+            }
+        }
+    }
+}
+
+test "one-sided relations, doubled stops and contradictions" {
+    let bars = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 1.5 0.; D1 = 2.5 0.; L = (DROI 1 A B) ET (DROI 1 C D1); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 100. SECT 1.)) ET (BLOQ UX (A ET D1)) ET (BLOQ UY L);"
+    // ux(B) - ux(C) <= 0.02 between two bars of stiffness 100, 10 pushed on B.
+    for relation in ["MAXI 1. 'UX' B - 1. 'UX' C", "MINI 1. 'UX' C - 1. 'UX' B"] {
+        let gap = if relation.starts_with("MAXI") { "0.02" } else { "-0.02" }
+        let got = numbers("$bars R = RELA $relation; U = RESO (K ET R) ((FORC FX 10. B) ET (DEPI R $gap)); Q = REAC R U; MESS (EXTR U UX B) (EXTR U UX C) (EXTR Q FX B) (EXTR Q FX C); W = RESO (K ET R) ((FORC FX -10. B) ET (DEPI R $gap)); MESS (EXTR W UX B) (EXTR W UX C);")
+        assert agree(got, [0.06, 0.04, -4.0, 4.0, -0.1, 0.0], 1.0e-9)
+    }
+    // The tighter of two stops carries all.
+    let twice = numbers("$bars R = BLOQ MAXI UX B; S = BLOQ MAXI UX B; U = RESO (K ET R ET S ET S) ((FORC FX 10. B) ET (DEPI R 0.05) ET (DEPI S 0.03)); MESS (EXTR U UX B) (EXTR (REAC R U) FX B) (EXTR (REAC S U) FX B);")
+    assert agree(twice, [0.03, 0.0, -7.0], 1.0e-9)
+    // So does a plain blocking joined twice.
+    assert agree(numbers("$bars CL = BLOQ UX B; U = RESO (K ET CL ET CL) (FORC FX 10. B); MESS (EXTR (REAC CL U) FX B) (EXTR (REAC (CL ET CL) U) FX B);"), [-10.0, -10.0], 1.0e-12)
+    assert failure("$bars R = BLOQ MAXI UX B; S = BLOQ MINI UX B; U = RESO (K ET R ET S) ((DEPI R 0.) ET (DEPI S 1.));") == "VALEUR"
+    assert failure("$bars R = BLOQ MAXI UX A; U = RESO (K ET R) ((DEPI R -1.) ET (FORC FX 1. B));") == "VALEUR"
+    assert failure("$bars R = BLOQ MAXI MINI UX B;") == "VALEUR"
+    assert failure("$bars X = TABLE; X . MODELE = M; X . CARACTERISTIQUES = MATE M YOUN 100. SECT 1.; X . BLOCAGES_MECANIQUES = BLOQ MAXI UX B; X . TEMPS_CALCULES = PROG 0. 1.; PASAPAS X;") == "NON SUPPORTE"
+}
+
+/// The reaction `R` of 1e17 at P1 on a spring of 1000, and 0.01 beside it.
+priv fn laden(support: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; P0 = 0. 0.; P1 = 1. 0.; L = DROI 1 P0 P1; M = MODE L MECANIQUE ELASTIQUE BARR; MA = MATE M YOUN 1000. SECT 1.; BL = (BLOQ UY L) ET (BLOQ UX P0); K = (RIGI M MA) ET BL; B = $support; U = RESO (K ET B) (FORC FX 1.E17 P1); R = REAC B U; SM = FORC FX 0.01 P1; E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MA; TB . BLOCAGES_MECANIQUES = BL; TB . TEMPS_CALCULES = PROG 0. 1.;"
+}
+
+test "a decimal factor stays the decimal it writes, however few its bits" {
+    // The real next to 0.0009131 has few digits in base two, but is not it.
+    let same: Vec<(str, str)> = [("* 0.0009131", "* 9131. / 10000000."), ("/ 10000000. * 9131.", "* 9.131E-4"), ("* 0.3", "* 3. / 10."), ("* 0.0078126", "* 78126. / 10000000."), ("* (EXTR (PROG 5. 0.0009131) 2)", "/ 1.E7 * 9131.")]
+    for support in ["BLOQ UX P1", "BLOQ MAXI UX P1", "RELA 1. UX P1"] {
+        for (one, two) in same {
+            for sum in ["((R $one) - (R $two)) ET SM", "SM ET ((R $two) - (R $one))"] {
+                let got = numbers("${laden(support)} V = $sum; X = RESO K V; TB . CHARGEMENT = CHAR MECA V E; PASAPAS TB; G = TB . DEPLACEMENTS . 1; MESS (EXTR V FX P1) (EXTR X UX P1) (EXTR G UX P1);")
+                assert agree(got, [0.01, 1.0e-5, 1.0e-5], 1.0e-14)
+            }
+        }
+    }
+}
+
+test "PASAPAS keeps the decimals of its curves" {
+    for curve in ["(PROG 0. 1.) F (PROG 0. 0.0009131)", "(PROG 0. 1. 2.) F (PROG 0. 0.0009131 0.)"] {
+        let got = numbers("${laden("BLOQ UX P1")} EF = EVOL MANU T $curve; TB . CHARGEMENT = (CHAR MECA R EF) ET (CHAR MECA (R * -9131. / 10000000.) E) ET (CHAR MECA SM E); PASAPAS TB; G = TB . DEPLACEMENTS . 1; MESS (EXTR G UX P1);")
+        assert agree(got, [1.0e-5], 1.0e-14)
+    }
+}
+
+test "a computed factor is not a decimal, even when it prints like one" {
+    // 1. / 51. shows 15 digits or less, as 160 of the inverses below 2000 do.
+    for a in ["3.", "51.", "73.", "102.", "110."] {
+        assert failure("${laden("BLOQ UX P1")} V = ((R * (1. / $a)) - (R / $a)) ET SM;") == "VALEUR"
+        let got = numbers("${laden("BLOQ UX P1")} V = ((R * 1. / $a) - (R / $a)) ET SM; MESS (EXTR V FX P1);")
+        assert agree(got, [0.01], 1.0e-14)
+    }
+}
+
+/// Reactions of 1e17 at the ends P0 and P3 of a chain held at P1 and P2.
+priv fn ended() -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; P0 = 0. 0.; P1 = 1. 0.; P2 = 2. 0.; P3 = 3. 0.; L = (DROI 1 P0 P1) ET (DROI 1 P1 P2) ET (DROI 1 P2 P3); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 1000. SECT 1.)) ET (BLOQ UY L) ET (BLOQ UX P1) ET (BLOQ UX P2); AA = BLOQ UX P0; CC = BLOQ UX P3; U = RESO (K ET AA ET CC) ((FORC FX -1.E17 P0) ET (FORC FX -1.E17 P3)); A = REAC AA U; C = REAC CC U; F = FORC FX 1. P0;"
+}
+
+test "errors of separate reactions never cancel in a solution" {
+    let thirds: Vec<(str, str)> = [("(A * (1. / 3.))", "(C * (1. - (2. / 3.)))"), ("(A * (1. - (2. / 3.)))", "(C * (1. / 3.))"), ("(A * (2. / 6.))", "(C * ((2. / 3.) - (1. / 3.)))"), ("(A / 3.)", "(C * (1. / 3.))")]
+    // The stop closes under these loads: it couples the ends as the relation does.
+    for link in ["RELA 1. UX P0 + 1. UX P3", "RELA MAXI 1. UX P0 + 1. UX P3", "RELA -1. UX P3 - 1. UX P0"] {
+        for (a, c) in thirds {
+            for sum in ["$a ET $c ET F", "F ET $c ET $a"] {
+                let deck = "${ended()} H = $link; V = $sum;"
+                assert failure("$deck Y = RESO (K ET H) V;") == "VALEUR"
+                // Nor once the solution is used, alone or in a second RESO.
+                assert failure("$deck Y = RESO (K ET H) V; Z = Y + (Y * 0.1); W = RESO K (REAC H Y); MESS (EXTR Z UX P0);") == "VALEUR"
+            }
+        }
+        // Quotients of the reactions round nothing: 1 is shared by both ends.
+        for (a, c) in [("(A / 3.)", "(C * 2. / 6.)"), ("(A * 0.0009131)", "(C * 9131. / 10000000.)")] {
+            let got = numbers("${ended()} H = $link; V = $a ET F ET $c; Y = RESO (K ET H) V; Z = Y + (Y * 0.1); W = RESO K (V ET (REAC H Y)); MESS (EXTR Y UX P0) (EXTR Y UX P3) (EXTR Z UX P0) (EXTR W UX P0);")
+            assert agree(got, [0.0005, -0.0005, 0.00055, 0.0005], 1.0e-13)
+        }
+    }
+}
+
+test "PASAPAS refuses errors that bars would let cancel" {
+    let chain = "OPTI DIME 2 ELEM SEG2 MODE PLAN; P1 = 1. 0.; P2 = 2. 0.; P3 = 3. 0.; P4 = 4. 0.; L = (DROI 1 P1 P2) ET (DROI 1 P2 P3) ET (DROI 1 P3 P4); M = MODE L MECANIQUE ELASTIQUE BARR; MA = MATE M YOUN 1000. SECT 1.; BL = (BLOQ UY L) ET (BLOQ UX P1); K = (RIGI M MA) ET BL; AA = BLOQ UX P2; CC = BLOQ UX P3; U = RESO (K ET AA ET CC) ((FORC FX -1.E17 P2) ET (FORC FX 1.E17 P3)); A = REAC AA U; C = REAC CC U; E = EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.); TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MA; TB . BLOCAGES_MECANIQUES = BL; TB . TEMPS_CALCULES = PROG 0. 1.;"
+    for (a, c) in [("(1. / 3.)", "(1. - (2. / 3.))"), ("0.1", "0.1")] {
+        for at in ["P2", "P3", "P4"] {
+            assert failure("$chain TB . CHARGEMENT = (CHAR MECA (A * $a) E) ET (CHAR MECA (C * $c) E) ET (CHAR MECA (FORC FX 1. $at) E); PASAPAS TB;") == "VALEUR"
+        }
+    }
+    let got = numbers("$chain TB . CHARGEMENT = (CHAR MECA (A * 1.E-13) E) ET (CHAR MECA (C * 1.E-13) E) ET (CHAR MECA (FORC FX 1. P4) E); PASAPAS TB; G = TB . DEPLACEMENTS . 1; MESS (EXTR G UX P2);")
+    assert agree(got, [0.001], 1.0e-10)
+}
+
+test "products of reactions keep the decimal of a load" {
+    for order in orders() {
+        let got = numbers("${stretched(order)} LM = MOTS FX; ONE = FORC FX 1. (C ET D); TENTH = FORC FX 0.1 (C ET D); V = (PSCA T1 TENTH LM LM) * 10. - (PSCA (T1 + T2) ONE LM LM) + (PSCA T2 ONE LM LM); ONLY = (PSCA T1 (FORC FX 0.1 D) LM LM) * 10. - (PSCA T1 (FORC FX 1. D) LM LM); MESS (EXTR V SCAL C) (EXTR V SCAL D) (EXTR ONLY SCAL D);")
+        assert agree(got[3..6].to_vec(), [0.0, 0.0, 0.0], 0.0)
+    }
+}
+
+/// A bar held at A and driven or pulled at B, with what the tests below share.
+priv fn driven(young: str, then: str) -> str {
+    "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; M = MODE L MECANIQUE ELASTIQUE BARR; E = MATE M YOUN $young SECT 1.; H = (BLOQ UX A) ET (BLOQ UY L); K = (RIGI M E) ET H; EU = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); T = TABLE; T . MODELE = M; T . CARACTERISTIQUES = E; T . TEMPS_CALCULES = PROG 0. 1.; $then"
+}
+
+/// Whether the script is refused for want of digits.
+priv fn unknown(src: str) -> bool {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            false
+        } catch { fault.Fault { msg, .. } => msg.contains("precision insuffisante") }
+    }
+}
+
+test "an imposed value that rounding blurred is never told as a force" {
+    // 2.1E7 N/m and 0.001 m: rounding D moves the reaction by as much as its value.
+    let loads = "(FORC FX 21000. B) ET (FORC FX 0.0005 B)"
+    let blurred = "(1000000.001 - 1000000.)"
+    for support in ["BLOQ UX B", "BLOQ MAXI UX B", "BLOQ MINI UX B", "RELA 1. UX B", "RELA MAXI 1. UX B"] {
+        let solved = "Q = $support; U = RESO (K ET Q) ((DEPI Q D) ET $loads); MESS (EXTR (REAC Q U) FX B);"
+        assert unknown(driven("2.1E7", "D = $blurred; $solved"))
+        let pull: f64 = if support.contains("MINI") { 0.0 } else { -0.0005 }
+        assert agree(numbers(driven("2.1E7", "D = 0.001; $solved")), [pull], 1.0e-9)
+    }
+    let stepped = "Q = BLOQ UX B; T . BLOCAGES_MECANIQUES = H ET Q; T . CHARGEMENT = (CHAR DIMP (DEPI Q D) EU) ET (CHAR MECA ($loads) EU); PASAPAS T; MESS (EXTR (T . REACTIONS . 1) FX B);"
+    assert unknown(driven("2.1E7", "D = $blurred; $stepped"))
+    assert agree(numbers(driven("2.1E7", "D = 0.001; $stepped")), [-0.0005], 1.0e-8)
+    // The factor of a relation counts as much as its value.
+    let weighed = "Q = RELA C UX B; U = RESO (K ET Q) ((DEPI Q 0.001) ET $loads); MESS (EXTR (REAC Q U) FX B);"
+    assert unknown(driven("2.1E7", "C = (1.E8 + 1.0000001) - 1.E8; $weighed"))
+    assert agree(numbers(driven("2.1E7", "C = 1.; $weighed")), [-0.0005], 1.0e-9)
+}
+
+test "one decimal imposed at both ends moves the bar without a force" {
+    for d in ["0.1", "-7.3", "1.E24"] {
+        assert agree(numbers(driven("2.1E11", "Q = BLOQ UX B; P = BLOQ UX A; U = RESO (K ET P ET Q) ((DEPI P $d) ET (DEPI Q $d)); MESS (EXTR (REAC Q U) FX B);").replace("H = (BLOQ UX A) ET (BLOQ UY L)", "H = BLOQ UY L")), [0.0], 0.0)
+    }
+}
+
+test "a small load beside a larger one still sets what an error may hide" {
+    // 0.1 is known to 2E-9 there, which moves the reaction by 2E-6 beside 0.01.
+    let solved = "Q = BLOQ UX B; U = RESO (K ET Q) ((DEPI Q D) ET (FORC FX 100. B) ET (FORC FX 0.01 B)); MESS (EXTR (REAC Q U) FX B);"
+    assert unknown(driven("1000.", "D = (1.E8 + 0.1) - 1.E8; $solved"))
+    assert agree(numbers(driven("1000.", "D = 0.1; $solved")), [-0.01], 1.0e-12)
+}
+
+test "the abscissa of a knot may be known to its rounding only" {
+    let big = "R = FORC FX 1.E17 B; S = FORC FX 0.01 B;"
+    let stepped = "$big E1 = EVOL MANU (PROG 0. X) (PROG 0. 1.); T . BLOCAGES_MECANIQUES = H; T . CHARGEMENT = (CHAR MECA R E1) ET (CHAR MECA (R * -1.) EU) ET (CHAR MECA S EU); PASAPAS T; MESS (EXTR (T . DEPLACEMENTS . 1) UX B);"
+    assert unknown(driven("1000.", "X = 1. + 1.E-16; $stepped"))
+    assert agree(numbers(driven("1000.", "X = 1.; $stepped")), [1.0e-5], 1.0e-15)
+    // Either end of a segment, or the last knot, where the curve stays level.
+    for (xs, ys) in [("0. X", "0. 1."), ("X 2.", "1. 2."), ("0. X 2.", "0. 1. 5.")] {
+        let read = "$big V = IPOL 1. (PROG $xs) (PROG $ys); F = ((R * V) - R) ET S; MESS (EXTR F FX B) (EXTR (RESO K F) UX B);"
+        assert unknown(driven("1000.", "X = 1. + 1.E-16; $read"))
+        assert agree(numbers(driven("1000.", "X = 1.; $read")), [0.01, 1.0e-5], 1.0e-15)
+    }
+    // So may its ordinate.
+    let read = "$big V = IPOL 1. (PROG 0. 1.) (PROG 0. Y); F = ((R * V) - R) ET S; MESS (EXTR F FX B);"
+    assert unknown(driven("1000.", "Y = 1. + 1.E-16; $read"))
+}
+
+test "a power of a rounded exponent is no more known than it" {
+    let read = "R = FORC FX 1.E17 B; F = ((R * (2. ** X)) - (R * 4.)) ET (FORC FX 0.01 B); MESS (EXTR F FX B);"
+    assert unknown(driven("1000.", "X = 2. + 1.E-16; $read"))
+    assert agree(numbers(driven("1000.", "X = 2.; $read")), [0.01], 1.0e-15)
+}
+
+test "a property of a material must be known" {
+    assert unknown(driven("((1.E14 + 0.01) - 1.E14)", "MESS 1;"))
+}
+
+test "stops that merge keep what is not known of each, in any order" {
+    let bars = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 2. 0.; D = 3. 0.; L = (DROI 1 A B) ET (DROI 1 C D); M = MODE L MECANIQUE ELASTIQUE BARR; K = (RIGI M (MATE M YOUN 100. SECT 1.)) ET (BLOQ UX (A ET D)) ET (BLOQ UY L);"
+    // Rounded, 0.501 and 1.501 are the 0.5 and 1.5 of the other relation. A third stop
+    // sits behind them.
+    let senses: Vec<(str, f64)> = [("MAXI", 1.0), ("MINI", -1.0), ("", 1.0)]
+    for (sense, sign) in senses {
+        for (blurred, x, y) in [(false, "0.501", "1.5"), (true, "((1.E14 + 0.501) - 1.E14)", "1.5"), (true, "0.5", "((1.E14 + 1.501) - 1.E14)")] {
+            for joined in ["R ET S ET W", "S ET R ET W", "W ET S ET R"] {
+                let deck = "$bars R = RELA $sense 1. UX B + 0.5 UX C; S = RELA $sense 1. UX B + $x UX C; W = RELA $sense 1. UX B + 0.5 UX C; U = RESO (K ET $joined) ((FORC FX ${200.0 * sign} (B ET C)) ET (DEPI R ${1.5 * sign}) ET (DEPI S ($sign * $y)) ET (DEPI W ${1.5 * sign}));"
+                if blurred {
+                    assert unknown("$deck MESS (EXTR U UX B);")
+                } else if sense != "" {
+                    // The exact answer pushes on S alone.
+                    assert agree(numbers("$deck MESS (EXTR U UX B) (EXTR (REAC S U) FX B);"), [sign * 0.999200640127386, sign * -0.0799359872614], 1.0e-9)
+                }
+            }
+        }
+    }
+}
+
+/// `x`, with the digits that 1.E14 leaves it.
+priv fn blurred(x: str) -> str { "((1.E14 + $x) - 1.E14)" }
+
+test "imposed values that rounding blurred never flip a motion between supports" {
+    // Heat left from the start, or an opposite end, cancels the imposed temperature.
+    let heat = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.; L = DROI 1 A B; Z = DROI 1 B C; E = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); Q = BLOQ T A; R = BLOQ T C; TB = TABLE; TB . TEMPS_CALCULES = PROG 0. 1.; TB . TEMPERATURES = TABL;"
+    let go = "PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 1) T B);"
+    let alone = "$heat M = MODE L THERMIQUE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q;"
+    let both = "$heat M = MODE (L ET Z) THERMIQUE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q ET R; TB . TEMPERATURES . 0 = MANU CHPO (L ET Z) 1 T 0.;"
+    for start in ["MANU CHPO L 1 T 0.02001", "(MANU CHPO L 1 T 0.06003) * (1. / 3.)"] {
+        let from = "$alone TB . TEMPERATURES . 0 = $start; TB . CHARGEMENT = CHAR TIMP (DEPI Q XX) E; $go"
+        assert unknown(from.replace("XX", blurred("0.01")))
+        assert agree(numbers(from.replace("XX", "0.01")), [-0.000002], 1.0e-12)
+    }
+    let opposed = "$both TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR TIMP (DEPI R (-1. * YY)) E); $go"
+    assert unknown(opposed.replace("XX", blurred("0.01")).replace("YY", blurred("0.02")))
+    assert agree(numbers(opposed.replace("XX", "0.01").replace("YY", "0.02")), [-0.002], 1.0e-12)
+    // The same for a bar: opposite ends, a load, or a warm half.
+    let bar = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 2. 0.; L = (DROI 1 A B) ET (DROI 1 B C); M = MODE L MECANIQUE ELASTIQUE BARR; N = MATE M YOUN 1000. SECT 1. ALPH 1.E-3; P = BLOQ UX A; Q = BLOQ UX C; H = P ET Q ET (BLOQ UY L); E = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = N; TB . TEMPS_CALCULES = PROG 0. 1.; TB . BLOCAGES_MECANIQUES = H;"
+    let end = "PASAPAS TB; MESS (EXTR (TB . DEPLACEMENTS . 1) UX B);"
+    let solved = "MESS (EXTR U UX B);"
+    for hard in [true, false] {
+        let x = if hard { blurred("0.01") } else { "0.01" }
+        let y = if hard { blurred("0.02") } else { "0.02" }
+        let cases: Vec<(str, f64)> = [
+            ("TB . CHARGEMENT = (CHAR DIMP (DEPI Q $x) E) ET (CHAR DIMP (DEPI P (-1. * $y)) E); $end", -0.005),
+            ("TB . CHARGEMENT = (CHAR DIMP (DEPI Q $x) E) ET (CHAR MECA (FORC FX -12. B) E); $end", -0.001),
+            ("TB . CHARGEMENT = (CHAR DIMP (DEPI Q $x) E) ET (CHAR THER ((MANU CHPO (A ET B) 1 T -5.) ET (MANU CHPO C 1 T 14.)) E); $end", 0.00025),
+            ("U = RESO ((RIGI M N) ET H) ((DEPI Q $x) ET (DEPI P (-1. * $y))); $solved", -0.005),
+            ("U = RESO ((RIGI M N) ET H) ((DEPI Q $x) ET (FORC FX -12. B)); $solved", -0.001),
+            ("U = RESO ((RIGI M N) ET P ET (BLOQ UY L)) ((FORC FX $x B) ET (FORC FX (-1. * $y) C)); $solved", -0.00001),
+        ]
+        for (deck, want) in cases {
+            if hard { assert unknown("$bar $deck") } else { assert agree(numbers("$bar $deck"), [want], 1.0e-12) }
+        }
+    }
+}
+
+/// A script whose XX, YY and ZZ are 0.01, 0.02 and 0.03 blurred by 1.E14, or the reals
+/// that this leaves.
+priv fn hidden(x: str) -> str { x.replace("XX", blurred("0.01")).replace("YY", blurred("0.02")).replace("ZZ", blurred("0.03")) }
+priv fn shown(x: str) -> str { x.replace("XX", "0.015625").replace("YY", "0.015625").replace("ZZ", "0.03125") }
+
+test "an imposed temperature that rounding blurred is followed over many steps unless it meets another number" {
+    let heat = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.; L = (DROI 1 A B) ET (DROI 1 B C); M = MODE L THERMIQUE; Q = BLOQ T A; R = BLOQ T C; TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . TEMPERATURES = TABL; TB . TEMPS_CALCULES = PROG 0. 0.5 1. 1.5 2. 2.5 3. 3.5 4. 4.5 5.; E = EVOL MANU (PROG 0. 5.) (PROG 0. 5.); W = EVOL MANU (PROG 0. 2. 5.) (PROG 1. 0.3 -0.6); G = EVOL MANU (PROG 0. 2. 5.) (PROG 0. 0. 1.);"
+    let go = "PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 10) T B);"
+    let free = "TB . BLOCAGES_THERMIQUES = Q; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.;"
+    let warm = "TB . BLOCAGES_THERMIQUES = Q;"
+    let both = "TB . BLOCAGES_THERMIQUES = Q ET R; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.;"
+    for alone in [
+        "$free TB . CHARGEMENT = CHAR TIMP (DEPI Q XX) E;",
+        "$free TB . CHARGEMENT = CHAR TIMP (DEPI Q XX) W;",
+        "$free TB . CHARGEMENT = CHAR TIMP (DEPI Q 1.) (EVOL MANU (PROG 0. 5.) (PROG 0. XX));",
+        "$free TB . CHARGEMENT = CHAR FLUX (FLUX M C XX) E;",
+        "$free TB . CHARGEMENT = CHAR 'Q' (SOUR M XX L) E;",
+        "$warm TB . TEMPERATURES . 0 = MANU CHPO L 1 T XX;",
+        "$both TB . CHARGEMENT = CHAR TIMP (DEPI (Q ET R) XX) E;",
+        "$both TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR TIMP (DEPI R YY) E);",
+    ] {
+        let want = numbers("$heat ${shown(alone)} $go")
+        assert want.len() == 1
+        assert agree(numbers("$heat ${hidden(alone)} $go"), want, 1.0e-12)
+    }
+    for met in [
+        "$warm TB . TEMPERATURES . 0 = MANU CHPO L 1 T -0.05; TB . CHARGEMENT = CHAR TIMP (DEPI Q XX) G;",
+        "$warm TB . TEMPERATURES . 0 = MANU CHPO L 1 T (-1. * ZZ); TB . CHARGEMENT = CHAR TIMP (DEPI Q XX) E;",
+        "$both TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR TIMP (DEPI R (-1. * YY)) E);",
+        "$both TB . CHARGEMENT = CHAR TIMP ((DEPI Q XX) ET (DEPI R (-1. * YY))) E;",
+        "$both TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR TIMP (DEPI R -0.01) G);",
+        "$free TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR FLUX (FLUX M C -0.01) E);",
+        "$free TB . CHARGEMENT = (CHAR TIMP (DEPI Q XX) E) ET (CHAR 'Q' (SOUR M (-1. * YY) L) E);",
+    ] {
+        assert unknown("$heat ${hidden(met)} $go")
+        assert numbers("$heat ${met.replace("XX", "0.01").replace("YY", "0.02").replace("ZZ", "0.03")} $go").len() == 1
+    }
+}
+
+test "an imposed motion that rounding blurred is followed over many steps unless it meets another number" {
+    let bar = "OPTI DIME 2 ELEM SEG2 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 2. 0.; L = (DROI 1 A B) ET (DROI 1 B C); M = MODE L MECANIQUE ELASTIQUE BARR; P = BLOQ UX A; Q = BLOQ UX C; E = EVOL MANU (PROG 0. 5.) (PROG 0. 5.); TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M YOUN 500. SECT 1. ALPH 1.E-3; TB . TEMPS_CALCULES = PROG 0. 1. 2. 3. 4. 5.; TB . BLOCAGES_MECANIQUES = P ET Q ET (BLOQ UY L);"
+    let go = "PASAPAS TB; MESS (EXTR (TB . DEPLACEMENTS . 5) UX B);"
+    let x = blurred("0.01")
+    let alone: Vec<(str, f64)> = [
+        ("CHAR DIMP (DEPI Q $x) E", 0.0390625),
+        ("CHAR MECA (FORC FX $x B) E", 0.000078125),
+        ("CHAR THER ((MANU CHPO (A ET B) 1 T 0.) ET (MANU CHPO C 1 T $x)) E", -0.00001953125),
+    ]
+    for (load, want) in alone { assert agree(numbers("$bar TB . CHARGEMENT = $load; $go"), [want], 1.0e-12) }
+    for other in ["DIMP (DEPI P (-1. * ${blurred("0.012")}))", "MECA (FORC FX -5.1 B)", "THER ((MANU CHPO (A ET B) 1 T 0.) ET (MANU CHPO C 1 T 20.4))"] {
+        assert unknown("$bar TB . CHARGEMENT = (CHAR DIMP (DEPI Q $x) E) ET (CHAR $other E); $go")
+    }
+}
+
+test "blurred numbers of one load or field that meet are followed one by one" {
+    let heat = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; C = POIN 2.; D = POIN 3.; U = DROI 1 A B; V = DROI 1 B C; L = U ET V ET (DROI 1 C D); M = MODE L THERMIQUE; Q = BLOQ T A; R = BLOQ T D; TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q ET R; TB . TEMPERATURES = TABL; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.;"
+    // Ordinates of an imposed temperature: a short step cools what the last one warms.
+    let lone = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; M = MODE L THERMIQUE; Q = BLOQ T A; TB = TABLE; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q; TB . TEMPERATURES = TABL; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.; TB . TEMPS_CALCULES = PROG 0. 0.05; TB . CHARGEMENT = CHAR TIMP (DEPI Q 1.) (EVOL MANU (PROG 0. 0.05) (PROG XX YY)); PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 1) T B);"
+    assert unknown(hidden(lone))
+    assert agree(numbers(lone.replace("XX", "0.01").replace("YY", "0.02")), [-0.00255813953488372], 1.0e-12)
+    let met: Vec<(str, u64)> = [
+        // Ordinates of a source, that change its sign: refused at the last time only.
+        ("TB . TEMPS_CALCULES = PROG 0. 0.5 1. 1.5 2.; TB . CHARGEMENT = CHAR 'Q' (SOUR M 1. L) (EVOL MANU (PROG 0. 2.) (PROG (-1. * ZZ) XX));", 4),
+        // Nodes of one field, whose factor is known.
+        ("TB . TEMPS_CALCULES = PROG 0. 0.02 0.04 0.06; TB . CHARGEMENT = CHAR 'Q' ((SOUR M ZZ U) ET (SOUR M XX V)) (EVOL MANU (PROG 0. 0.05 1.) (PROG -1. 1. 0.5));", 3),
+        ("TB . TEMPS_CALCULES = PROG 0. 0.05 0.1 0.15 0.2 0.25 0.3; TB . CHARGEMENT = CHAR TIMP ((DEPI Q XX) ET (DEPI R ZZ)) (EVOL MANU (PROG 0. 0.3) (PROG 0. 1.));", 6),
+        ("TB . TEMPS_CALCULES = PROG 0. 1.; TB . TEMPERATURES . 0 = (MANU CHPO (A ET D) 1 T 0.) ET (MANU CHPO B 1 T (2. * ZZ)) ET (MANU CHPO C 1 T XX); TB . CHARGEMENT = CHAR TIMP (DEPI Q 0.) (EVOL MANU (PROG 0. 1.) (PROG 1. 1.));", 1),
+        // An abscissa.
+        ("TB . TEMPS_CALCULES = PROG 0. 0.02 0.04; TB . CHARGEMENT = CHAR TIMP (DEPI Q 1.) (EVOL MANU (PROG 0. ZZ 1.) (PROG 0. 1. 1.));", 2),
+    ]
+    for (load, last) in met {
+        let deck = "$heat $load PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . $last) T B);"
+        assert unknown(hidden(deck))
+        assert numbers(deck.replace("XX", "0.01").replace("YY", "0.02").replace("ZZ", "0.03")).len() == 1
+    }
+    // Numbers that push the same way tell the sign together.
+    for load in [
+        "CHAR TIMP (DEPI Q 1.) (EVOL MANU (PROG 0. 2. 5.) (PROG XX YY ZZ))",
+        "CHAR 'Q' ((SOUR M XX U) ET (SOUR M ZZ V)) (EVOL MANU (PROG 0. 5.) (PROG XX ZZ))",
+    ] {
+        let deck = "$heat TB . TEMPS_CALCULES = PROG 0. 0.5 1. 1.5 2. 2.5 3. 3.5 4. 4.5 5.; TB . CHARGEMENT = $load; PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 10) T B);"
+        assert agree(numbers(hidden(deck)), numbers(shown(deck)), 1.0e-12)
+    }
+}
+
+test "a transient with too many blurred numbers to follow is refused before they fill the memory" {
+    let heat = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; TB = TABLE; TB . TEMPERATURES = TABL;"
+    let put = "M = MODE L THERMIQUE; Q = BLOQ T A; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q;"
+    let go = "PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 1) T B);"
+    // One vector by node would take more than a gigabyte.
+    let fine = "$heat L = DROI 12000 A B; $put TB . TEMPS_CALCULES = PROG 0. 0.5 1.;"
+    for load in [
+        "TB . TEMPERATURES . 0 = MANU CHPO L 1 T XX;",
+        "TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.; TB . CHARGEMENT = CHAR 'Q' (SOUR M XX L) (EVOL MANU (PROG 0. 5.) (PROG 0. 5.));",
+    ] {
+        assert failure("$fine ${hidden(load)} $go") == "VALEUR"
+        assert numbers("$fine ${load.replace("XX", "0.01")} $go").len() == 1
+    }
+    // As many blurred knots as times: hundreds are followed, thousands are too many.
+    let sizes: Vec<(u64, bool)> = [(500, true), (3000, false)]
+    for (count, accepted) in sizes {
+        let (times, xs, ys, plain) = ("0.", "0.", blurred("0.01"), "0. $count.5")
+        for i in 1..=count {
+            times = "$times $i."
+            xs = "$xs ${blurred("$i.5")}"
+            ys = "$ys ${blurred("0.01")}"
+        }
+        let deck = "$heat L = DROI 1 A B; $put TB . TEMPS_CALCULES = PROG $times; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.; TB . CHARGEMENT = CHAR TIMP (DEPI Q 1.)"
+        let want = numbers("$deck (EVOL MANU (PROG $plain) (PROG 0.015625 0.015625)); $go")
+        assert want.len() == 1
+        let hard = "$deck (EVOL MANU (PROG $xs) (PROG $ys)); $go"
+        if accepted { assert agree(numbers(hard), want, 1.0e-6) } else { assert failure(hard) == "VALEUR" }
+    }
+}
+
+test "a load that acts nowhere or at no time costs nothing, however many blurred numbers it holds" {
+    let heat = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; TB = TABLE; TB . TEMPERATURES = TABL;"
+    let put = "M = MODE L THERMIQUE; Q = BLOQ T A; TB . MODELE = M; TB . CARACTERISTIQUES = MATE M K 1. RHO 1. 'C' 1.; TB . BLOCAGES_THERMIQUES = Q; TB . TEMPERATURES . 0 = MANU CHPO L 1 T 0.;"
+    let go = "PASAPAS TB; MESS (EXTR (TB . TEMPERATURES . 1) T B);"
+    // At no time: a zero factor on thousands of blurred nodes, its abscissae blurred or not.
+    let fine = "$heat L = DROI 2000 A B; $put TB . TEMPS_CALCULES = PROG 0. 1. 2.;"
+    let acting = "(CHAR TIMP (DEPI Q ${blurred("0.01")}) (EVOL MANU (PROG 0. 1. 2.) (PROG 0. 1. 2.)))"
+    for middle in ["1.", blurred("1.")] {
+        let idle = "(CHAR 'Q' (SOUR M ${blurred("0.01")} L) (EVOL MANU (PROG 0. $middle 2.) (PROG 0. 0. 0.)))"
+        for loads in ["$idle ET $acting", "$acting ET $idle"] {
+            assert agree(numbers("$fine TB . CHARGEMENT = $loads; $go"), [0.00717340810998128], 1.0e-12)
+        }
+    }
+    // Nowhere: a zero field under thousands of blurred knots.
+    let (times, xs, ys) = ("0.", "0.", blurred("0.01"))
+    for i in 1..=3000 {
+        times = "$times $i."
+        xs = "$xs ${blurred("$i.5")}"
+        ys = "$ys ${blurred("0.01")}"
+    }
+    let long = "$heat L = DROI 1 A B; $put TB . TEMPS_CALCULES = PROG $times;"
+    let warm = "(CHAR TIMP (DEPI Q ${blurred("0.01")}) (EVOL MANU (PROG 0. 3000.) (PROG 1. 1.)))"
+    let want = numbers("$long TB . CHARGEMENT = $warm; $go")
+    assert want.len() == 1
+    let none = "(CHAR 'Q' (SOUR M 0. L) (EVOL MANU (PROG $xs) (PROG $ys)))"
+    for loads in ["$none ET $warm", "$warm ET $none"] {
+        assert agree(numbers("$long TB . CHARGEMENT = $loads; $go"), want, 1.0e-12)
+    }
+}

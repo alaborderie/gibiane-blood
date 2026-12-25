@@ -1,0 +1,79 @@
+/// `gibiane-blood [--data-dir DIR] [--out-dir DIR] SCRIPT.dgibi`: runs a Gibiane
+/// script, which may read data files under the first directory and write files
+/// under the second only. With `--parse-only`, only checks its syntax, up to the
+/// `FIN;` that ends it.
+namespace app
+
+const VERSION: str = "0.1.0"
+const USAGE: str = "usage : gibiane-blood [--parse-only | [--data-dir REPERTOIRE] [--out-dir REPERTOIRE]] SCRIPT.dgibi | --version\n"
+
+/// Source text of a script: UTF-8, or Windows-1252 as older files often are.
+pub fn decode(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => std.text.from_windows_1252(bytes) }
+}
+
+/// Runs a script given as text. It can read no file.
+pub fn execute(source: str) needs { std.sys.Stdio } fails { fault.Fault } {
+    // Without a data directory nothing is read; the empty file system makes it so.
+    provide { std.sys.MemFs } { execute_in(source, .None)? }
+}
+
+/// Runs a script that may read data files under `data_dir`. It writes no file.
+pub fn execute_in(source: str, move data_dir: Option<str>) needs { std.sys.Stdio, std.sys.Fs } fails { fault.Fault } {
+    provide { std.tasks.Tasks.Deterministic } { execute_with(source, move data_dir, .None)? }
+}
+
+/// Runs a script that may read under `data_dir` and write under `out_dir`.
+pub fn execute_with(source: str, move data_dir: Option<str>, move out_dir: Option<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    let program = syntax.parse(source)?
+    let machine = run.Machine.new()
+    machine.data_dir = data_dir
+    machine.out_dir = out_dir
+    machine.run(program)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } { provide { std.tasks.PoolTasks } { command(std.os.args()) } }
+
+/// Exit status: 0 done, 1 error in the script, 2 wrong usage or unreadable file.
+pub fn command(move args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let parse_only = !args.is_empty() && args[0] == "--parse-only"
+    if parse_only { let _ = args.try_remove(0) }
+    let data_dir: Option<str> = .None
+    let out_dir: Option<str> = .None
+    while !parse_only && args.len() > 1 {
+        if args[0] == "--data-dir" && data_dir is .None {
+            let _ = args.try_remove(0)
+            data_dir = args.try_remove(0)
+        } else if args[0] == "--out-dir" && out_dir is .None {
+            let _ = args.try_remove(0)
+            out_dir = args.try_remove(0)
+        } else {
+            break
+        }
+    }
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    if args[0] == "--version" && !parse_only {
+        std.sys.Stdio.write_out("gibiane-blood $VERSION\n") catch { std.sys.IoError { .. } => return 2 }
+        return 0
+    }
+    let bytes = std.sys.Fs.read(args[0]) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("gibiane-blood : lecture impossible du fichier ${args[0]}")
+            return 2
+        },
+    }
+    try {
+        if parse_only { let _ = syntax.parse(decode(bytes))? } else { execute_with(decode(bytes), move data_dir, move out_dir)? }
+        0
+    } catch {
+        fault.Fault { kind, line, msg } => {
+            // On the listing, like the messages around it.
+            let text = fault.Fault { kind, line, msg }.render(args[0])
+            std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln(text) }
+            1
+        },
+    }
+}

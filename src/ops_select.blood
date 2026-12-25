@@ -1,0 +1,337 @@
+/// `UNIQ`, `ORIE` and `EXTR chpoint 'VALE'`: operators that pick or rearrange
+/// what an object already holds.
+namespace run
+
+/// `UNIQ`: the first occurrence of each item, in the order given. A mesh must be
+/// made of points; merged points (`ELIM`) count as one.
+pub fn Machine.unique(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    match a.any()? {
+        .Mesh(q) => {
+            for p in q.parts {
+                if p.shape != .Poi1 { fail a.error(.Unsupported, "doublons d'un maillage d'elements ${p.shape.name()} (POI1 seulement)") }
+            }
+            let out = mesh.empty(q.color)
+            let nodes = q.nodes(m.geo)
+            if !nodes.is_empty() { out.parts.push(mesh.Part { shape: .Poi1, conn: move nodes }) }
+            .Mesh(out)
+        },
+        .Ints(xs) => {
+            let seen: Set<i64> = Set.new()
+            let out: Vec<i64> = []
+            for x in xs { if seen.insert(x) { out.push(x) } }
+            .Ints(out)
+        },
+        .Words(xs) => {
+            let seen: Set<str> = Set.new()
+            let out: Vec<str> = []
+            for x in xs { if seen.insert(x.clone()) { out.push(x.clone()) } }
+            .Words(out)
+        },
+        // The tolerance under which Cast3M calls two reals equal is not known.
+        v => fail a.error(.Unsupported, "doublons d'un objet ${v.type_name()} (MAILLAGE de POI1, LISTENTI ou LISTMOTS)"),
+    }
+}
+
+/// Smallest cosine, between an element normal and the reference, that still tells
+/// which side the element shows.
+const EDGE_ON: f64 = 1.0e-10
+
+/// Length, relative to the size of an element, under which two of its nodes are
+/// one or a node is on a side, and under which (squared) its area is none.
+const FLAT: f64 = 1.0e-8
+
+/// Rounding left by sixteen operations on a coordinate, relative to its size.
+const ROUNDING: f64 = 3.6e-15
+
+const ZERO: mesh.Vec3 = mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+/// Largest coordinate in absolute value: a length that cannot underflow.
+fn largest(v: mesh.Vec3) -> f64 { std.f64.max(v.x.abs(), std.f64.max(v.y.abs(), v.z.abs())) }
+
+/// `f` applied axis by axis.
+fn each(a: mesh.Vec3, b: mesh.Vec3, f: fn(f64, f64) -> f64) -> mesh.Vec3 {
+    mesh.Vec3 { x: f(a.x, b.x), y: f(a.y, b.y), z: f(a.z, b.z) }
+}
+
+/// Every coordinate in absolute value.
+fn absolute(v: mesh.Vec3) -> mesh.Vec3 { mesh.Vec3 { x: v.x.abs(), y: v.y.abs(), z: v.z.abs() } }
+
+/// `p` seen from `origin`, `unit` being worth 1.
+fn local(p: mesh.Vec3, origin: mesh.Vec3, unit: f64) -> mesh.Vec3 {
+    let d = p.minus(origin)
+    mesh.Vec3 { x: d.x / unit, y: d.y / unit, z: d.z / unit }
+}
+
+/// `ORIE surface 'POINT' P` or `'DIRECTION' V`: turns over the elements whose
+/// normal points away from `P`, or against `V`.
+pub fn Machine.orient(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    let q = a.mesh()?
+    let option = a.opt_option() ?? ""
+    if !(option is "POIN" | "DIRE") { fail a.error(.Unsupported, "orientation sans 'POINT' ni 'DIRECTION'") }
+    if m.dimension()? != 3 { fail a.error(.Unsupported, "orientation de surfaces hors de la dimension 3") }
+    let given = m.geo.at(a.point()?)
+    if option == "DIRE" && !(largest(given) > 0.0) { fail a.error(.Value, "direction nulle") }
+    let out = mesh.empty(q.color)
+    for p in q.parts {
+        if p.shape.dim() != 2 { fail a.error(.Unsupported, "orientation d'elements ${p.shape.name()} (surfaces seulement)") }
+        let size = p.shape.size()
+        let layout = p.shape.layout()
+        let step: u64 = if p.shape.is_quadratic() { 2 } else { 1 }
+        let conn: Vec<u64> = []
+        for e in 0..p.count() {
+            let element = p.conn.slice(e * size, (e + 1) * size)
+            // Everything below reads the outline in one listing that does not
+            // depend on where, or which way round, the element lists it.
+            let (world, reversed) = canonical(element.map { id => m.geo.at(id) }, step)
+            // Measured from the middle of its bounding box, in units of its
+            // longest side: no product below depends on the scale of the mesh.
+            let low = world[0]
+            let high = world[0]
+            let held = ZERO
+            for x in world {
+                low = each(low, x) { u, v => std.f64.min(u, v) }
+                high = each(high, x) { u, v => std.f64.max(u, v) }
+                held = each(held, x) { u, v => std.f64.max(u, v.abs()) }
+            }
+            let extent = high.minus(low)
+            let origin = low.plus(extent.times(0.5))
+            let unit = largest(extent)
+            let nodes = world.map { x => local(x, origin, unit) }
+            let at: Vec<mesh.Vec3> = []
+            let corners: Vec<mesh.Vec3> = []
+            for k in 0..size {
+                let (i, j) = layout[k]
+                if i == j {
+                    at.push(nodes[k])
+                    corners.push(world[k])
+                }
+            }
+            let normal = facing(at)
+            if !(unit > 0.0) || degenerate(nodes, at, normal) { fail a.error(.Value, "element ${e + 1} : degenere (noeuds confondus, aire nulle, ou bord qui se touche ou se croise)") }
+            // The mean vector from the corners to the point is taken in mesh
+            // units, then measured in the longer of itself and the element:
+            // near the centre it stays tiny instead of being blown up, and a
+            // far point cannot overflow.
+            let away = given
+            if option == "POIN" {
+                away = ZERO
+                for k in 0..size {
+                    let (i, j) = layout[k]
+                    if i == j { away = away.plus(given.minus(world[k]).times(1.0 / at.len().to_f64())) }
+                }
+            }
+            let reach = if option == "POIN" { std.f64.max(unit, largest(away)) } else { largest(away) }
+            let toward = local(away, ZERO, reach)
+            let side = normal.dot(toward)
+            // What the coordinates themselves may round off decides no side.
+            // Rounding a corner tilts the plane: `side` moves with corner `k`
+            // by the cross product of the diagonal facing it and `toward`,
+            // axis by axis, in element sizes.
+            let noise = 0.0
+            let m = at.len()
+            for k in 0..m {
+                let gradient = at[(k + 1) % m].minus(at[(k + m - 1) % m]).cross(toward)
+                noise = noise + ROUNDING * absolute(gradient).dot(local(absolute(corners[k]), ZERO, unit))
+            }
+            // With a point, rounding also moves the vector that reaches it.
+            if option == "POIN" {
+                let lean = absolute(normal)
+                noise = noise + ROUNDING * (lean.dot(local(held, ZERO, reach)) + lean.dot(local(absolute(given), ZERO, reach)))
+            }
+            if !(side.abs() > EDGE_ON * normal.norm() * std.f64.max(toward.norm(), 1.0) + noise) {
+                fail a.error(.Value, "element ${e + 1} : cote indetermine (reference dans son plan)")
+            }
+            if (side > 0.0) != reversed {
+                conn.append_copy(element)
+            } else {
+                conn.append_copy(mesh.inverted(mesh.of_part(p.shape, move element)).parts[0].conn)
+            }
+        }
+        out.parts.push(mesh.Part { shape: p.shape, conn })
+    }
+    .Mesh(out)
+}
+
+/// The outline relisted from whichever corner, and whichever way round, reads
+/// first in coordinate order; true when that is the other way round. Corners
+/// stand every `step` nodes.
+priv fn canonical(outline: Vec<mesh.Vec3>, step: u64) -> (Vec<mesh.Vec3>, bool) {
+    let n = outline.len()
+    let best = outline.map { p => p }
+    let reversed = false
+    for way in 0..2 {
+        for corner in 0..(n / step) {
+            let start = corner * step
+            let listing = Vec.from_fn(n) { i => outline[if way == 0 { (start + i) % n } else { (start + n - i) % n }] }
+            if before(listing, best) {
+                best = move listing
+                reversed = way == 1
+            }
+        }
+    }
+    (best, reversed)
+}
+
+/// True when `a` reads before `b`, point by point, `x` then `y` then `z`.
+priv fn before(a: Vec<mesh.Vec3>, b: Vec<mesh.Vec3>) -> bool {
+    for i in 0..a.len() {
+        for axis in 0..3 {
+            if a[i].axis(axis) != b[i].axis(axis) { return a[i].axis(axis) < b[i].axis(axis) }
+        }
+    }
+    false
+}
+
+/// True when the corners span no area, or when the outline, taken through
+/// every node in turn, touches, retraces or crosses itself: two nodes that are
+/// one, a node on a side it does not end, two sides that cut each other. A
+/// re-entrant corner or a straight angle is allowed.
+priv fn degenerate(outline: Vec<mesh.Vec3>, corners: Vec<mesh.Vec3>, normal: mesh.Vec3) -> bool {
+    let size = 0.0
+    for p in corners { for q in corners { size = std.f64.max(size, q.minus(p).norm()) } }
+    if !(normal.norm() > FLAT * size * size) { return true }
+    let n = outline.len()
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if !(outline[j].minus(outline[i]).norm() > FLAT * size) { return true }
+        }
+    }
+    // Side `i` runs from node `i` to the next one.
+    for i in 0..n {
+        let a = outline[i]
+        let b = outline[(i + 1) % n]
+        for k in 0..n {
+            if k != i && k != (i + 1) % n && !(gap(outline[k], a, b) > FLAT * size) { return true }
+        }
+        for j in (i + 1)..n {
+            let c = outline[j]
+            let d = outline[(j + 1) % n]
+            // Neighbouring sides share a node and cannot cut each other.
+            if j == i + 1 || (i == 0 && j == n - 1) { continue }
+            if splits(a, b, c, d, normal) && splits(c, d, a, b, normal) { return true }
+        }
+    }
+    false
+}
+
+/// Distance from `p` to the segment `a b`, whose ends differ.
+priv fn gap(p: mesh.Vec3, a: mesh.Vec3, b: mesh.Vec3) -> f64 {
+    let along = b.minus(a)
+    let t = std.f64.min(std.f64.max(p.minus(a).dot(along) / along.dot(along), 0.0), 1.0)
+    p.minus(a.plus(along.times(t))).norm()
+}
+
+/// True when `c` and `d` stand on opposite sides of the line `a b`, seen along
+/// `normal`.
+priv fn splits(a: mesh.Vec3, b: mesh.Vec3, c: mesh.Vec3, d: mesh.Vec3, normal: mesh.Vec3) -> bool {
+    let along = b.minus(a)
+    let first = along.cross(c.minus(a)).dot(normal)
+    let second = along.cross(d.minus(a)).dot(normal)
+    // Signs, not their product, which underflows to zero.
+    (first < 0.0 && second > 0.0) || (first > 0.0 && second < 0.0)
+}
+
+/// Twice the vector area of a polygon (Newell), about the mean of its corners.
+priv fn facing(at: Vec<mesh.Vec3>) -> mesh.Vec3 {
+    let middle = ZERO
+    for p in at { middle = middle.plus(p.times(1.0 / at.len().to_f64())) }
+    let normal = ZERO
+    for i in 0..at.len() {
+        normal = normal.plus(at[i].minus(middle).cross(at[(i + 1) % at.len()].minus(middle)))
+    }
+    normal
+}
+
+/// `EXTR chpoint 'VALE' comp (GEO)`: the values of one component as a LISTREEL,
+/// in the order of the points of `GEO`, or else in the order the CHPOINT holds
+/// them. A point of `GEO` without the component gives 0.
+pub fn Machine.field_values(m: Machine, f: fem.NodalField, mut a: Args) -> Value fails { fault.Fault } {
+    let comp = a.word()?
+    if syntax.four(std.text.ascii_upper_str(comp)) == "NOID" { fail a.error(.Unsupported, "option 'NOID'") }
+    let support: Option<mesh.Mesh> = match a.opt_mesh() {
+        .Some(q) => .Some(q),
+        .None => match a.opt_point() { .Some(p) => .Some(mesh.of_part(.Poi1, [p])), .None => .None },
+    }
+    let held: Map<u64, algebra.Number> = Map.new()
+    let order: Vec<u64> = []
+    let found = false
+    for p in f.parts {
+        if p.comp != comp { continue }
+        found = true
+        for i in 0..p.nodes.len() {
+            let node = m.geo.rep(p.nodes[i])
+            if !held.contains(node) {
+                held.insert(node, p.number(i))
+                order.push(node)
+            }
+        }
+    }
+    if !found { fail a.error(.Value, "composante '$comp' absente du CHPOINT") }
+    if support is .Some(q) { order = q.nodes(m.geo) }
+    let out = algebra.Reals.new()
+    for node in order { out.push(held.lookup(node) ?? algebra.Number.of(0.0)) }
+    .Reals(out)
+}
+
+/// `POIN CHPOINT`: the points whose value passes the test, as a mesh of POI1.
+/// Only a CHPOINT of one component is read. `'ABS'` tests absolute values
+/// against the bounds as written.
+fn Machine.pick_values(mut m: Machine, mut a: Args, f: fem.NodalField) -> mesh.Mesh fails { fault.Fault } {
+    let absolute = a.flag("ABS")
+    if f.parts.len() > 1 { fail a.error(.Value, "CHPOINT a ${f.parts.len()} composantes : en extraire une avec EXCO") }
+    // A point merged by `ELIM` counts once, with its first value, as `EXTR` reads it.
+    let seen: Set<u64> = Set.new()
+    let nodes: Vec<u64> = []
+    let values: Vec<f64> = []
+    for p in f.parts {
+        for i in 0..p.nodes.len() {
+            let node = m.geo.rep(p.nodes[i])
+            if !seen.insert(node) { continue }
+            nodes.push(node)
+            values.push(if absolute { p.values[i].abs() } else { p.values[i] })
+        }
+    }
+    let .Some(word) = a.opt_option() else { fail a.error(.Type, "SUPE, EGSUPE, INFE, EGINFE, EGAL, DIFF, COMPRIS, MAXI ou MINI attendu") }
+    let kept: Vec<bool> = []
+    match word {
+        "SUPE" | "EGSU" => {
+            let x = a.bound()?
+            for v in values { kept.push(v > x || (word == "EGSU" && v == x)) }
+        },
+        "INFE" | "EGIN" => {
+            let x = a.bound()?
+            for v in values { kept.push(v < x || (word == "EGIN" && v == x)) }
+        },
+        "EGAL" | "DIFF" => {
+            let x = a.bound()?
+            let tol: f64 = match a.opt_real() {
+                .Some(t) => t,
+                .None => 0.0,
+            }
+            if !(tol >= 0.0 && tol.is_finite()) { fail a.error(.Value, "tolerance positive ou nulle attendue (valeur : $tol)") }
+            for v in values { kept.push(((v - x).abs() <= tol) == (word == "EGAL")) }
+        },
+        "COMP" => {
+            let first = a.bound()?
+            let second = a.bound()?
+            for v in values { kept.push(v >= std.f64.min(first, second) && v <= std.f64.max(first, second)) }
+        },
+        "MAXI" | "MINI" => {
+            // The extreme of `side * v` is the maximum, or the minimum.
+            let side: f64 = if word == "MAXI" { 1.0 } else { -1.0 }
+            let best: f64 = -std.f64.INFINITY
+            for v in values { best = std.f64.max(best, side * v) }
+            for v in values { kept.push(side * v == best) }
+        },
+        other => fail a.error(.Unsupported, "option '$other'"),
+    }
+    let chosen: Vec<u64> = []
+    for i in 0..nodes.len() { if kept[i] { chosen.push(nodes[i]) } }
+    if chosen.is_empty() { mesh.empty("DEFA") } else { mesh.of_part(.Poi1, move chosen) }
+}
+
+priv fn Args.bound(mut a: Args) -> f64 fails { fault.Fault } {
+    let x = a.real()?
+    if !x.is_finite() { fail a.error(.Value, "seuil non fini") }
+    x
+}

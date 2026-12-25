@@ -1,0 +1,23 @@
+* First two bending modes, simply supported beam.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+P2 = 4. 0. 0.;
+LI = DROI 40 P1 P2;
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'POUT';
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 0.3 'RHO' 7.8E3
+      'SECT' 1.E-2 'INRY' 8.3333333333E-6 'INRZ' 8.3333333333E-6
+      'TORS' 1.406E-5;
+RI1 = RIGI MO1 MA1;
+MS1 = MASS MO1 MA1;
+CL1 = BLOQ P1 'UY';
+CL2 = BLOQ P2 'UY';
+* Keep only bending in the XY plane
+CL3 = BLOQ LI 'UX' 'UZ' 'RX' 'RY';
+KT = RI1 ET CL1 ET CL2 ET CL3;
+TM = VIBR 'PROCHE' (PROG 1.) (LECT 2) KT MS1 'TBAS';
+FA = TM . 'MODES' . 1 . 'FREQUENCE';
+FB = TM . 'MODES' . 2 . 'FREQUENCE';
+MESS 'RESULT_FREQ_1' FA;
+MESS 'RESULT_FREQ_2' FB;
+FIN;

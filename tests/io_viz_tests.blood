@@ -1,0 +1,401 @@
+/// `SORT`, `DEFO`, `TRAC` and `DESS`, and the output directory they may write.
+namespace io_viz_tests
+
+/// Runs a script that may read and write under `dir`; what it prints, or its
+/// error line.
+priv fn play(dir: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, dir.clone(), dir.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// An empty directory of its own for one test.
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/io-viz/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "(absent)" }
+}
+
+priv fn files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let listed = try {
+        for e in std.sys.Fs.list(dir)? { names.push(e.name.clone()) }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert listed
+    names.sort()
+    names
+}
+
+priv fn count(haystack: str, needle: str) -> u64 { haystack.split(needle).len() - 1 }
+
+/// The text between `after` and `before`.
+priv fn between(all: str, after: str, before: str) -> str {
+    let parts = all.split(after)
+    if parts.len() < 2 { return "(absent)" }
+    let tail = parts[1].split(before)
+    tail[0].clone()
+}
+
+const PLANE: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 2. 0.; L = DROI 2 A B; S = L TRAN 1 (0. 1.); "
+const SOLID: str = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; L = DROI 1 A B; S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); "
+const SVG: str = "OPTI 'TRAC' 'SVG'; "
+const CURVE: str = "E = EVOL 'MANU' 'T' (PROG 0. 1. 2.) 'F' (PROG 0. 3. 1.); "
+
+test "nothing is written without --out-dir, and headless drawing still runs" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("headless")
+        let draw = "$PLANE $CURVE TRAC 'CACH' S; DESS E 'TITR' 't'; MESS 'fin';"
+        assert play(.None, draw) == "fin"
+        for mode in ["PSC", "X", "OPEN", "NONE"] { assert play(.Some(root.clone()), "OPTI 'TRAC' '$mode'; $draw") == "fin" }
+        assert play(.Some(root.clone()), "OPTI 'SORT' 'x'; $draw") == "fin"
+        assert files(root).is_empty()
+        let refused = " aucun repertoire de sortie autorise (option --out-dir REPERTOIRE)"
+        assert play(.None, "$SVG $PLANE TRAC S;") == "ENTREE-SORTIE SORTIE : ecriture de 'trace_001.svg' refusee,$refused"
+        assert play(.None, "$SVG $CURVE DESS E;") == "ENTREE-SORTIE SORTIE : ecriture de 'trace_001.svg' refusee,$refused"
+        assert play(.None, "$PLANE SORT 'VTK' S 'm';") == "ENTREE-SORTIE SORTIE : ecriture de 'm.vtk' refusee,$refused"
+        assert play(.None, "SORT 'CSV' (PROG 1.) 'v';") == "ENTREE-SORTIE SORTIE : ecriture de 'v.csv' refusee,$refused"
+        // Ignoring errors does not turn a refused output into a result.
+        assert play(.None, "OPTI ERRE IGNORE; SORT 'CSV' (PROG 1.) 'v'; MESS 'suite';").starts_with("ENTREE-SORTIE")
+    }
+}
+
+priv fn write_one(out: str, name: str) -> str needs { std.sys.Fs } { play(.Some(out.clone()), "SORT 'CSV' (PROG 1.) '$name';") }
+
+test "outputs stay inside --out-dir" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("confined")
+        let out = "$root/out"
+        let made = try {
+            std.sys.Fs.make_dir_all("$out/sub")?
+            std.sys.Fs.make_dir_all("$out/folder.csv")?
+            std.sys.Fs.make_dir_all("$root/elsewhere")?
+            std.sys.Fs.write("$root/victim.csv", b"keep\n")?
+            std.sys.Fs.write("$out/plain", b"keep\n")?
+            std.sys.Fs.symlink("../victim.csv", "$out/link.csv")?
+            std.sys.Fs.symlink("../absent.csv", "$out/dangling.csv")?
+            std.sys.Fs.symlink("../elsewhere", "$out/away")?
+            std.sys.Fs.symlink("sub", "$out/within")?
+            std.sys.Fs.link_os(std.path.OsPath.from_str("$root/victim.csv"), std.path.OsPath.from_str("$out/hard.csv"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        let before = files(out)
+        assert write_one(out, "../victim.csv") == "ENTREE-SORTIE SORTIE : '..' refuse dans le nom de fichier '../victim.csv'"
+        assert write_one(out, "sub/../../victim.csv").starts_with("ENTREE-SORTIE SORTIE : '..' refuse")
+        assert write_one(out, "/tmp/gibiane-absolu.csv").starts_with("ENTREE-SORTIE SORTIE : chemin absolu refuse")
+        for name in ["link.csv", "dangling.csv", "away/x.csv", "within/x.csv"] {
+            assert write_one(out, name) == "ENTREE-SORTIE SORTIE : lien symbolique refuse : '$name'"
+        }
+        assert write_one(out, "folder.csv") == "ENTREE-SORTIE SORTIE : la cible n'est pas un fichier ordinaire : 'folder.csv'"
+        assert write_one(out, "plain/x.csv") == "ENTREE-SORTIE SORTIE : composant qui n'est pas un repertoire : 'plain/x.csv'"
+        assert write_one(out, "nowhere/x.csv") == "ENTREE-SORTIE SORTIE : repertoire absent sous le repertoire de sortie : 'nowhere/x.csv'"
+        assert write_one(out, "hard.csv") == "ENTREE-SORTIE SORTIE : fichier a plusieurs liens physiques, refuse : 'hard.csv'"
+        assert write_one(out, "sub/") == "VALEUR SORTIE : 'sub/' ne nomme pas un fichier"
+        assert play(.Some(out.clone()), "OPTI 'SORT' 'sub/'; SORT 'CSV' (PROG 1.);") == "VALEUR SORTIE : 'sub/' ne nomme pas un fichier"
+        assert write_one(out, "a\tb.csv") == "VALEUR SORTIE : caractere de controle dans le nom de fichier"
+        assert play(.Some("$root/victim.csv"), "SORT 'CSV' (PROG 1.) 'v';").ends_with("n'est pas un repertoire")
+        assert play(.Some("$root/absent"), "SORT 'CSV' (PROG 1.) 'v';").starts_with("ENTREE-SORTIE")
+        // The same checks hold for a name from OPTI 'SORT' and for drawings.
+        assert play(.Some(out.clone()), "OPTI 'SORT' '../x'; $SVG $CURVE DESS E;").starts_with("ENTREE-SORTIE SORTIE : '..' refuse")
+        assert play(.Some(out.clone()), "OPTI 'SORT' 'away/x'; $SVG $CURVE DESS E;") == "ENTREE-SORTIE SORTIE : lien symbolique refuse : 'away/x_001.svg'"
+
+        assert files(out) == before
+        assert files("$out/sub").is_empty()
+        assert files("$root/elsewhere").is_empty()
+        assert files(root) == ["elsewhere", "out", "victim.csv"]
+        assert text("$root/victim.csv") == "keep\n"
+
+        // An ordinary file is replaced, and no temporary file stays.
+        assert write_one(out, "sub/./v") == ""
+        assert write_one(out, "sub//v.csv") == ""
+        assert text("$out/sub/v.csv") == "1.0\n"
+        assert files("$out/sub") == ["v.csv"]
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT 'VTK' writes a 2D mesh with its point and cell data" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("vtk2d")
+        let u = "U = MANU 'CHPO' S 2 'UX' 0.5 'UY' -2.; M = MODE S 'MECANIQUE' 'ELASTIQUE'; C = MATE M 'YOUN' 210. 'NU' 0.25; "
+        assert play(.Some(root.clone()), "TITR 'essai'; OPTI 'SORT' 'plan'; $PLANE $u SORT 'VTK' S U C 'FORM';") == ""
+        let vtk = text("$root/plan.vtk")
+        assert vtk.starts_with("# vtk DataFile Version 3.0\nessai\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 6 double\n0.0 0.0 0.0\n")
+        assert vtk.contains("\nCELLS 2 10\n4 0 1 2 3\n4 1 4 5 2\nCELL_TYPES 2\n9\n9\nPOINT_DATA 6\nSCALARS UX double 1\nLOOKUP_TABLE default\n0.5\n0.5\n0.5\n0.5\n0.5\n0.5\nSCALARS UY double 1\n")
+        assert vtk.contains("\nCELL_DATA 2\nSCALARS YOUN double 1\nLOOKUP_TABLE default\n210.0\n210.0\nSCALARS NU double 1\nLOOKUP_TABLE default\n0.25\n0.25\n")
+        // The same script writes the same bytes.
+        assert play(.Some(root.clone()), "TITR 'essai'; OPTI 'SORT' 'plan.vtk'; $PLANE $u SORT 'VTK' S U C;") == ""
+        assert text("$root/plan.vtk") == vtk
+        assert files(root) == ["plan.vtk"]
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT 'VTK' orders the nodes of each element the way VTK does" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("vtk-shapes")
+        let lines = "OPTI DIME 2 ELEM SEG3; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; SORT 'VTK' L 'seg3'; OPTI ELEM SEG2; SORT 'VTK' (DROI 2 A B) 'seg2';"
+        assert play(.Some(root.clone()), lines) == ""
+        assert text("$root/seg3.vtk").ends_with("POINTS 3 double\n0.0 0.0 0.0\n0.5 0.0 0.0\n1.0 0.0 0.0\nCELLS 1 4\n3 0 2 1\nCELL_TYPES 1\n21\n")
+        assert text("$root/seg2.vtk").ends_with("CELLS 2 6\n2 0 1\n2 1 2\nCELL_TYPES 2\n3\n3\n")
+        assert play(.Some(root.clone()), "$SOLID SORT 'VTK' V 'cube';") == ""
+        assert text("$root/cube.vtk").ends_with("CELLS 1 9\n8 0 1 2 3 4 5 6 7\nCELL_TYPES 1\n12\n")
+        // A wedge turns its triangles the other way round in VTK.
+        let wedge = "OPTI DIME 3 ELEM CUB8; W = MANU 'PRI6' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.) (1. 0. 1.) (0. 1. 1.); SORT 'VTK' W 'w';"
+        assert play(.Some(root.clone()), wedge) == ""
+        assert text("$root/w.vtk").ends_with("CELLS 1 7\n6 0 2 1 3 5 4\nCELL_TYPES 1\n13\n")
+        let rest = "OPTI DIME 3; T = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); P = MANU 'POI1' (2. 2. 2.); SORT 'VTK' (P ET T) 't';"
+        assert play(.Some(root.clone()), rest) == ""
+        assert text("$root/t.vtk").ends_with("CELLS 2 7\n1 0\n4 1 2 3 4\nCELL_TYPES 2\n1\n10\n")
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT 'VTK' counts points merged by ELIM once, and refuses what it cannot write" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("vtk-elim")
+        let joined = "OPTI DIME 2 ELEM SEG2; L1 = DROI 1 (0. 0.) (1. 0.); L2 = DROI 1 (1. 0.) (2. 0.); L = L1 ET L2; ELIM 1.E-6 L; SORT 'VTK' L 'j';"
+        assert play(.Some(root.clone()), joined) == ""
+        assert text("$root/j.vtk").contains("POINTS 3 double\n")
+        assert text("$root/j.vtk").contains("CELLS 2 6\n2 0 1\n2 1 2\n")
+        assert play(.Some(root.clone()), "OPTI DIME 2; SORT 'VTK' (VIDE 'MAILLAGE') 'v';") == "VALEUR SORT : maillage vide"
+        assert play(.Some(root.clone()), "$PLANE SORT 'VTK' S;").starts_with("VALEUR SORT : nom de fichier absent")
+        assert play(.Some(root.clone()), "$PLANE SORT 'VTK' 'v';").starts_with("TYPE SORT : un MAILLAGE attendu")
+        assert play(.Some(root.clone()), "$PLANE SORT 'MED' S;").starts_with("NON SUPPORTE SORT : format 'MED'")
+        let far = "$PLANE U = MANU 'CHPO' (DROI 1 (5. 5.) (6. 5.)) 1 'UX' 1.; SORT 'VTK' S U 'f';"
+        assert play(.Some(root.clone()), far) == "VALEUR SORT : le CHPOINT n'a aucun noeud du maillage"
+        assert files(root) == ["j.vtk"]
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT 'CSV' and 'EXCE' read back with LIRE 'CSV'" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("csv")
+        let same = "X = EXTR (T . 1) 1; Y = EXTR (T . 2) 1;"
+        let lists = "P = PROG 0.1 -2.5E-300 1.7976931348623157E308; Q = PROG 3. 4. 5.;"
+        let check = "MESS (MAXI (ABS (P - (T . 1)))) (MAXI (ABS (Q - (T . 2)))) (DIME T);"
+        let exact = "0.00000000000000E+00 0.00000000000000E+00 2"
+        assert play(.Some(root.clone()), "$lists SORT 'CSV' P Q 'l'; T = LIRE 'CSV' 'l.csv'; $check") == exact
+        assert text("$root/l.csv") == "0.1;3.0\n-2.5e-300;4.0\n1.7976931348623157e308;5.0\n"
+        assert play(.Some(root.clone()), "$lists SORT 'EXCE' T 'no';").starts_with("TYPE SORT")
+        assert play(.Some(root.clone()), "$lists SORT 'CSV' P Q 'SEPA' ',' 'c.txt'; T = LIRE 'CSV' 'c.txt' 'SEPA' ','; $check") == exact
+        assert play(.Some(root.clone()), "$lists SORT 'CSV' P Q 'l'; T = LIRE 'CSV' 'l.csv'; OPTI 'SORT' 'again'; SORT 'EXCE' T 'SEPA' ' '; T = LIRE 'CSV' 'again.csv' 'SEPA' ' '; $check") == exact
+        let back = "$CURVE SORT 'CSV' E 'e'; T = LIRE 'CSV' 'e.csv' 'DEBU' 2; MESS (MAXI (ABS ((EXTR E 'ABSC') - (T . 1)))) (MAXI (ABS ((EXTR E 'ORDO') - (T . 2))));"
+        assert play(.Some(root.clone()), back) == "0.00000000000000E+00 0.00000000000000E+00"
+        assert text("$root/e.csv") == "T;F\n0.0;0.0\n1.0;3.0\n2.0;1.0\n"
+        assert play(.Some(root.clone()), "SORT 'CSV' (EVOL 'MANU' 'a;b' (PROG 1.) 'c' (PROG 2.)) 'h';") == ""
+        assert text("$root/h.csv") == "a_b;c\n1.0;2.0\n"
+        assert play(.Some(root.clone()), "SORT 'CSV' (PROG 1. 2.) (PROG 1.) 'u';").starts_with("VALEUR SORT : LISTREEL de longueurs differentes")
+        assert play(.Some(root.clone()), "SORT 'CSV' (PROG) 'u';") == "VALEUR SORT : aucune valeur a ecrire"
+        assert play(.Some(root.clone()), "$CURVE SORT 'CSV' (E ET E) 'u';").starts_with("NON SUPPORTE SORT : EVOLUTIO a 2 courbes")
+        assert play(.Some(root.clone()), "T = TABL; T . 1 = PROG 1.; T . 3 = PROG 2.; SORT 'CSV' T 'u';").starts_with("VALEUR SORT : TABLE de LISTREEL")
+        assert play(.Some(root.clone()), "SORT 'CSV' (PROG 1.) 'SEPA' 'e' 'u';").starts_with("VALEUR SORT : separateur 'e' ambigu")
+        assert !files(root).contains("u.csv")
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT takes only the full spelling of an option, any other word is the file name" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("options")
+        let out: Option<str> = .Some(root.clone())
+        let mesh = "OPTI DIME 2 ELEM SEG2; OPTI 'SORT' 'prior'; L = DROI 1 (0. 0.) (1. 0.); "
+        for name in ["formation", "binary", "separate", "form.vtk", "form.", "formates"] {
+            assert play(out, "$mesh SORT 'VTK' L '$name';") == ""
+        }
+        assert files(root) == ["binary.vtk", "form.", "form.vtk", "formates.vtk", "formation.vtk", "separate.vtk"]
+        // An option leaves the OPTI 'SORT' name in force.
+        for option in ["FORM", "FORMATE", "form", "Formate"] { assert play(out, "$mesh SORT 'VTK' L '$option';") == "" }
+        assert text("$root/prior.vtk") == text("$root/formation.vtk")
+        for option in ["BINA", "BINAIRE", "binaire"] {
+            assert play(out, "$mesh SORT 'VTK' L '$option';").starts_with("NON SUPPORTE SORT : VTK binaire")
+        }
+        let list = "OPTI 'SORT' 'prior'; SORT 'CSV' (PROG 1.) (PROG 2.) "
+        for name in ["separate", "formation", "sepa.csv"] { assert play(out, "$list '$name';") == "" }
+        for name in ["separate.csv", "formation.csv", "sepa.csv"] { assert text("$root/$name") == "1.0;2.0\n" }
+        assert !files(root).contains("prior.csv")
+        for option in ["SEPA", "SEPARATEUR", "separateur"] {
+            assert play(out, "$list '$option' ',';") == ""
+            assert text("$root/prior.csv") == "1.0,2.0\n"
+        }
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "a name ending in '/' or '.' names a directory and overwrites nothing" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("directory-names")
+        let out: Option<str> = .Some(root.clone())
+        let made = try {
+            std.sys.Fs.make_dir_all("$root/a/b")?
+            std.sys.Fs.write("$root/safe.csv", b"keep\n")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        for name in ["safe.csv/.", "safe.csv/", "a/b/.", "a/b/./", ".", "./", "safe.csv/./."] {
+            let refused = "VALEUR SORTIE : '$name' ne nomme pas un fichier"
+            assert write_one(root, name) == refused
+            // No suffix or drawing number turns the name into that of a file.
+            assert play(out, "OPTI 'SORT' '$name'; SORT 'CSV' (PROG 1.);") == refused
+            assert play(out, "OPTI 'SORT' '$name'; $SVG $CURVE DESS E;") == refused
+            assert play(out, "OPTI 'SORT' '$name'; OPTI DIME 2 ELEM SEG2; SORT 'VTK' (DROI 1 (0. 0.) (1. 0.));") == refused
+        }
+        assert play(out, "OPTI 'SORT' 'a/..'; SORT 'CSV' (PROG 1.);").starts_with("ENTREE-SORTIE SORTIE : '..' refuse")
+        assert files(root) == ["a", "safe.csv"]
+        assert files("$root/a") == ["b"]
+        assert files("$root/a/b").is_empty()
+        assert text("$root/safe.csv") == "keep\n"
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "DEFO amplifies by the scale given, or to a tenth of the mesh" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("defo")
+        // Width 2; a largest displacement of 0.01 is drawn as 0.2 by default.
+        let u = "U = MANU 'CHPO' S 2 'UX' 0.01 'UY' 0.; "
+        let draw = "$SVG $PLANE $u OPTI 'SORT' 'auto'; TRAC ((DEFO S U 0.) ET (DEFO S U)); OPTI 'SORT' 'ten'; TRAC ((DEFO S U 0.) ET (DEFO S U 20 'ROUG'));"
+        assert play(.Some(root.clone()), draw) == ""
+        let auto = text("$root/auto_001.svg")
+        assert count(auto, "<polygon") == 4
+        assert count(auto, "stroke=\"#000000\"") == 4
+        let ten = text("$root/ten_002.svg")
+        assert count(ten, "stroke=\"#d62020\"") == 2
+        assert ten.replace("#d62020", "#000000") == auto
+        // A field of zeros draws the mesh where it is.
+        let still = "$SVG $PLANE U = MANU 'CHPO' S 2 'UX' 0. 'UY' 0.; D = DEFO S U; OPTI 'SORT' 'zero'; TRAC D; OPTI 'SORT' 'mesh'; TRAC S;"
+        assert play(.Some(root.clone()), still) == ""
+        assert text("$root/zero_001.svg") == text("$root/mesh_002.svg")
+        assert play(.None, "$PLANE U = MANU 'CHPO' S 1 'UX' 1.; D = DEFO S U;") == "VALEUR DEFO : composante de deplacement UY absente du CHPOINT au noeud 1"
+        assert play(.None, "$PLANE $u D = DEFO S U 1.E308; MESS 'ok';") == "ok"
+        assert play(.None, "$PLANE U = MANU 'CHPO' S 2 'UX' 10. 'UY' 0.; D = DEFO S U 1.E308;").starts_with("VALEUR DEFO : deformee non finie")
+        assert play(.None, "$PLANE $u LIST (DEFO S U);") == "DEFORME de 1 maillage(s)"
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "TRAC draws meshes and fields as SVG, one file per component" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac")
+        let out: Option<str> = .Some(root.clone())
+        assert play(out, "$SVG TITR 'a<b>&\"c'; OPTI 'SORT' 'p'; $PLANE TRAC S; TRAC 'CACH' S 'TITR' 'd & e';") == ""
+        let wire = text("$root/p_001.svg")
+        assert wire.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" ")
+        assert wire.ends_with("</svg>\n")
+        assert wire.contains(">a&lt;b&gt;&amp;&quot;c</text>")
+        assert count(wire, "<polygon") == 2 && count(wire, "fill=\"none\"") == 2
+        let hidden = text("$root/p_002.svg")
+        assert hidden.contains(">d &amp; e</text>")
+        assert count(hidden, "fill=\"#ffffff\" stroke") == 2
+        // A cube shows its six faces, two cubes their ten outer ones.
+        assert play(out, "$SVG $SOLID OPTI 'SORT' 'c'; TRAC V; TRAC 'CACH' (V ET (V PLUS (1. 0. 0.)));") == ""
+        assert count(text("$root/c_001.svg"), "<polygon") == 6
+        assert count(text("$root/c_002.svg"), "<polygon") == 12
+        let fields = "$SVG $PLANE U = MANU 'CHPO' S 2 'UX' 1. 'UY' 2.; OPTI 'SORT' 'f'; TRAC U S; TRAC S (COOR 1 S);"
+        assert play(out, fields) == ""
+        assert between(text("$root/f_001.svg"), "font-size=\"14\">", "</text>") == "UX"
+        assert between(text("$root/f_002.svg"), "font-size=\"14\">", "</text>") == "UY"
+        // Two faces from x = 0 to 2: the middle of each takes its own colour.
+        let ramp = text("$root/f_003.svg")
+        assert ramp.contains("fill=\"rgb(0,255,255)\" stroke") && ramp.contains("fill=\"rgb(255,255,0)\" stroke")
+        assert ramp.contains(">2.00E+00</text>") && ramp.contains(">0.00E+00</text>")
+        assert play(out, "$SVG $PLANE TRAC S 'QUAL';") == "NON SUPPORTE TRAC : option 'QUAL'"
+        assert play(out, "$SVG $PLANE TRAC (VIDE 'MAILLAGE');") == "VALEUR TRAC : maillage vide, rien a dessiner"
+        assert files(root) == ["c_001.svg", "c_002.svg", "f_001.svg", "f_002.svg", "f_003.svg", "p_001.svg", "p_002.svg"]
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "DESS draws curves with escaped titles" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("dess")
+        let draw = "$SVG $CURVE DESS E 'TITR' 'x<y' 'TITX' 'a&b' 'TITY' '\"q\"'; DESS (E ET E);"
+        assert play(.Some(root.clone()), draw) == ""
+        let one = text("$root/trace_001.svg")
+        assert one.contains(">x&lt;y</text>") && one.contains(">a&amp;b</text>") && one.contains(">&quot;q&quot;</text>")
+        assert one.contains("<polyline points=\"100.00,520.00 430.00,50.00 760.00,363.33\"")
+        let two = text("$root/trace_002.svg")
+        assert count(two, "<polyline") == 2
+        assert two.contains(">T</text>") && two.contains(">F</text>")
+        assert play(.Some(root.clone()), "$SVG $CURVE DESS E 'LOGX';") == "NON SUPPORTE DESS : option 'LOGX'"
+        assert files(root) == ["trace_001.svg", "trace_002.svg"]
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "SORT never trims a quoted name into an option" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("blanks")
+        let start = "OPTI DIME 2 ELEM SEG2; L = DROI 1 (0. 0.) (1. 0.); OPTI 'SORT' 'prior';"
+        assert play(.Some(root.clone()), "$start SORT 'VTK' L;") == ""
+        let prior = text("$root/prior.vtk")
+        assert play(.Some(root.clone()), "$start L = DROI 2 (0. 0.) (1. 0.); SORT 'VTK' L ' FORM';") == ""
+        assert play(.Some(root.clone()), "$start L = DROI 3 (0. 0.) (1. 0.); SORT 'VTK' L 'FORM\t';") == "VALEUR SORTIE : caractere de controle dans le nom de fichier"
+        assert files(root) == [" FORM.vtk", "prior.vtk"]
+        assert text("$root/prior.vtk") == prior
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "a plot with no visible extent is drawn as a marker" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("markers")
+        let one = "E = EVOL 'MANU' 'T' (PROG 1.) 'F' (PROG 2.); DESS E;"
+        let same = "F = EVOL 'MANU' 'T' (PROG 1. 1. 1.) 'F' (PROG 2. 2. 2.); DESS F;"
+        // Beside a wide curve, a narrow one falls within a single pixel.
+        let narrow = "W = EVOL 'MANU' 'T' (PROG 0. 1000.) 'F' (PROG 0. 1000.); N = EVOL 'MANU' 'T' (PROG 1. 1.1) 'F' (PROG 2. 2.1); DESS (W ET N);"
+        let flat = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; M = MANU 'SEG2' A A; TRAC M; P = MANU 'POI1' A; TRAC P;"
+        assert play(.Some(root.clone()), "$SVG $one $same $narrow $flat") == ""
+        for name in ["trace_001.svg", "trace_002.svg"] {
+            let svg = text("$root/$name")
+            assert svg.contains("<circle cx=\"430.00\" cy=\"285.00\" r=\"3.50\" fill=\"#000000\"/>")
+            assert !svg.contains("<polyline")
+        }
+        let both = text("$root/trace_003.svg")
+        assert count(both, "<polyline") == 1 && count(both, "r=\"3.50\"") == 1
+        for name in ["trace_004.svg", "trace_005.svg"] {
+            let svg = text("$root/$name")
+            assert svg.contains("<circle cx=\"400.00\" cy=\"310.00\" r=\"3.00\"") && !svg.contains("<polyline")
+        }
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+priv fn status(move args: Vec<str>) -> u8 needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } { app.command(move args) }
+}
+
+test "the command takes --out-dir and --data-dir in either order" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("command")
+        let made = try {
+            std.sys.Fs.write("$root/s.dgibi", b"SORT 'CSV' (PROG 1.) 'v'; FIN;\n")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert status(["$root/s.dgibi"]) == 1
+        assert status(["--out-dir", root.clone(), "$root/s.dgibi"]) == 0
+        assert status(["--data-dir", root.clone(), "--out-dir", root.clone(), "$root/s.dgibi"]) == 0
+        assert status(["--out-dir", root.clone(), "--data-dir", root.clone(), "$root/s.dgibi"]) == 0
+        assert status(["--out-dir", root.clone()]) == 2
+        assert status(["--out-dir", root.clone(), "--out-dir", root.clone(), "$root/s.dgibi"]) == 2
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}

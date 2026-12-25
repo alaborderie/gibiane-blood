@@ -1,0 +1,85 @@
+namespace syntax_tests
+
+priv fn shown(src: str) -> str {
+    let out = ""
+    for l in syntax.tokenize(src) {
+        let word: str = match l.token {
+            .Int(v) => "$v",
+            .Real(v) => "${v.x}",
+            .Text(t) => "'$t'",
+            .Name(n) => n.clone(),
+            .Op(o) => o.symbol(),
+            .Open => "(",
+            .Close => ")",
+            .Dot => ".",
+            .Assign => "=",
+            .Semi => ";",
+            .Bad(m) => "!$m",
+        }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// The syntax error of a script, as `line: message`, or "" when it parses.
+priv fn refusal(src: str) -> str {
+    try {
+        let _ = syntax.parse(src)?
+        ""
+    } catch { fault.Fault { line, msg, .. } => "$line: $msg" }
+}
+
+test "numbers with E and D exponents" {
+    assert shown("a = 1.E-6 1.D-6 2.5d3 .5 7 1E3;") == "A = 1e-6 1e-6 2500.0 0.5 7 1000.0 ;"
+}
+
+test "a glued sign after a blank belongs to the number" {
+    assert shown("PROG 1. -2.;") == "PROG 1.0 -2.0 ;"
+    assert shown("a - 1;") == "A - 1 ;"
+    assert shown("a-1;") == "A - 1 ;"
+    assert shown("(-1.);") == "( -1.0 ) ;"
+}
+
+test "comments, case, separators and quotes" {
+    assert shown("* titre ; 'x\nOpti dime 2;\n   * autre\nb = 'l''axe';") == "OPTI DIME 2 ; B = 'l'axe' ;"
+    assert shown("a = 2\n* au milieu\n * 3;") == "A = 2 * 3 ;"
+}
+
+test "power, comparisons and table dots" {
+    assert shown("a**2 <EG b >= c;") == "A ** 2 <= B >= C ;"
+    assert shown("t.1 . x;") == "T . 1 . X ;"
+}
+
+test "structure errors carry their line" {
+    assert refusal("a = 1;\nSI VRAI;\nb = 2;\n").contains("2: FINSI manquant")
+    assert refusal("REPETER B 3;\na = 1;").contains("FIN B manquant")
+    assert refusal("a = (1 + 2;").contains("parenthese fermante")
+    assert refusal("a = 1 + ;").contains("expression incomplete")
+    assert refusal("a = 1").contains("point-virgule")
+    assert refusal("a = 'abc;\n").contains("non terminee")
+    assert refusal("FINSI;").contains("FINSI sans SI")
+    assert refusal("a = 1;\nFIN;\nn'importe quoi (").is_empty()
+}
+
+test "deep nesting is refused, not a stack overflow" {
+    let src = "a = ${std.text.repeat("(", 5000)}1${std.text.repeat(")", 5000)};"
+    assert refusal(src).contains("imbrication")
+}
+
+test "a block cannot be closed across an inner block, and both are named" {
+    assert refusal("SI VRAI;\nREPETER B 2;\nFINSI;\nFIN B;\n") == "3: FINSI ne peut pas fermer le SI de la ligne 1 : le REPETER B de la ligne 2, ouvert a l'interieur, n'est pas ferme"
+    assert refusal("SI VRAI;\nREPETER B 2;\nSINON;\n").contains("3: SINON ne peut pas fermer le SI de la ligne 1")
+    assert refusal("REPETER B 2;\nSI VRAI;\nFIN B;\n") == "3: FIN B ne peut pas fermer le REPETER B de la ligne 1 : le SI de la ligne 2, ouvert a l'interieur, n'est pas ferme"
+    assert refusal("DEBP P;\nSI VRAI;\nFINP;\n").contains("3: FINPROC ne peut pas fermer le DEBPROC P de la ligne 1 : le SI de la ligne 2")
+    // Nothing of the kind is open: the plain message stays.
+    assert refusal("REPETER B 2;\nFINSI;\n").contains("2: FINSI sans SI correspondant")
+    assert refusal("SI VRAI;\nFIN B;\n").contains("2: FIN B ne ferme aucun bloc REPETER ouvert")
+    assert refusal("SI VRAI;\nFINP;\n").contains("2: FINPROC sans DEBPROC correspondant")
+}
+
+test "nested blocks still close in order, and jumps see only loops and procedures" {
+    assert refusal("REPETER B 2; SI VRAI; QUITTER B; SINON; ITERER; FINSI; FIN B;\nSI VRAI; SI FAUX; FINSI; FINSI;").is_empty()
+    assert refusal("SI VRAI;\nQUITTER;\nFINSI;").contains("2: QUITTER  en dehors")
+    assert refusal("REPETER B 1; FIN B;\nQUITTER B;").contains("2: QUITTER B en dehors")
+}

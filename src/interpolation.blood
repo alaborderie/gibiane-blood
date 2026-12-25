@@ -1,0 +1,282 @@
+/// Shape functions with their derivatives, and Gauss rules.
+namespace fem
+
+@derive(Copy)
+struct Gauss { r: f64, s: f64, t: f64, w: f64 }
+
+/// A value and its derivatives with respect to (r, s, t).
+@derive(Copy)
+pub struct Shaped {
+    pub v: f64
+    pub d: mesh.Vec3
+}
+
+fn v3(x: f64, y: f64, z: f64) -> mesh.Vec3 { mesh.Vec3 { x, y, z } }
+
+fn Shaped.times(a: Shaped, b: Shaped) -> Shaped { Shaped { v: a.v * b.v, d: a.d.times(b.v).plus(b.d.times(a.v)) } }
+fn Shaped.plus(a: Shaped, b: Shaped) -> Shaped { Shaped { v: a.v + b.v, d: a.d.plus(b.d) } }
+
+/// `k * a + c`
+fn Shaped.linear(a: Shaped, k: f64, c: f64) -> Shaped { Shaped { v: k * a.v + c, d: a.d.times(k) } }
+
+/// Corner signs of the reference square, in connectivity order.
+const CORNER_R: [f64; 4] = [-1.0, 1.0, 1.0, -1.0]
+const CORNER_S: [f64; 4] = [-1.0, -1.0, 1.0, 1.0]
+
+/// Shape functions of every node at (r, s, t). Lines, quadrangles and cubes
+/// live on [-1, 1]; triangles and tetrahedra on the unit simplex; prisms on a
+/// unit triangle times [-1, 1].
+fn shapes(shape: mesh.Shape, p: Gauss) -> Vec<Shaped> {
+    let x: Vec<Shaped> = [Shaped { v: p.r, d: v3(1.0, 0.0, 0.0) }, Shaped { v: p.s, d: v3(0.0, 1.0, 0.0) }, Shaped { v: p.t, d: v3(0.0, 0.0, 1.0) }]
+    let one = Shaped { v: 1.0, d: v3(0.0, 0.0, 0.0) }
+    let base = shape.linear()
+    let quadratic = shape.is_quadratic()
+    let dim = shape.dim()
+    let simplex = base is .Tri3 | .Tet4 | .Pri6
+    // Barycentric coordinates of the triangle or of the tetrahedron.
+    let bary: Vec<Shaped> = []
+    if simplex {
+        let flat: u64 = if base == .Tet4 { 3 } else { 2 }
+        let first = one
+        for k in 0..flat { first = first.plus(x[k].linear(-1.0, 0.0)) }
+        bary.push(first)
+        for k in 0..flat { bary.push(x[k]) }
+    }
+    let out: Vec<Shaped> = []
+    for (i, j) in shape.layout() {
+        if base == .Poi1 {
+            out.push(one)
+        } else if base == .Pri6 {
+            let a = bary[i % 3]
+            let b = bary[j % 3]
+            let sign = if i < 3 { -1.0 } else { 1.0 }
+            let height = x[2].linear(0.5 * sign, 0.5)
+            let n = if !quadratic { a.times(height) } else if i == j {
+                a.times(height).times(a.linear(2.0, -2.0).plus(x[2].linear(sign, 0.0)))
+            } else if i % 3 == j % 3 {
+                a.times(x[2].times(x[2]).linear(-1.0, 1.0))
+            } else {
+                a.times(b).times(height).linear(4.0, 0.0)
+            }
+            out.push(n)
+        } else if simplex {
+            let n = if !quadratic { bary[i] } else if i == j { bary[i].times(bary[i].linear(2.0, -1.0)) } else { bary[i].times(bary[j]).linear(4.0, 0.0) }
+            out.push(n)
+        } else {
+            let n = one
+            let sum = one.linear(1.0 - dim.to_f64(), 0.0)
+            for k in 0..dim {
+                let sign = corner_sign(i, k)
+                if sign != corner_sign(j, k) {
+                    n = n.times(x[k].times(x[k]).linear(-1.0, 1.0))
+                } else {
+                    n = n.times(x[k].linear(0.5 * sign, 0.5))
+                    sum = sum.plus(x[k].linear(sign, 0.0))
+                }
+            }
+            out.push(if quadratic && i == j { n.times(sum) } else { n })
+        }
+    }
+    out
+}
+
+/// Coordinate `k` of a corner of the reference line, square or cube.
+priv fn corner_sign(corner: u64, k: u64) -> f64 {
+    match k {
+        0 => CORNER_R[corner % 4],
+        1 => CORNER_S[corner % 4],
+        _ => if corner < 4 { -1.0 } else { 1.0 },
+    }
+}
+
+const G2: f64 = 0.577_350_269_189_625_8
+const G3: f64 = 0.774_596_669_241_483_4
+
+/// `n` points on [-1, 1].
+priv fn on_line(n: u64) -> Vec<(f64, f64)> {
+    match n {
+        1 => [(0.0, 2.0)],
+        2 => [(-G2, 1.0), (G2, 1.0)],
+        4 => [(-0.861_136_311_594_052_6, 0.347_854_845_137_453_85), (-0.339_981_043_584_856_26, 0.652_145_154_862_546_1), (0.339_981_043_584_856_26, 0.652_145_154_862_546_1), (0.861_136_311_594_052_6, 0.347_854_845_137_453_85)],
+        _ => [(-G3, 5.0 / 9.0), (0.0, 8.0 / 9.0), (G3, 5.0 / 9.0)],
+    }
+}
+
+/// `n` points on the unit triangle: exact to degree 1, 2 and 4 for 1, 3 and 6 points.
+priv fn on_triangle(n: u64) -> Vec<Gauss> {
+    let orbits: Vec<(f64, f64)> = match n {
+        1 => return [Gauss { r: 1.0 / 3.0, s: 1.0 / 3.0, t: 0.0, w: 0.5 }],
+        3 => [(1.0 / 6.0, 1.0 / 6.0)],
+        _ => [(0.445_948_490_915_964_9, 0.111_690_794_839_005_73), (0.091_576_213_509_770_74, 0.054_975_871_827_660_93)],
+    }
+    let out: Vec<Gauss> = []
+    for (a, w) in orbits {
+        let b = 1.0 - 2.0 * a
+        for (r, s) in [(a, a), (b, a), (a, b)] { out.push(Gauss { r, s, t: 0.0, w }) }
+    }
+    out
+}
+
+priv fn on_box(dim: u64, n: u64) -> Vec<Gauss> {
+    let line = on_line(n)
+    let flat: Vec<(f64, f64)> = [(0.0, 1.0)]
+    let up = if dim > 2 { line.clone() } else { flat.clone() }
+    let across = if dim > 1 { line.clone() } else { move flat }
+    let out: Vec<Gauss> = []
+    for (t, wt) in up {
+        for (s, ws) in across {
+            for (r, wr) in line { out.push(Gauss { r, s, t, w: wr * ws * wt }) }
+        }
+    }
+    out
+}
+
+/// Integration points of an element for stiffness, strains and stresses.
+priv fn gauss(shape: mesh.Shape) -> Vec<Gauss> {
+    match shape {
+        .Poi1 => [],
+        .Seg2 => on_box(1, 1),
+        .Seg3 => on_box(1, 2),
+        .Tri3 => on_triangle(1),
+        .Tri6 => on_triangle(3),
+        .Qua4 => on_box(2, 2),
+        .Qua8 => on_box(2, 3),
+        .Cub8 => on_box(3, 2),
+        .Cu20 => on_box(3, 3),
+        .Tet4 => [Gauss { r: 0.25, s: 0.25, t: 0.25, w: 1.0 / 6.0 }],
+        .Te10 => {
+            let a: f64 = 0.138_196_601_125_010_5
+            let b = 1.0 - 3.0 * a
+            let out: Vec<Gauss> = []
+            for (r, s, t) in [(a, a, a), (b, a, a), (a, b, a), (a, a, b)] { out.push(Gauss { r, s, t, w: 1.0 / 24.0 }) }
+            out
+        },
+        .Pri6 | .Pr15 => {
+            let out: Vec<Gauss> = []
+            for (t, w) in on_line(if shape == .Pri6 { 2 } else { 3 }) {
+                for p in on_triangle(if shape == .Pri6 { 3 } else { 6 }) { out.push(Gauss { r: p.r, s: p.s, t, w: p.w * w }) }
+            }
+            out
+        },
+    }
+}
+
+/// 14 points on the unit tetrahedron, exact to degree 5 (Walkington).
+priv fn on_tetrahedron() -> Vec<Gauss> {
+    let out: Vec<Gauss> = []
+    let orbits: Vec<(f64, f64)> = [(0.310_885_919_263_300_6, 0.018_781_320_953_002_64), (0.092_735_250_310_891_23, 0.012_248_840_519_393_66)]
+    for (a, w) in orbits {
+        let b = 1.0 - 3.0 * a
+        for (r, s, t) in [(a, a, a), (b, a, a), (a, b, a), (a, a, b)] { out.push(Gauss { r, s, t, w }) }
+    }
+    let a: f64 = 0.045_503_704_125_649_65
+    let b = 0.5 - a
+    for (r, s, t) in [(a, a, b), (a, b, a), (b, a, a), (a, b, b), (b, a, b), (b, b, a)] { out.push(Gauss { r, s, t, w: 0.007_091_003_462_846_911 }) }
+    out
+}
+
+/// Points that integrate the product of two shape functions: loads, masses,
+/// capacities and convection. A point counts for one.
+priv fn load_gauss(shape: mesh.Shape) -> Vec<Gauss> {
+    match shape.linear() {
+        .Seg2 => on_box(1, 3),
+        .Tri3 => on_triangle(6),
+        .Qua4 => on_box(2, 3),
+        .Tet4 => on_tetrahedron(),
+        .Cub8 => on_box(3, 3),
+        .Pri6 => {
+            let out: Vec<Gauss> = []
+            for (t, w) in on_line(3) {
+                for p in on_triangle(6) { out.push(Gauss { r: p.r, s: p.s, t, w: p.w * w }) }
+            }
+            out
+        },
+        _ => [Gauss { r: 0.0, s: 0.0, t: 0.0, w: 1.0 }],
+    }
+}
+
+priv fn on(yes: bool) -> f64 { if yes { 1.0 } else { 0.0 } }
+
+/// Reference coordinates of a corner. Its weight is unused.
+fn corner_at(shape: mesh.Shape, i: u64) -> Gauss {
+    match shape.linear() {
+        .Tet4 => Gauss { r: on(i == 1), s: on(i == 2), t: on(i == 3), w: 0.0 },
+        .Tri3 | .Pri6 => Gauss { r: on(i % 3 == 1), s: on(i % 3 == 2), t: if i < 3 { -1.0 } else { 1.0 }, w: 0.0 },
+        _ => Gauss { r: corner_sign(i, 0), s: corner_sign(i, 1), t: corner_sign(i, 2), w: 0.0 },
+    }
+}
+
+/// Integration points with the shape functions of every node at each of them
+/// (`nodes`), and the same functions at the nodes themselves (`ends`) and, on
+/// lines and surfaces, over a `grid`.
+struct Rule { shape: mesh.Shape, points: Vec<Gauss>, nodes: Vec<Vec<Shaped>>, ends: Vec<Vec<Shaped>>, grid: Vec<Vec<Shaped>> }
+
+/// Nine points, three by three, on a unit square that covers a line or a surface.
+/// One side of the square shrinks to a corner of a triangle. What the nodes
+/// interpolate is quadratic in each direction of the square, so nine values tell
+/// it entirely.
+priv fn grid_of(shape: mesh.Shape) -> Vec<Vec<Shaped>> {
+    if shape.dim() > 2 { return [] }
+    let out: Vec<Vec<Shaped>> = []
+    for i in 0..9 {
+        let u = 0.5 * (i % 3).to_f64()
+        let v = 0.5 * (i / 3).to_f64()
+        let at = if shape.linear() == .Tri3 { Gauss { r: u, s: v * (1.0 - u), t: 0.0, w: 0.0 } } else { Gauss { r: 2.0 * u - 1.0, s: 2.0 * v - 1.0, t: 0.0, w: 0.0 } }
+        out.push(shapes(shape, at))
+    }
+    out
+}
+
+/// True if a field may give `points` values per element of this shape there.
+pub fn Place.holds(at: Place, shape: mesh.Shape, points: u64) -> bool {
+    match at {
+        .Constant => points == 1,
+        .Nodes => points == shape.size(),
+        // Two-point elements give their results at both ends.
+        .Gauss => points == gauss(shape).len() || (shape == .Seg2 && points == 2),
+    }
+}
+
+fn rule_of(shape: mesh.Shape) -> Rule { tabulated(shape, gauss(shape)) }
+fn load_rule(shape: mesh.Shape) -> Rule { tabulated(shape, load_gauss(shape)) }
+
+priv fn tabulated(shape: mesh.Shape, move points: Vec<Gauss>) -> Rule {
+    let nodes = points.map { p => shapes(shape, p) }
+    let ends: Vec<Vec<Shaped>> = []
+    for (i, j) in shape.layout() {
+        let a = corner_at(shape, i)
+        let b = corner_at(shape, j)
+        ends.push(shapes(shape, Gauss { r: 0.5 * (a.r + b.r), s: 0.5 * (a.s + b.s), t: 0.5 * (a.t + b.t), w: 0.0 }))
+    }
+    Rule { shape, points, nodes, ends, grid: grid_of(shape) }
+}
+
+/// Weights turning values at the integration points into values at the nodes:
+/// `result[node][point]`. Corners come from the least-squares fit by the shape
+/// functions of the linear element; mid-side nodes are the mean of their corners.
+fn node_weights(shape: mesh.Shape) -> Vec<Vec<f64>> fails { algebra.Singular } {
+    let points = gauss(shape)
+    let count = points.len()
+    let corners = shape.corners()
+    let at_corners: Vec<Vec<f64>> = Vec.from_fn(corners) { _ => Vec.filled(count, 1.0 / count.to_f64()) }
+    // A single point tells nothing about the slope: the field stays constant.
+    if count >= corners {
+        let values = points.map { p => shapes(shape.linear(), p) }
+        let normal: Vec<algebra.Entry> = []
+        for i in 0..corners {
+            for j in 0..corners {
+                let sum = 0.0
+                for v in values { sum += v[i].v * v[j].v }
+                normal.push(algebra.Entry { row: i, col: j, value: sum })
+            }
+        }
+        for p in 0..count {
+            let rhs = values[p].map { n => n.v }
+            let fit = algebra.solve(corners, normal, rhs)?
+            for i in 0..corners { at_corners[i][p] = fit.x[i] }
+        }
+    }
+    let out: Vec<Vec<f64>> = []
+    for (i, j) in shape.layout() { out.push(Vec.from_fn(count) { p => 0.5 * (at_corners[i][p] + at_corners[j][p]) }) }
+    out
+}

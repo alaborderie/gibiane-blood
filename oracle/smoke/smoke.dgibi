@@ -1,0 +1,4 @@
+* Minimal oracle smoke test. Original to this repository.
+a = 2 + 3 ;
+mess 'GIBIANE_SMOKE' a ;
+fin ;

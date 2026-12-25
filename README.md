@@ -1,0 +1,191 @@
+# Gibiane Blood · essai sur Mac et Linux
+
+Interpréteur expérimental de Gibiane et moteur de calcul par éléments finis. La compatibilité avec Cast3M reste partielle. **[Protocole Mac Studio et prompt Claude](TEST-MAC-STUDIO.md)** · [Instructions agents](AGENTS.md) · [Vérification](.cursor/skills/verify-gibiane-blood/SKILL.md)
+
+Prérequis de la vérification portable, Git et Python 3.9+. Clang 16+ et Blood 0.0.22. Sur Linux x86_64, voir scripts/install_blood.sh. Sur Mac arm64, scripts/build-mac.sh télécharge la distribution officielle, vérifie son SHA-256 et supprime le compilateur temporaire après compilation.
+
+```sh
+# Linux
+mkdir -p build && blood build -o build/gibiane-blood
+# OU macOS arm64, depuis un terminal natif avec Xcode
+./scripts/build-mac.sh
+```
+
+```sh
+build/gibiane-blood --version
+python3 scripts/verify.py
+```
+
+Trois calculs publics, 14 grandeurs contrôlées. Voir le chemin du rapport JSON affiché dans le terminal. `NOT_RUN` signifie que Cast3M n’a pas été exécuté. Aucun programme, exemple officiel ou fichier d’installation du CEA n’est fourni.
+
+Cette publication est un instantané des sources `6cf701dab15de6dec4c7f018bd39885d712def21`. Les [résultats historiques](paper/paper.html) et le [relevé du catalogue](evidence/wave7a-catalog-sweep/README.md) décrivent des versions antérieures. Les chemins locaux sont anonymisés. L’historique privé, les journaux bruts et les revues internes sont exclus. Les scripts de reconstruction du rapport historique nécessitent ces archives et les anciens commits. Les commandes de vérification ci-dessus sont autonomes. Les scripts d’installation Linux ne conviennent pas à macOS.
+
+<!-- end public guide -->
+<img src="assets/icon.svg" width="64" height="64" alt="">
+
+## Gibiane Blood
+
+An independent interpreter for Gibiane, the language of Cast3M, with its own finite element kernel, written entirely in [Blood](https://github.com/anomalyco/blood). It contains no Cast3M code and never calls Cast3M.
+
+```sh
+./scripts/install_blood.sh                       # pinned compiler, see toolchain/blood-pin.json
+blood build -o build/gibiane-blood               # needs clang 16 or later
+build/gibiane-blood cases/analytical/poutre.dgibi
+build/gibiane-blood --parse-only essai.dgibi     # checks the syntax, runs nothing
+build/gibiane-blood --data-dir donnees essai.dgibi   # lets LIRE read files under donnees/
+build/gibiane-blood --out-dir sorties essai.dgibi    # lets SORT and TRAC write files under sorties/
+```
+
+Exit status is 0 when the script ends normally, 1 on an error in the script, 2 on wrong usage or an unreadable file. A script error prints one line on standard output:
+
+```
+***** ERREUR [DIVISION PAR ZERO] essai.dgibi:3 : division de 1.0 par zero
+```
+
+## What runs today
+
+| Area | Covered |
+|---|---|
+| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
+| Lists and curves | `PROG`, `LECT`, `MOTS` up to 10,000,000 values, `ET` with one item at either end, `INSE`, `ENLE`, `EVOL 'MANU'`, `EXTR 'ABSC'` and `'ORDO'`, `IPOL`, `INTG` |
+| Data files | `LIRE 'CSV'` with `'DEBU'`, `'FIN'`, `'SEPA'` and `'LIGN'`, giving a TABLE of LISTREELs; other formats are refused. Only under `--data-dir`: relative names, no `..`, no links, no pipes or devices |
+| Meshes | `DROI` (also `A D 10 B`), `CERC` (also `C`; from the centre, `'PASS'`, `'ROTA'`), `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM` (one or two meshes, or two points), `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`, `ROTA`, `REGL`, `SURF 'PLANE'` with holes, `VOLU` (these sweeps also graded by `'DINI'` and `'DFIN'`), `FACE`, `CONT`, `ENVE`, `COTE`, `SYME`, `HOMO`, `TOUR`, `DEPL`, `DIFF`, `INTE`, `INVE` (lines and surfaces), `UNIQ` (POI1 meshes, `LISTENTI`, `LISTMOTS`), `ORIE` (surfaces in 3D, with `'POINT'` or `'DIRECTION'`), `VIDE` on SEG2, TRI3, QUA4, TET4, PRI6, CUB8 and the quadratic SEG3, TRI6, QUA8, TE10, PR15, CU20 |
+| Output files | `SORT 'VTK'` (legacy ASCII unstructured grid, `CHPOINT` as point data, `MCHAML` as cell data), `SORT 'CSV'` or `'EXCE'` (`EVOLUTIO`, `LISTREEL`, TABLE of LISTREELs), `SORT 'NAS'` (Nastran bulk data: points and elements). Only under `--out-dir`: relative names, no `..`, no links, no pipes or devices |
+| Saved sessions | `SAUV` and `REST`, after `OPTI 'SAUV'` and `OPTI 'REST'`, in this interpreter's own text format, not the Cast3M one (see [Saved sessions](#saved-sessions)) |
+| Drawings | `DEFO`; after `OPTI 'TRAC' 'SVG'`, `TRAC` (meshes, deformed shapes, one colour map per `CHPOINT` component or per one-component `MCHAML`) and `DESS` write SVG files under `--out-dir` |
+| Mechanics | bars in 1D to 3D, Euler-Bernoulli beams in 2D and 3D, Timoshenko beams (`TIMO`), plane stress, plane strain, revolution (`MODE AXIS`), 3D solids, linear or quadratic; flat four-node shells (`COQ4`); elastic `ORTHOTROPE` solids; `PRES 'MASS'` |
+| Supports | `BLOQ`, `DEPI`; `RELA` between any unknowns; one-sided `BLOQ` or `RELA` with `'MAXI'` or `'MINI'`, in `RESO` and `REAC` only |
+| Fields | `MESU`, `VMIS`, `PRIN`, `INVA`, `CHAN 'NOEUD'` and `'CHPO'`, `NOMC`, `COLI`, `PSCA`, `PVEC`, `NORM`, `XTY`, `RESU`, `EXTR` `'VALE'`, `INT_COMP` |
+| Heat | steady isotropic conduction in 1D to 3D, imposed temperatures, `GRAD`; `SOUR`, `FLUX`, exchange with `MODE 'CONVECTION'`, `COND` and `CONV`; `CAPA` |
+| Vibration | `MASS`, `VIBR` with `PROCHE`, `SIMULTANE` or `INTERVALLE` |
+| Thermal expansion | `ALPH` and `TREF` in `MATE`, `THET`, `BSIG` |
+| Histories | `CHAR` joined with `ET`; `PASAPAS` for isotropic plasticity (`TRAC` curve, bars and 2D or 3D solids) and for transient heat |
+| Results | `RESO`, `REAC`, `SIGM`, `EPSI`, `EXTR`, `EXCO` (one name or two `LISTMOTS`, `'NOID'`, `'NATU'`), `REDU`, `MAXI`, `MINI`, `LIST`, `CHAI 'FORMAT'` |
+
+Anything else stops with `NON SUPPORTE` or `OPERATEUR INCONNU`. Without `OPTI 'TRAC' 'SVG'`, `TRAC` and `DESS` are skipped with a note on standard error.
+
+## Saved sessions
+
+```
+OPTI 'SAUV' 'etude.sauv' ;     OPTI 'REST' 'etude.sauv' ;
+SAUV M U SIG1 ;                REST ;
+```
+
+The format, `GIBIANE-BLOOD-SAUV-V1`, was designed for this interpreter alone. **It is not the `.sauv` format of Cast3M**, binary or formatted: neither program reads the other's files.
+
+- `SAUV` writes under `--out-dir` and `REST` reads under `--data-dir`, with the rules of `SORT` and `LIRE`: relative names, no `..`, no final `/` or `/.`, no links, ordinary files only, 64 MiB at most. The name is used as given: no extension is added.
+- `SAUV` with no names saves every object visible where it stands, except `PI`, `VRAI`, `FAUX` and loop counters. With names, it saves those objects under those names. It takes names, not expressions.
+- Saved types: `ENTIER`, `FLOTTANT`, `MOT`, `LOGIQUE`, `POINT`, `MAILLAGE`, `LISTREEL`, `LISTENTI`, `LISTMOTS`, `TABLE`, `EVOLUTIO`, `CHPOINT`, `MCHAML`, `MMODEL`. `RIGIDITE`, `CHARGEME`, `DEFORME` and `VECTEUR` are not: naming one, or a table that holds one, is an error; a `SAUV` of everything leaves it out with a note on standard error. Procedures are not saved.
+- What the interpreter knows of a number is kept bit for bit: the bounds of errors of reals, the extra digits of `CHPOINT` values, the blur of coordinates. A result refused for want of digits before `SAUV` is refused after `REST`. Points merged by `ELIM` stay merged, and tables stay shared, cycles included.
+- `REST` checks the whole file before changing anything. It adds new points and tables, so none collides with those already there, and objects of the same name are replaced. Restored points are not the points that were there before, even at the same place: `ELIM` merges them. Two `REST` give two independent copies.
+- A session with no `OPTI 'DIME'` takes the dimension and mode of the file; saved points of another dimension are refused. Other options (`ELEM`, `DENS`, `TRAC`…) are not saved.
+- `'FORM'` or `'FORMAT'` is accepted on `OPTI`, `SAUV` and `REST`, and changes nothing. `'XDR'` and `'BINA'` are refused. These words are compared whole: `formation` is a file name.
+
+The file is UTF-8 words separated by blanks or newlines: the header; `space DIM MODE`; `points N`, each `p` (coordinates, blurs, density) or `a` (the rank of the point it was merged into); `tables N`, each a size followed by keys and values; `objects N`, each a quoted name, a type and its content; `end`. A real is written as the decimal value of its 64 bits, and `=` stands for a decimal the script wrote. Words are quoted, with `\\`, `\"`, `\n` and `\r`.
+
+These choices are assumptions, to confirm against Cast3M: what `SAUV` saves without names, the replacement of objects of the same name by `REST`, and `REST` restoring the dimension.
+
+## Choices to confirm against Cast3M
+
+`REDU`, `MANU 'CHPO'` lists, `TRAC` of an `MCHAML` and real table keys:
+
+- `REDU chpo support` keeps the values on the nodes of a mesh, point or model, each node once; a component with none there is left out, so no common node gives an empty `CHPOINT`. Where `ELIM` merged two nodes that both have a value, loads (`FX`, `MZ`, `Q`…) add up, as `RESO` adds them; any other component must give the same value on both, or `REDU` refuses;
+- `REDU mchaml support` takes a mesh or model and keeps the elements of the same shape on the same nodes, in the order and node numbering of the support, so that the reduced model can use them; values at nodes and Gauss points follow their place. Elements that `ELIM` made one must hold the same values, or `REDU` refuses. Beam and shell results stand in axes that turn with the numbering: `REDU` refuses to renumber them. None in common gives an empty `MCHAML`;
+- `MANU 'CHPO' mail ('n') 'C1' list1 ...` gives value `i` of a `LISTREEL` to node `i` of the mesh, nodes counted once in the order the elements first use them; the length must equal the node count;
+- `TRAC mchaml model` takes one component (use `EXCO` first) and colours each element by the mean of its points; without a `DEFO` shape it draws the model's mesh. Several components are refused, not drawn one per file;
+- `T . 2.5` is a real key, `T.1.2` (glued) stays two integer indices; `T . 1.2` with a blank is the real 1.2.
+
+
+Graded sweeps, `FACE`, `SORT 'NAS'` and `DIFF`:
+
+- on `TRAN`, `REGL`, `VOLU` and `ROTA` sweeps, a positive count gives equal layers, `'DINI'` and `'DFIN'` included; a negative count `-n` gives `n` layers in geometric progression, the last one `DFIN/DINI` times as thick as the first. Only that ratio counts then: the layers fill the distance, so they are not `'DINI'` and `'DFIN'` thick. Without a count, `n` is the distance over `(DFIN - DINI) / ln(DFIN / DINI)`, rounded. A density not written is that of the points (`REGL`, `VOLU` between surfaces) or `DENS`, else the other one. Each pair of points of two lines or surfaces takes the same shares of its own distance;
+- a sweep that leaves two layers of a point at the same place, closes a side that is open in the source, or moves no point, is refused and adds no point. Only a point that two lines or surfaces share may stay put: two points at the same place are refused;
+- `FACE` knows the volumes of `VOLU`, `TRAN` and `ROTA`, their copies and their `ET`: 1 is the surface swept, 2 where it ended, 3 the rest of the boundary, and no number gives the three. A face of 1 or 2 that `ELIM` leaves inside a union is dropped. Other volumes (`MANU`, `ELEM`, `DIFF`, `CHAN`) are refused;
+- `SORT 'NAS' mesh (name)` writes `BEGIN BULK`, `GRID*` points with 10 or more digits, `CROD`, `CTRIA3`/`6`, `CQUAD4`/`8`, `CTETRA`, `CPENTA`, `CHEXA` with property 1 (not defined in the file), and `ENDDATA`. A name keeps its extension, else gets `.nas`. Solids numbered inside out are turned over. `POI1` and `SEG3` are refused, as are distinct points that would be written alike. So is a mesh with an element that has two nodes at one place (after `ELIM`, or where a surface is pinched), a surface without area or a solid without volume: no file is written. A card that goes on ends with `+` and its next line starts with `+`;
+- `DIFF` of two meshes with the same elements is an empty mesh.
+
+`INT_COMP` and the point of an element:
+
+- `INT_COMP geo1 chpoint geo2` gives each component of the `CHPOINT` on every node of `geo2`, once each, under the same name, read through the shape functions of the `SEG`, `TRI`, `QUA`, `TET`, `PRI` or `CUB` elements of `geo1`, linear or quadratic. Each component with a value on `geo1` must have one on all its nodes;
+- places are compared in the space of `OPTI DIME`: in dimension 2 only x and y count, so a surface built in 3D is read along z. A node must lie on an element of `geo1` within 1e-8 of its size (a little more when the coordinates are in doubt): nothing is extrapolated or projected;
+- nodes of `geo1` that `ELIM` merged follow `REDU`. Where several elements hold a node they must give the same value, or the call is refused; so are a degenerate, folded or empty `geo1`, an empty `geo2` and non-finite numbers. The doubt of values and of coordinates goes to the result;
+- `POIN mesh i n` is the `i`-th point of the `n`-th element.
+
+No case has been compared with Cast3M itself yet. These conventions come from public knowledge of the language and may differ:
+
+- an infix operator binds only the two operands around it: `ABS A - B` is `ABS (A - B)`;
+- `A -1` is two objects, `A - 1` is a subtraction;
+- `FORC` on a mesh shares the total equally between its points;
+- beam `MOMZ` is `EI d2v/dx2`, and local y is horizontal unless `VECT` is given;
+- bars report `EFFX` at two points per element;
+- `OPTI MODE PLAN` alone means plane strain;
+- `INVE` runs a line mesh from its other end and turns each surface element over around its first point; volumes are refused;
+- `CERC` from the centre takes the shorter arc and refuses 180 degrees and radii more than `1e-6` apart (relative); `'DINI'`/`'DFIN'` are refused on `CERC` and `DROI`; a `'ROTA'` of 360 degrees closes on its first point, with or without `'ELIM'`;
+- `POIN` on a `CHPOINT` takes one component; `'EGAL'` and `'DIFF'` without a tolerance compare exactly, `'COMPRIS'` includes both bounds in either order, `'ABS'` applies to the values only, and no match gives an empty mesh;
+- `UNIQ` keeps the first occurrence; merged points count as one;
+- `ORIE` with `'POINT'` turns each surface element so its normal faces the point (`'DIRECTION'`: the vector) and keeps its first point; a degenerate element, or one seen edge-on, is refused;
+- `EXTR chpoint 'VALE' comp (GEO)` follows the points of `GEO`, giving 0 where the component is missing; without `GEO` it keeps the order the CHPOINT holds; an absent component is an error;
+- `VIDE` makes an empty `MAILLAGE`, `CHPOINT`, `MCHAML`, `RIGIDITE`, `LISTREEL`, `LISTENTI` or `LISTMOTS` (`'TYPE'*n` for several), and `VIDE object` says whether an object is empty; other types and subtypes are refused;
+- `LIRE 'CSV'`: the file name is the word right after `'CSV'`, and options follow it; the separator is `;` unless `'SEPA'` gives one character; one LISTREEL per column, per line with `'LIGN'`; `'DEBU'` and `'FIN'` count physical lines from 1, blank ones included; blank lines are skipped and one trailing separator is allowed; numbers use a decimal point;
+- `PRIN`: in the plane `SI11 >= SI22` and `SI33` is `SMZZ`, the stress across the thickness, unless `'TRID'` sorts all three; in space, and with `'TRID'`, `SI11 >= SI22 >= SI33`;
+- `CHAN 'CHPO'` extrapolates point values to each element's nodes, then averages at each node;
+- `MESS` prints reals with 15 significant digits;
+- `IPOL` keeps the end values outside the list, and `PVEC` of one plane vector turns it by +90 degrees;
+- `SORT 'VTK' mesh (chpoint ...) (mchaml ...) (name) ('FORM')`: a node or element a field does not cover is written as 0, and a cell takes the mean of its `MCHAML` points;
+- `SORT 'CSV'` takes one curve (two columns, with a title line when the lists are named, to skip with `LIRE ... 'DEBU' 2`);
+- the file name of a `SORT` is the word given, or the `OPTI 'SORT'` name; `.vtk` or `.csv` is added when missing (`'NAS'`: see above); an option of `SORT` is read only in full (`'FORM'`/`'FORMATE'`, `'BINA'`/`'BINAIRE'`, `'SEPA'`/`'SEPARATEUR'`, any case), and a name ending in `/` or `.` is refused. Drawings are `<name>_001.svg`, `_002`, ... (`trace` without a name) and replace files of that name;
+- in `MODE AXIS`, `DEFO` and `VECT` read `UR UZ` and `FR FZ`;
+- `DEFO` without a scale draws the largest displacement as a tenth of the mesh; 3D is seen from the (1, 1, 1) corner, without a choice of viewpoint;
+- `CHAN 'NOEUD'` fits the functions of the linear element to the Gauss values by least squares;
+- a positive `PRES` pushes into the solid;
+- `OPTI 'ERRE' 'IGNORE'` prints the error and goes on with the next instruction; `CONTROLE` acts like `NORMAL`;
+- `SURF` has its own mesher: areas and lines match, inner points do not, and a QUA4 surface may keep some TRI3;
+- an element whose mapping vanishes or turns over at a node or a Gauss point is refused: this excludes concave or collapsed QUA4, and mid-side nodes at a quarter of their side;
+- no operator returns a CHPOINT with two components of the same name: it stops instead;
+- `COTE` knows the sides of `DALL`, `TRAN`, `ROTA` and `REGL` surfaces only;
+- `SI`, `REPETER` and `DEBPROC` blocks must nest: a `FINSI` inside a loop cannot close a `SI` opened before it. The error names both opening lines.
+- `PASAPAS` in heat uses `RELAXATION_THETA` 0.5 unless given (0.5 to 1); Cast3M may default to the implicit scheme, 1;
+- `PASAPAS` treats step 0 as a zero state, refuses a table entry it does not know, and does not couple heat and mechanics;
+- in a mechanical `PASAPAS`, a temperature loading only causes thermal expansion;
+- a `TRAC` curve starts at the origin, keeps its last stress beyond its last point, and its first slope must match `YOUN` within 0.1 %; two curves on one element are refused;
+- `MASS` is the consistent matrix; beams include the rotary inertia of their sections, and `INRY + INRZ` for spin;
+- `VIBR` always returns a `BASE_MODALE` table, with or without `TBAS`; its `MODES` table also holds `SOUSTYPE` and `MAILLAGE`; mode shapes have a largest displacement of 1;
+- `SOUR` on lines is per unit of length, without the section;
+- in `MODE AXIS`, x is the radius and y the axis; forces, reactions, masses and heat flows are totals over the full turn; unknowns are `UR` and `UZ`, stresses `SMRR SMZZ SMTT SMRZ`; elements beyond the axis or across it are refused, also by `PRES`, even when only a curved side crosses between its nodes; touching it is allowed; `BARR`, `POUT`, `TIMO`, `COQ4` and `MOME` are refused there;
+- `TIMO` needs `SECY` (and `SECZ` in 3D), the shear areas along local y and z. Its element is exact between nodal loads. `POUT` refuses these properties rather than ignore them;
+- `ORTHOTROPE` needs `DIRECTION v` then `PARALLELE`, `PERPENDICULAIRE` or `INCLINE angle` (degrees, counterclockwise from `v`), or two vectors and `PARALLELE` in 3D. `NU12` is the contraction along 2 under a traction along 1. Plane stress needs only `YG1 YG2 NU12 G12`. No plasticity nor thermal expansion;
+- `COQ4` is flat (a warped element is refused), isotropic and elastic. Local axis 1 joins the middles of sides 4-1 and 2-3, so `N11` to `V2` follow each element. The rotation about the normal has a stiffness of 1e-6 of the shear one. `PRES` does not act on it yet;
+- a `RELA` between two meshes ties their points in order, and both need as many points. The reaction of a relation is its multiplier times each factor;
+- `MAXI` keeps the unknown below the `DEPI` value, `MINI` above it, 0 when none is given.
+
+## Precision
+
+`RESO` uses a banded LU factorisation with partial pivoting. It also solves a problem with the same matrix and a known answer: above a measured error of 1e-6 it warns, above 1e-2 it refuses to answer. Beams lose digits as the mesh is refined, so a 2 m cantilever warns from about 500 elements and is refused at 10,000.
+
+Once that band would take more than about a second or 200 MB, a system without relations nor one-sided supports, that is symmetric and positive definite, goes to a sparse `L D L^T` factorisation instead, in an order found by cutting the structure in two again and again. Three things differ there:
+
+- the matrix is refused unless every pivot is positive, and the measured error is the rounding unit times the sum of the diagonal of the inverse, computed for every unknown and raised by what rounding may have done to it. No motion can hide from it; it may warn or refuse where the band, which tries one known answer, would not;
+- the scales and sums that the matrix goes through keep twice the digits of a real, and so does the residual, which is under 1e-10 of the loads or `RESO` refuses. The answer is not corrected to 1e-26: what is left counts in the uncertainty of each value;
+- a matrix whose solution would hold more than 5 GB at once is refused with `VALEUR` before that memory is reserved: factors, fronts and inverses of all branches done at the same time. 163,000 unknowns of a solid need 3.4 GB there, 4.6 GB in all.
+
+A matrix that is not positive definite goes back to the band, or is refused when that band would pass 8 GB. So does one that would only be solved with a warning, or whose inverse rounding leaves without a useful bound, while its band stays under 1 GB and some twenty seconds of work; beyond, the latter is refused.
+
+`PASAPAS` keeps displacements with twice the digits of a real, so a very stiff part next to a soft one still balances. It stops when each free unknown is balanced to 1e-9 of its own load and element forces. Free nodes linked without crossing a support form a group, counted from its stiffest support: a rigid translation of any size changes nothing, and forces between supports never excuse a node. When rounding hides whether a node is balanced, it refuses with `precision insuffisante`. In plane strain, plastic QUA4 lock and may carry more than the limit load: prefer QUA8.
+
+`VIBR` counts the eigenvalues on both sides of its answer, so it does not skip a mode silently. It warns when two ways of computing a frequency disagree, and refuses when rounding could hide one: a 4 m beam warns at 2,000 elements and is refused at 5,000. Modes of a repeated frequency found by two separate searches may not be orthogonal to each other.
+
+Relations add one equation each and are met to rounding. Relations that repeat each other are refused, except multiples of one another, which count as one with the tightest bound. Two relations whose factors differ by more than rounding stay distinct, and what sets them apart is solved with twice the digits of a real: nearly proportional ones may fix a point far from what each alone would give. Their reactions are then huge and opposite. `U` and the fields made from it (`REAC`, `ET`, `+`, `-`, `*`, `/`, `COLI`, `EXCO`, `RESU`, `PSCA`, `ABS`…) are not rounded, so these reactions add up right, together or one by one, and can be used as loads. A decimal of the script of 15 digits at most is the number it writes, in a factor, a list or a curve: `0.1` is a tenth, so `(R * 0.1) - (R / 10.)` is zero. A number that the script computes keeps a bound of its error instead, even when it prints like a decimal. Every solution of `RESO` by the band is corrected until its error is about 1e-26 of the answer, with or without relations, so 1 N added to a reaction of 1e17 N is still there after the reaction is cancelled. Each value also carries how far it is from being known, through every operation: a number that the script computed, such as `(1. / 3.)`, a function (`IPOL`, `SIN`), an assembled load (`PRES`, `BSIG`) or a result of `PASAPAS` has the rounding of a real. Each value remembers the smallest number written by the script that acts on it too, even on another node. A sum, `REAC`, `RESO` or `PASAPAS` refuses with `precision insuffisante` when the unknown part would hide it. Errors are added in size, never by sign: `RESO` bounds what each uncertain load may do on its own, and what it may do to a stop. It may so refuse an answer that would come out right. `PASAPAS` judges its displacements in the same way, with what is left of the balance. Numbers taken out by `EXTR`, `'VALE'` included, have the rounding of a real. A decimal read by `LIRE` counts as one the script writes, and `MESU` gives a computed number. A force that `REAC` gives back is judged beside the whole force on its point, so a component that symmetry makes zero is given with its rounding. Imposed values (`DEPI`, `DIMP`, `TIMP`), knots of curves, factors of relations, temperatures and pressures carry their error in the same way, into motions, reactions, stresses and the state of the stops. A relation is made of the reals its numbers round to, so `RELA 0.1 UX A` held at `0.1` gives 1: one rounding of its factors or of its value is not followed. Nor is the error of a stiffness or of a time step, so a material constant known to less than a millionth is refused. Coordinates of meshes are taken as they are. After solving, each relation is checked as it was written, and `RESO` refuses with `precision insuffisante` when one is not met or when a displacement stays undecided. One-sided supports are found by trial: many at once, then one at a time by a method whose energy always rises. Every answer is checked: no stop crossed, none pulling, each judged by the rounding of its own force and gap, so a large load elsewhere hides nothing. Imposed values and gaps are compared to one unit in the last place of each, however far from zero they are. A structure held by its stops alone is solved when they hold it, and refused when it can still move.
+
+## Checks
+
+```sh
+blood test                    # lexer, parser, runtime, solver, elements
+./scripts/run_cases.py        # every script under cases/ on the native binary
+./scripts/fuzz.py             # mutated scripts must never crash the binary
+./tests/check_paths.py        # 2,000 reactions of up to 1e17 cancelled in every way, then solved again, against exact fractions
+./tests/check_decimals.py     # 3,000 cases of one factor written in many ways, and of errors that must not cancel
+./tests/check_imposed.py     # 3,000 bars whose imposed values, factors, loads or knots lost digits, against exact fractions
+./tests/check_relations.py    # 2,500 random sets of relations, on straight and leaning bars, against exact fractions
+./tests/test_persist_fifo.py  # SAUV and REST never open a FIFO
+./tests/check_stops.py        # contact conditions on 2,000 random beams, most next to forces of 1e11
+```

@@ -1,0 +1,3115 @@
+*----------------------------------------------------------------------|
+* 21/12/2018
+* Avancee d'une fissure sur un volume 3D en XFEM
+* La zone du milieu (1-repar0*2) est la zone en XFEM
+* La fissure est une fissure semi elliptique aplatie
+
+
+* version 1.5
+* La fissure avance dans le plan 111. Maillage de taille 20x20x10
+* Creation des points initiaux pour les dislocations
+* Ajout de procedures pour simplifier l'ecriture
+* Verification que les points initiaux des dislocations sont dans le 
+* volume 
+* Ajout d'un mode de création de dislocations devant la fissure
+* Version commentée complètement
+*----------------------------------------------------------------------|
+
+*----------------------------------------------------------------------|
+*
+*----------------------------------------------------------------------|
+ 
+*----------------------------------------------------------------------|
+* OPTIONS
+*----------------------------------------------------------------------|
+
+**On se place en 3 dimension et elements cubiques lineaires
+OPTI DIME 3 ELEM CUB8 MODE trid;
+**Resolution lineaire
+OPTI EPSI lineaire;
+
+**Options graphiques
+* graph: si vrai, graphiques actifs
+graph = VRAI;
+* sortie: si vrai, sorties activées
+sortie = VRAI;
+* sortv: si vrai, sortie des FICs et de J activée
+sortv = VRAI;
+* affic: si vrai, affichages activés
+affic = FAUX;
+* coos: si vrai, on crée le fichier de sortie des coordonnées 
+coos = VRAI;
+
+*OPTI 'TRAC' OPEN ;
+OPTI 'TRAC' X ;
+
+*----------------------------------------------------------------------|
+* PARAMÈTRES
+*----------------------------------------------------------------------|
+
+**Type de profil (base = droite)
+*1 = para; 2=elli; 3=droit; 4=echelle
+prof = 3;
+
+**Type de rotation (base = totale)f
+*0 = nulle; 1=partielle (45º suivant axe); 2=totale
+tyro = 2;
+
+**Type de nucléation des dislocations
+* 0 = nucléation aléatoire, 
+* 1 = nucléation fissure
+* 2 = nucléation aléatoire et fissure
+tynu = 1;
+
+**Nucleation de dislocations aléatoires à chaque itération
+* 0 = pas de dislocations à chaque it; 
+* 1 = dislocation à chaque it
+doubti = 0;
+
+* nodi: nombre de dislos sur fissure si tynu=1 ou 2
+* difi: distance fissure / dislos en microns
+* Tdis0: taille dislocation en microns
+nodi = 1;
+*difi = 0.02;
+difi = 0.008;
+Tdis0 = 0.030;
+
+**Nombre d'éléments (base = 36)
+*nbpol = 36;
+nbpol=16;
+
+**Activation de TriDis
+actri0 = VRAI;
+
+**Calcul des K à chaque itération de TriDis
+thedi = VRAI;
+
+**Valeur de KIC
+KICtot= 0.;
+
+**Si force imposée VRAI, si déplacement imposée FAUX
+STST = FAUX;
+
+**Si force image
+calfi = VRAI; 
+
+*----------------------------------------------------------------------|
+* Echelle pour compatibilite avec TriDis
+
+*       GEOMETRIC PARAMETERS FOR THE REDUCED UNITS
+*       SCALE0 = Reduced_length/Real_length
+*       ATTENTION A BIEN METTRE LA MEME VALEUR DE SCALE0 DANS CONTROL
+*
+* SCALE0 = 1.     => IN S.I UNITS.......................................
+* SCALE0 = 1.e-06 => U in Microns, F in Newton, Sigma in TeraPascal.....
+* SCALE0 = 1.e-09 => U in Nanometers, F in Newton, Sigma in 10^18Pascal.
+*----------------------------------------------------------------------|
+
+**Echelle
+* Scale0, Rscale0: valeurs des echelles
+*Scale0 = 1E-06;
+*RScale0 = 1. / Scale0 ;
+*Tnano0 = Scale0*1.d09 ;
+
+**Message 
+*MESS '## UNITES :' ;
+*MESS '   Unite de distances 1ur ='SCALE0'Metres' ;
+*MESS '   Unite de contraintes   ='(RSCALE0*RSCALE0)'Pascal';
+*MESS '   Unite de force         = 1 Newton' ;
+
+TRIDIS 'LOAD';
+
+*----------------------------------------------------------------------|
+* RECUPÉRATION DONNÉES TRIDIS
+*----------------------------------------------------------------------|
+
+LIST0 = TRIDIS 'DDDATA' ;
+NMAX= EXTR LIST0 1 ;
+XL0 = EXTR LIST0 2 ;
+Scale0 = EXTR LIST0 3 ;
+Burg0 = EXTR LIST0 4 ;
+Mu0 = EXTR LIST0 5;
+Nu0 = EXTR LIST0 6;
+MESS 'Dans CAST3M : ';
+MESS '   NMAX ='NMAX'unites reseau' ;
+MESS '   XL   ='XL0'Angstroms' ;
+MESS '   b    ='Burg0'Angstroms';
+MESS '  mu    ='Mu0'MPa';
+MESS '  nu    ='Nu0;
+MESS 'Scale0  ='Scale0;
+*opti donn 5;
+
+* Recalcul de variables
+RScale0 = 1. / Scale0 ;
+xl0 = XL0 *1E-10*Rscale0;
+
+*----------------------------------------------------------------------|
+* DEFINITION DES SYSTEMES DE GLISSEMENT CFC
+*----------------------------------------------------------------------|
+* Burger,Coin,NPlan: vecteurs de burger, coin et normale au plan cfc
+Burger Coin NPlan = CFC_V;
+
+*----------------------------------------------------------------------|
+* cube1 = CUBE DE TAILLE NMAX
+*----------------------------------------------------------------------|
+xmin = 0. ;
+ymin = 0. ;
+zmin = 0. ;
+xmax = NMAX*xl0;
+ymax = NMAX*xl0;
+zmax = NMAX*xl0;
+po1 = xmin ymin zmin ;
+po2 = xmax ymin zmin ;
+po3 = xmax ymax zmin ;
+po4 = xmin ymax zmin ;
+po5 = xmin ymin zmax ;
+po6 = xmax ymin zmax ;
+po7 = xmax ymax zmax ;
+po8 = xmin ymax zmax ;
+
+volpar = (xmax-xmin) * (ymax-ymin) * (zmax-zmin) ;
+MESS 'Volume du parallelepipede =' volpar ;
+
+dr1  = po1 DROI 1 po2 ;
+dr2  = po2 DROI 1 po3 ;
+dr3  = po3 DROI 1 po4 ;
+dr4  = po4 DROI 1 po1 ;
+dr5  = po5 DROI 1 po6 ;
+dr6  = po6 DROI 1 po7 ;
+dr7  = po7 DROI 1 po8 ;
+dr8  = po8 DROI 1 po5 ;
+dr9  = po1 DROI 1 po5 ;
+dr10 = po2 DROI 1 po6 ;
+dr11 = po3 DROI 1 po7 ;
+dr12 = po4 DROI 1 po8 ;
+bas1 = dr1 ET dr2 ET dr3 ET dr4 ;
+haut1 = dr5 ET dr6 ET dr7 ET dr8 ;
+cote1 = dr9 ET dr10 ET dr11 ET dr12 ;
+cube1 = COUL (bas1 ET haut1 ET cote1) 'VERT';
+cen1 = (xmax*0.5) (ymax*0.5) (zmax*0.5);
+cube1 = (cube1 ET cen1);
+
+*----------------------------------------------------------------------|
+* MAILLAGE VOLUME TOTAL
+*----------------------------------------------------------------------|
+* n1: Nombre d'elements par côté
+n1 = nbpol;
+ 
+** Variables geometriques
+* L1, L1a: dimensions du volume
+L1 = 75E-09 * RScale0;
+L1a = L1;
+* dx1, isov1: densite, variable pour graphique
+dx1 = (L1) / (FLOT n1) ;
+isov1 = dx1 * (PROG -6. PAS 0.5 6.);
+
+**Points initiaux
+* pa*: points
+DENS (dx1);
+pa1 = (-0.5*L1a) 0. (-0.5*L1);
+pa2 = ( 0.5*L1a) 0. (-0.5*L1);
+
+**Droite initiale
+* dra*: droites
+dra1 = pa1 DROI (n1) pa2;
+
+**Creation de surfaces 
+* vz1, sa*: vecteur directeur pour la creation des surfaces, surfaces
+vz1 = 0. 0. (0.25*L1);
+sa1 = dra1 TRAN (n1/4) vz1;
+dra10 = sa1 COTE 3;
+sa2 = dra10 TRAN (n1/2) (2.*vz1);
+dra20 = sa2 COTE 3;
+sa3 = dra20 TRAN (n1/4) vz1;
+dra3 = sa3 COTE 3;   
+ 
+**Vecteurs directeurs des reperes
+* e1,e2,e3: repere initial
+e1 = 1. 0. 0.;
+e2 = 0. 1. 0.;
+e3 = 0. 0. 1.;
+ny1 = n1;
+
+* ex,ey,ez: repere post rotation
+ex = 0. 0. 1.;
+ey = 1. -1. 0.;
+ez = 1. 1. 0.;
+
+*ex = -1. 2. 1.; 
+*ey = -1. 0. -1.;
+*ez = -1. -1. 1.;
+
+
+**Normalisation des vecteurs directeurs post rotation
+NormEx = NORM ex;
+NormEy = NORM ey;
+NormEz = NORM ez;
+
+ex = ex/NormEx;
+ey = ey/NormEy;
+ez = ez/NormEz;
+ 
+**Creation du volume (1-> XFEM, 2,3-> EFM)
+* vol*, dx1elim: volumes, precision pour eliminer des points
+vol1 = sa2 VOLU 'TRAN' ny1 (L1*e2);
+vol2 = sa1 VOLU 'TRAN' ny1 (L1*e2);
+vol3 = sa3 VOLU 'TRAN' ny1 (L1*e2);
+dx1elim = 1.E-5*dx1;
+
+**Elimination des points doubles
+ELIM vol1 vol2 dx1elim;
+ELIM vol1 vol3 dx1elim;
+
+**Compaction des volumes
+vol23 = vol2 ET vol3;
+vol0 = vol1 ET vol23;
+ELIM vol0 dx1elim;
+vol0 = REGE vol0;
+vol0 = ORIE vol0;
+ 
+**Recuperation des points pour les CL
+pa0 = POIN vol1 'PROCH' (0. 0. 0.);
+pa0x = POIN vol1 'PROCH' (0. L1 0.);
+pa0z = POIN vol1 'PROCH' ((-0.5*L1a) L1 0.);
+
+**Creation des surfaces 
+* shaut1, sbas1: surface superieure, surface inferieure
+shaut1 = (dra3 TRAN ny1 (L1*e2)) COUL 'BLEU';
+ELIM shaut1 vol3 (1.E-4 * dx1);
+sbas1 = (dra1 TRAN ny1 (L1*e2)) COUL 'OCEA';
+ELIM sbas1 vol2 (1.E-4 * dx1);
+
+**Points de vu (A travailler)
+* eye*: points où "l'oeil" est place pour les representations graphiques
+eye1 = 100. -50. 30.;
+eye2 = 0. -0. 100. ;
+eye4 = -100. 200. 100.;
+ 
+**Contour et enveloppe du volume
+* con0, env0: contour de vol0, enveloppe de vol0
+con0 = ARET vol0;
+env0 = ENVE vol0;
+ 
+**Visualisation du volume initial
+SI(graph);
+  TRAC eye4 (vol0 ET shaut1 ET sbas1 ET cube1) 'CACH';
+FINS;
+
+**Nombre de noeuds et d'elements des volumes
+MESS (NBNO vol23) (NBNO vol1) (NBNO vol0); 
+MESS (NBEL vol23) (NBEL vol1) (NBEL vol0);
+
+**Points pour appel de Crenv (pour creation de surfaces de projection)
+pa3 = POIN vol0 'PROCH' (( 0.5*L1a) 0. ( 0.5*L1));
+pa4 = POIN vol0 'PROCH' ((-0.5*L1a) 0. ( 0.5*L1));
+pa5 = POIN vol0 'PROCH' ((-0.5*L1a) L1 ( 0.5*L1));
+pa6 = POIN vol0 'PROCH' ((-0.5*L1a) L1 (-0.5*L1));
+pa7 = POIN vol0 'PROCH' (( 0.5*L1a) L1 (-0.5*L1));
+pa8 = POIN vol0 'PROCH' (( 0.5*L1a) L1 ( 0.5*L1));
+
+**Vecteur translation pour dislos fissure
+*vdisl
+vdisl = 0 difi 0;
+
+**Vecteurs directeurs des reperes
+* e1,e2,e3: repere initial
+e1 = 1. 0. 0.;
+e2 = 0. 1. 0.;
+e3 = 0. 0. 1.;
+ny1 = n1;
+
+**Axes pour enveloppes
+Ax0 = TABL;
+Ax0.ex = ex;
+Ax0.ey = ey;
+Ax0.ez = ez;
+
+**Normalisation des vecteurs du repère normal
+NormE1 = NORM e1;
+NormE2 = NORM e2;
+NormE3 = NORM e3;
+
+e1 = e1/NormE1;
+e2 = e2/NormE2;
+e3 = e3/NormE3;
+
+*----------------------------------------------------------------------|
+* PARAMETRES TRIDIS
+*----------------------------------------------------------------------|
+
+**Parametres de dimension de TriDis
+* xl0,diagmax0: lattice parameter, diagonale large du volume
+*xl0 = 25.4E-10;
+diagmax0 = (2*(L1**2)+(L1a**2))**0.5;
+
+**Définition de paramètres
+* NMax: Taille de boite maximale pour contenir le volume
+* CoNmax: Distance utilisée pour centrer le volume
+*NMax = (diagmax0)/xl0;
+
+cotmax0 = nmax*xl0;
+CoNmax = cotmax0*0.5;
+
+**Affichage de Nmax
+MESS 'NMax = 'NMax;
+ 
+*----------------------------------------------------------------------|
+* TABLES POUR CALCUL
+*----------------------------------------------------------------------|
+
+**Initialisation de variables
+* it: itération 
+it = 0;
+
+* pcrack1, crack1: front de la fissure, surface de la fisusre
+pcrack1 = TABL ;
+crack1 = TABL;
+
+* che1X, Rel1X: triage de phi et psi (?), blocages des ddl 
+che1X = TABL;
+Rel1X = TABL;
+ 
+*----------------------------------------------------------------------|
+* MAILLAGE FISSURE 
+*----------------------------------------------------------------------|
+
+**Valeurs geometriques pour la définition de la fissure 
+* a0: largeur de la fissure (front de fissure)
+* b0: profondeur de la fissure au bords
+* bbord: profondeur de la fissure ajoutée au centre de la fissure 
+a0 = 30.8E-09*RScale0;  
+rapab0 = 0.2;
+b0 = a0 * rapab0;
+bbord = 30.8E-09*RScale0;
+
+**Finesse du maillage
+* da0: densité du maillage de la fissure
+da0 = dx1; 
+
+**Changement du type d'éléments
+* &ELEM: Valeur initiale du types d'éléments
+&ELEM = VALE 'ELEM';
+OPTI ELEM TRI3;
+
+**Points de base pour la construction de fissure
+**Points décalés de dx1/2 pour éviter des problèmes numériques
+DENS (da0);
+* pf015: fissure en surface
+* pf234: fond de fissure
+pf0 = 0. 0. (dx1/2);
+pf1 = a0 0. (dx1/2);
+pf5 = (-1.*a0) 0. (dx1/2);
+pf2 = a0 bbord (dx1/2);
+pf3 = 0. (bbord+b0) (dx1/2);
+pf4 = (-1.*a0) bbord (dx1/2);
+
+**Lignes de base
+* lf1: ligne de fissure en surface
+* lf2: ligne de fond de fissure
+lf1 = (pf5 DROI pf0) DROI pf1;
+lf2 = (pf4 DROI pf3) DROI pf2;
+
+**Type de profil
+SI (prof EGA 1);
+**Profil parabolique 
+  nff1 = NBEL lf1;
+  lfron1 = (PARA nff1 Pf4 Pf3 Pf2) COUL 'ORAN';
+FINSI;
+
+SI (prof EGA 2);
+**Profil elliptique
+  un2 = MANU lf2 'CHPO' 'SCAL' 1.;
+  x2  = COOR lf2 1;
+  vy2 = b0 * ((un2 - ((x2/a0)**2))**0.5);
+  vy2 = vy2 NOMC 'UY';
+  lfron1 = (lf2 PLUS vy2) COUL 'ORAN';
+FINSI;
+
+SI (prof EGA 3);
+**Profil droit
+  pf3 = 0. bbord (dx1/2);
+  lfron1= ((pf4 DROI pf3) DROI pf2) COUL 'ORAN';
+FINSI;
+
+SI (prof EGA 4);
+**Profil echelle fausse
+  pf6 = (-1*a0) (bbord+b0) (dx1/2);
+  pf7 = 0 (bbord+b0) (dx1/2);
+  pf8 = (a0/18) bbord (dx1/2);
+  pf9 = a0 bbord (dx1/2);
+  lft1 = DROI 18 pf6 pf7;
+  lft2 = DROI 1 pf7 pf8;
+  lft3 = DROI 17 pf8 pf9;
+  lfron1 = lft1 ET lft2 ET lft3;  
+FINSI;
+
+**Inclinaison du front
+*DEPL lfron1 'PLUS' (2.1*e3*dx1);
+
+**Surface reglée
+* sfron1: surface représentant la fissure
+sfron1 = (REGL lfron1 lf1) COUL 'ROUG';
+
+**Création surface et front pour placement des dislocations
+* ldenv: réplique de la ligne de fissure en surface
+* lfenv: réplique de la ligne de fond de fissure
+* sfenv: réplique de la surface représentant la fissure
+OPTI ELEM QUA4;
+ldenv = (pf5 DROI pf0) DROI pf1;
+
+SI (prof EGA 1);
+**Profil parabolique
+  lfenv = PARA nff1 Pf4 Pf3 Pf2;
+FINSI;
+
+SI (prof EGA 2);
+**Profil elliptique
+  lfenvt = (pf4 DROI pf3) DROI pf2;
+  lfenv = (lfenvt PLUS vy2); 
+FINSI;
+
+SI (prof EGA 3);
+**Profil droit
+  lfenv = ((pf4 DROI pf3) DROI pf2);
+FINSI;
+
+SI (prof EGA 4);
+**Profil echelle
+  lfe1 = DROI 18 pf6 pf7;
+  lfe2 = DROI 1 pf7 pf8;
+  lfe3 = DROI 17 pf8 pf9;
+  lfenv = lfe1 ET lfe2 ET lfe3;
+FINSI;
+
+sfenv = REGL lfenv ldenv;
+
+**Rotation des volumes
+* Cen0: centre du cube
+Cen0 = 0. (L1/2) 0.;
+
+**Représentation graphique du front de fissure
+SI (graph);
+  TRAC eye1 (con0 ET sfron1) 'CACH';
+  TRAC eye1 (vol0 ET sfron1) 'CACH';
+FINSI;
+
+SI (Tyro EGA 0);
+**Rotation nulle (pas d'erreur numérique)
+  Ang1 = 0;
+  Axe1 = e1;
+  Ang2 = 0;
+  Axe2 = e1;
+FINSI;
+
+SI (Tyro EGA 1);
+**Rotation simple (pas d'erreur numérique)
+  Ang1 = 0;
+  Axe1 = e1;
+  Ang2 = 45;
+  Axe2 = e1;
+FINSI;
+
+SI (Tyro EGA 2);
+**Rotation tel que e1 devient ex 
+* Ang1, Axe1: angle et axe de la rotation 1
+  Ang1 = ACOS(((COOR 1 e1)*(COOR 1 ex))+((COOR 2 e1)*(COOR 2 ex))+
+  ((COOR 3 e1)*(COOR 3 ex)));
+  Axe1 = e1 PVEC ex;
+FINSI;
+
+  DEPL (vol0 ET sfron1 ET Cen0 ET sfenv ET lfron1) 'TOUR' Ang1 (0. 0. 0.) Axe1;
+  DEPL (e1 ET e2 ET e3 ET vdisl) 'TOUR' Ang1 (0. 0. 0.) Axe1;
+
+SI (Tyro EGA 2);
+**Rotation tel que e2 devient ey
+* Ang2, Axe2: angle et axe de la rotation 2
+  Ang2 = ACOS(((COOR 1 e2)*(COOR 1 ey))+((COOR 2 e2)*(COOR 2 ey))+
+  ((COOR 3 e2)*(COOR 3 ey)));
+  Axe2 = e2 PVEC ey;
+FINSI;
+
+  DEPL (vol0 ET sfron1 ET Cen0 ET sfenv ET lfron1) 'TOUR' Ang2 (0. 0. 0.) Axe2;
+  DEPL (e1 ET e2 ET e3 ET vdisl) 'TOUR' Ang2 (0. 0. 0.) Axe2;
+
+**On place le cube au centre du volume nmax
+* VecCen: vecteur directeur pour placer le volume au centre de l'espace
+VecCen = (CoNmax-(COOR 1 Cen0)) (CoNmax-(COOR 2 Cen0)) 
+(CoNmax-(COOR 3 Cen0));
+DEPL (vol0 ET sfron1 ET Cen0 ET sfenv ET lfron1) 'PLUS' VecCen;
+
+**Changement du type d'élément en type d'élément initiaux
+OPTI ELEM &ELEM ;
+MESS (NBEL lfron1);
+ 
+**Visualisation fissure
+SI(graph);
+  TRAC eye2 sfron1;
+  TRAC eye1 (con0 ET sfron1 ET cube1) 'CACH';
+  TRAC eye1 (con0 ET lfron1 ET cube1) 'CACH';
+  TRAC lfron1;
+FINS;
+ 
+**Enregistrement du front et de la surface de la fissure
+pcrack1.it = lfron1;
+crack1.it =  sfron1 ;
+
+**Creation des levels set
+psi1 phi1 = PSIP vol1 crack1.it 'DEUX' pcrack1.it;
+
+**Creation point pour les coupes
+pac = (0.5*((COOR 1 pa1)+(COOR 1 pa2))) (0.5*((COOR 2 pa1)+(COOR 2 pa2)))
+ (0.5*((COOR 3 pa1)+(COOR 3 pa2)));
+pam = (0.5*((COOR 1 pa5)+(COOR 1 pa8))) (0.5*((COOR 2 pa5)+(COOR 2 pa8)))
+ (0.5*((COOR 3 pa5)+(COOR 3 pa8)));
+ 
+**Visualisation des levels sets
+SI(graph);
+  TRAC phi1 vol0 'COUPE' pf0 pam pac ;
+  TRAC psi1 vol0 'COUPE' pf0 pf5 pf2 ;
+FINS;
+
+*----------------------------------------------------------------------|
+* FISSURE POUR CAMERA
+*----------------------------------------------------------------------|
+
+
+
+*----------------------------------------------------------------------|
+* CREATION DES ENVELOPPES INITIALES
+*----------------------------------------------------------------------|
+
+EnvA0 EnvB0 EnvC0 = CRENV lfenv ldenv sfenv Vol0 Ax0;
+
+SI (graph);
+  TRAC EnvA0;
+  TRAC EnvB0;
+  TRAC EnvC0; 
+FINS;
+
+SurfA0 SurfB0 SurfC0 = INCR lfenv ldenv sfenv VOl0 Ax0;
+
+SI (graph);
+  TRAC (SurfA0 ET SurfB0 ET SurfC0);
+FINS;
+
+SI (sortie);
+*  ficsort = CHAI 'evtk/szone';
+*  OPTI SORT ficsort;
+*  SORT 'VTK' vol0 'VOLU' SurfA0 'SurA' SurfB0 'SurB' SurfC0 'SurC';
+FINSI;
+
+*----------------------------------------------------------------------|
+* SORTIE DES COORDONNÉES
+*----------------------------------------------------------------------|
+
+SI coos;
+* CoTa: Tableau contenant les coordonnées des points du volume
+  CoTX = TABL;
+  CoTY = TABL;
+  CoTZ = TABL;
+
+**Appel de la procédure de création du tableau de sortie
+  CoTX CoTY CoTZ = SOPO Vol0;
+
+**Sortie
+  ficsort = CHAI 'evtk/CoorTot';
+  OPTI SORT ficsort;
+  SORT 'EXCE' CoTX CoTY CoTZ 'SEPA' 'TABU';
+
+FINS;
+
+*----------------------------------------------------------------------|
+* COEFFICIENTS POUR LE MODELE
+*----------------------------------------------------------------------|
+
+**Coefficients élastiques
+* Ey0, nu0: Module d'Young (Pa), coefficient de Poisson
+* rho0, mu0: densité, coefficient de cisaillement
+* Estar0:  Module d'Young étoile?
+Ey0 = mu0*1E06 *(1+nu0)*2* Scale0 * Scale0;
+*Ey0 = 2.106E11;
+
+*Ey0 = Ey0 * Scale0 * Scale0;
+*nu0 = 0.3 ;
+rho0= 7800. ;
+*mu0 = (0.5 * Ey0) / (1. + nu0) ;
+Estar0 = Ey0 / (1. - (nu0**2));
+ 
+**Loi de Paris  (on convertit C : mm -> m)
+mParis = 3.;
+CParis = 1.E-9 * 1.E-3;
+ 
+*----------------------------------------------------------------------|
+* MODELE ET MATERIAU
+*----------------------------------------------------------------------|
+
+* mod*, mat*: modèles, matériaux
+* *1, *23: zone XFEM, zone standard 
+
+**Zone de propagation (X-FEM)
+mod1 = MODE vol1 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE' 'XC8R';
+mat1 = MATE mod1 'YOUN' Ey0 'NU' nu0 'RHO' rho0;
+che1X.it = TRIE mod1 psi1 phi1;
+
+**Constructionsion des blocages des ddl X-fem non actifs dans 
+**les éléments de transition
+Rel1x . it = RELA mod1;
+
+**Éléments standards
+mod23 = MODE vol23 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE' 'CUB8';
+mat23 = MATE mod23 'YOUN' Ey0 'NU' nu0 'RHO' rho0;
+
+*mod1tot = MODE vol0 'MECANIQUE' 'ELASTIQUE' 'ISOTROPE' 'CUB8';
+*mat1tot = MATE mod1tot 'YOUN' Ey0 'NU' nu0 'RHO' rho0;
+
+**Modèle global
+mod1tot = mod1 ET mod23;
+mat1tot = mat1 ET mat23;
+ 
+*----------------------------------------------------------------------|
+* DEPLACEMENT ET CONDITIONS LIMITES
+*----------------------------------------------------------------------|
+*Force (en pression) imposée
+SI (STST EGA VRAI);
+
+* sy00: MPa
+* syy0: Valeur de la force imposée
+Sy00 = -40;
+syy0 = Sy00*1E06*Scale0 *Scale0;
+  
+**Calcul des conditions limites
+* cl*: condition limites
+cl1 = BLOQ pa0 'UX' 'UY' 'UZ'; 
+cl2 = BLOQ pa0x 'UZ';
+cl3 = BLOQ pa0z 'UX' 'UZ';
+cl1tot =  (cl1 ET cl2 ET cl3);
+
+**Créationd des forces appliquées au volume
+* for*: forces
+for1 = PRES 'MASS' mod23 shaut1 syy0;
+for2 = PRES 'MASS' mod23 sbas1 syy0;
+*for1 = PRES 'MASS' mod1tot shaut1 syy0;
+*for2 = PRES 'MASS' mod1tot sbas1 syy0;
+for1tot = for1 ET for2;
+
+**Visualisation des forces appliquées 
+SI(graph);
+  TRAC (vect for1tot 'FORC' 'BLEU') (con0 ET pcrack1.it) 'CACH';
+FINS;
+
+**Matrice élastique et assemblage
+Rig1tot = RIGI mod1tot mat1tot;
+K1tot = Rig1tot ET cl1tot ET (Rel1x.it);
+*K1tot = Rig1tot ET cl1tot;
+
+*Déplacement imposé 
+SINON;
+**conditions limites
+drocl = COTE 3 sbas1;
+cl1 = BLOQ 'DIRECTION' ez shaut1;
+cl2 = BLOQ 'DIRECTION' ez sbas1;
+cl3 = BLOQ 'DIRECTION' ey drocl;
+cl4 = BLOQ 'DIRECTION' ex Pa7;
+
+cl1tot = (cl1 ET cl2 ET cl3 ET cl4);
+
+**rigidité
+Rig1tot = RIGI mod1tot mat1tot;
+K1tot = Rig1tot ET cl1tot;
+
+**deplacement imposé
+for1tot = DEPI (0.018787*L1) cl1;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* INITIALISATION VARIABLES BOUCLE TEMPORELLE
+*----------------------------------------------------------------------|
+
+* logda, u1: pas de prop premiere boucle, deplacement
+logda = FAUX;
+u1 = TABL;
+u1.0 = RESO K1tot (0.*for1tot);
+ 
+* TK*:tableaux contenant les valeurs des FICs
+TKchpo1 = TABL;  
+TK1ev = TABL; 
+TK2ev = TABL; 
+TK3ev = TABL;
+TKchpo2 = TABL;  
+TK1se = TABL; 
+TK2se = TABL; 
+TK3se = TABL;
+Detot = TABL;
+
+* liste pour les itérations dislos / fissure
+disvo2 = LECT 0;
+Tdisvo = 0;
+
+*----------------------------------------------------------------------|
+* SORTIES O 
+*----------------------------------------------------------------------|
+* sorties pour O
+  u1phy = XFEM 'RECO' u1.it mod1tot;
+  Sigx1 = SIGM mod1tot mat1tot u1.it;
+  Sigxx1 = CHAN 'NOEUD' mod1tot Sigx1;
+  Sig1 = SIGM mod1tot mat1tot u1.0;
+  Sign1 = CHAN 'NOEUD' mod1tot Sig1;
+  Sigg1 = CHAN 'CHPO' Sign1 mod1tot;
+  ucrk1u ucrk1d = XFEM 'FISS' crack1.0  u1.0 mod1tot;
+
+**Si sorties activées
+  SI (sortie);
+
+**Sortie VTK des levres de fissure deformees
+    ficsort = CHAI 'evtk/defo' it;
+    adep = 10;
+
+**Lèvre superieure
+    DEPL crack1.it 'PLUS' (adep*ucrk1u);
+    ficsort = CHAI 'evtk/defosup' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' crack1.it 'DSUP';
+    DEPL crack1.it 'MOINS' (adep*ucrk1u);
+
+**Lèvre inferieure
+    DEPL crack1.it 'PLUS' (adep*ucrk1d);
+    ficsort = CHAI 'evtk/defoinf' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' crack1.it 'DINF';
+    DEPL crack1.it 'MOINS' (adep*ucrk1d);
+
+**Volume total
+    DEPL vol0 'PLUS' (adep*u1phy);
+    ficsort = CHAI 'evtk/defotot' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' u1.it 'FORC';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+
+**u1phy
+    ficsort = CHAI 'evtk/defophy' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' u1phy 'UPHY';
+
+**Enregistrement des deformations
+    Detot.it = u1phy;
+  FINSI;
+
+  SI (sortie);
+**Volume total déformé avec champ des contraintes
+    ficsort = CHAI 'evtk/contr' it;
+    DEPL vol0 'PLUS' (adep*u1phy);
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Sigg1 'CONT';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+
+**Volume total déformé avec champ des contraintes et dislos
+    ficsort = CHAI 'evtk/contr' it;
+    DEPL vol0 'PLUS' (adep*u1phy);
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Sigg1 'CONT';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+  FINSI;
+
+*----------------------------------------------------------------------|
+* ENVOI DES FACETTES SUR TRIDIS
+*----------------------------------------------------------------------|
+Surf0 = Env0 ET sfron1;
+Surf0 = CHAN 'TRI3' Surf0;
+*Surf0 = ORIE Surf0;
+*TRIDIS 'FACETS' Surf0;
+
+*----------------------------------------------------------------------|
+* CALCUL DE LA CISSION INITIALE
+*----------------------------------------------------------------------|
+
+**Calcul du champ des contraintes initialesr
+* Sig1: champ de contraintes
+* Sign1: champ de contraintes par noeud
+Sig1 = SIGM mod1tot mat1tot u1.0;
+Sign1 = CHAN 'NOEUD' mod1tot Sig1;
+
+**Contrainte calculée pour déterminer 
+**la nucléation de nouvelles dislocations
+*Tau = TABL;
+*REPE BTau 12;
+*  Tau.&BTau = RSS1 Sig1 Nplan.&BTau Burger.&BTau;
+
+*FIN BTau;
+
+*SI (graph);
+*TRAC Tau.2 vol1 mod1tot;
+*FINSI;
+
+*SI (graph) ;
+* TIT1 = CHAINE 'RESOLVED SHEAR STRESS [MPa]';
+* RSSL = TAU.1 ;
+
+* REPETER BOU3 1000 ;
+* TRAC RSSL vol0 mod1tot  'COUPE' pf0 pf5 pf2 'NCLK';
+*   ob1 = MENU TIT1 'Sys1' 'Sys2' 'Sys3' 'Sys4' 'Sys5' 'Sys6' 'Sys7' 
+*  'Sys8' 'Sys9' 'Sys10' 'Sys11' 'Sys12' '111' '010'; 
+*  SI (EGA ob1 'Sys1');
+*   RSSL = TAU.1 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys2');
+*   RSSL = TAU.2 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys3');
+*   RSSL = TAU.3 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys4');
+*   RSSL = TAU.4 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys5');
+*   RSSL = TAU.5 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys6');
+*   RSSL = TAU.6 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys7');
+*   RSSL = TAU.7 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys8');
+*   RSSL = TAU.8 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys9');
+*   RSSL = TAU.9 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys10');
+*   RSSL = TAU.10 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys11');
+*   RSSL = TAU.11 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys12');
+*   RSSL = TAU.12 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 '111');
+*   OEIL = OEILP ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 '010');
+*   OEIL = OEILD ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  QUITTER BOU3 ;
+* FIN BOU3 ;
+*FINSI ;
+
+*----------------------------------------------------------------------|
+* DISLOS ALÉATOIRES
+*----------------------------------------------------------------------|
+
+SI (((tynu EGA 0) OU (tynu EGA 2)) ET actri0);
+
+*----------------------------------------------------------------------|
+* CREATION DES POINTS D'ORIGINE DES DISLOCATIONS INITIALES
+*----------------------------------------------------------------------|
+
+**Initialisation variables
+* ndislo: nombre de dislocations à créer à chaque itération
+* ndislot: initialisation du nombre de dislocations total
+  ndislo = 24;
+  ndislot = 1;
+
+**Initialisation de variables pour la création de dislocations
+* sydislo0: système de chaque dislocation à créer
+* vdislo*: vecteur directeur des dislocations vis ou coin
+* p*dis0: points initial et final des dislocations vis ou coin
+* ldis0: taille des dislocations
+  sydislo0 = TABL;
+  vdislov0 = TABL;
+  vdisloc0 = TABL;
+  pivdis0 = TABL;
+  pfvdis0 = TABL;
+  picdis0 = TABL;
+  pfcdis0 = TABL;
+  pmidis0 = TABL;
+  ldis0 = TABL;
+
+**Système des dislocations à placer (temporaire)
+  sydislo0.1 = 3.;
+  sydislo0.2 = 2.;
+  sydislo0.3 = 3.;
+  sydislo0.4 = 4.;
+  sydislo0.5 = 5.;
+  sydislo0.6 = 6.;
+  sydislo0.7 = 7.;
+  sydislo0.8 = 8.;
+  sydislo0.9 = 9.;
+  sydislo0.10 = 10.;
+  sydislo0.11 = 11.;
+  sydislo0.12 = 12.;
+  sydislo0.13 = 1.;
+  sydislo0.14 = 2.;
+  sydislo0.15 = 3.;
+  sydislo0.16 = 4.;
+  sydislo0.17 = 5.;
+  sydislo0.18 = 6.;
+  sydislo0.19 = 7.;
+  sydislo0.20 = 8.;
+  sydislo0.21 = 9.;
+  sydislo0.22 = 10.;
+  sydislo0.23 = 11.;
+  sydislo0.24 = 12.;
+  sydislo0.25 = 1.;
+  sydislo0.26 = 2.;
+  sydislo0.27 = 3.;
+  sydislo0.28 = 4.;
+  sydislo0.29 = 5.;
+  sydislo0.30 = 6.;
+  sydislo0.31 = 7.;
+  sydislo0.32 = 8.;
+  sydislo0.33 = 9.;
+  sydislo0.34 = 10.;
+  sydislo0.35 = 11.;
+  sydislo0.36 = 12.;
+  sydislo0.37 = 1.;
+  sydislo0.38 = 2.;
+  sydislo0.39 = 3.;
+  sydislo0.40 = 4.;
+  sydislo0.41 = 5.;
+  sydislo0.42 = 6.;
+  sydislo0.43 = 7.;
+  sydislo0.44 = 8.;
+  sydislo0.45 = 9.;
+  sydislo0.46 = 10.;
+  sydislo0.47 = 11.;
+  sydislo0.48 = 12.;
+
+**Création des vecteurs contenant les directions des dislocations
+  REPE Bsydi ndislo;
+    ii = ENTI(&Bsydi);
+    vdislov0.ii = Burger.(ENTI(sydislo0.ii));
+    vdisloc0.ii = Coin.(ENTI(Sydislo0.ii));
+  FIN Bsydi;
+
+* Ldislo: longueur des dislocations
+  Ldislo = Tdis0;
+
+**Affichage si graphiques activés
+  SI (graph);
+    TRAC (lfenv ET ldenv);
+    TRAC sfenv;
+    TRAC (sfenv ET sfron1);
+  FINSI;
+
+**Appel de la procédure CRENV (Création des enveloppes)
+  EnvA EnvB EnvC = CRENV lfenv ldenv sfenv Vol0 Ax0;
+
+**Visualisation des enveloppes créés
+  SI (graph);
+    TRAC (EnvA ET Con0) 'CACH';
+    TRAC (EnvC ET Con0) 'CACH';
+  FINSI;
+
+**Boucle de placement du point initial des dislocations
+  REPE BDislo;
+
+**Direction de la dislocation
+* Si0: valeur pour déterminer le sens de la dislocation
+* Ldt: longueur de la dislocation tenant en compte son signe
+    Si0t = BRUI 'BLAN' 'UNIF' 0.5 0.5 1;
+    Si0 = ENTI 'PROCHE' (EXTR Si0t 1);
+    SI (Si0 EGA 0);
+      Ldt = -1*Ldislo;
+    SINON;
+      Ldt = Ldislo;
+    FINSI;
+
+**Création des vecteurs temporaires de direction
+* dirdis*: direction des dislocations vis ou coins
+    dirdivp0 = (vdislov0.ndislot) * (0.5*Ldt);
+    dirdivm0 = (vdislov0.ndislot) * (-0.5*Ldt);
+    dirdicp0 = (vdisloc0.ndislot) * (0.5*Ldt);
+    dirdicm0 = (vdisloc0.ndislot) * (-0.5*Ldt);
+
+**Création d'un point aleatoire
+* Coo*: coordonnées aléatoires
+    Cooxt = BRUI 'BLAN' 'UNIF' 0  ((L1a/2)-(Ldislo/2)) 1 1;
+    Cooyt = BRUI 'BLAN' 'UNIF' (L1/2)  ((L1/2)-(Ldislo/2)) 1 78;
+    Coozt = BRUI 'BLAN' 'UNIF' 0  ((L1/2)-(Ldislo/2)) 1 125;
+
+**Extraction des valeurs de la liste
+    Coox = EXTR Cooxt 1;
+    Cooy = EXTR Cooyt 1;
+    Cooz = EXTR Coozt 1;
+
+**Création du point central de la dislocation
+* Ptemp0: Point central de dislocations à tester
+    Ptemp0 = Coox Cooy Cooz;
+
+**On déplace le point pour qu'il soit à l'intérieur du volume
+    DEPL (Ptemp0) 'TOUR' Ang1 (0. 0. 0.) Axe1;
+    DEPL (Ptemp0) 'TOUR' Ang2 (0. 0. 0.) Axe2;
+    DEPL (Ptemp0) 'PLUS' VecCen;
+
+**Création des points initiaux de la dislocation
+* Ptemp0i*: Point inital de la dislocation si elle est vis ou coin
+    Ptemp0iv = 0. 0. 0.;
+    Ptemp0ic = 0. 0. 0.;
+    DEPL (Ptemp0iv ET Ptemp0ic) 'PLUS' Ptemp0;
+    DEPL Ptemp0iv 'PLUS' dirdivm0;
+    DEPL Ptemp0ic 'PLUS' dirdicm0;
+
+**Création des points finaux de la dislocation
+* Ptemp0f*: Point final de la dislocation si elle est vis ou coin
+    Ptemp0fv = 0. 0. 0.;
+    Ptemp0fc = 0. 0. 0.;
+    DEPL (Ptemp0fv ET Ptemp0fc) 'PLUS' Ptemp0;
+    DEPL Ptemp0fv 'PLUS' dirdivp0;
+    DEPL Ptemp0fc 'PLUS' dirdicp0;
+
+**Création de la dislo 
+Drdiv0 = Ptemp0iv DROI 1 Ptemp0fv;
+Drdic0 = Ptemp0ic DROI 1 Ptemp0fc;
+
+**Calcul de phi/psi coin
+phidv psidv = PSIP Drdiv0 sfron1 'DEUX' lfron1;
+
+**Calcul de phi/psi vis
+phidc psidc = PSIP Drdic0 sfron1 'DEUX' lfron1;
+
+**Calcul de phi/psi coin true
+  phicit = EXTR phidc 'VALE' Ptemp0ic;
+  psicit = EXTR psidc 'VALE' Ptemp0ic;
+  phicft = EXTR phidc 'VALE' Ptemp0fc;
+  psicft = EXTR psidc 'VALE' Ptemp0fc;
+
+  phici = EXTR phicit 1;
+  psici = EXTR psicit 1;
+  phicf = EXTR phicft 1;
+  psicf = EXTR psicft 1;
+
+**Calcul de phi/psi vis true
+* Extraction des valeurs de phi et psi 
+  phivit = EXTR phidv 'VALE' Ptemp0iv;
+  psivit = EXTR psidv 'VALE' Ptemp0iv;
+  phivft = EXTR phidv 'VALE' Ptemp0fv;
+  psivft = EXTR psidv 'VALE' Ptemp0fv;
+
+  phivi = EXTR phivit 1;
+  psivi = EXTR psicit 1;
+  phivf = EXTR phicft 1;
+  psivf = EXTR psicft 1;
+
+**Valeurs pour coin
+* Modification de phici
+  SI (phici < 0);
+    phicir = -1;
+  FINSI;
+
+  SI (phici > 0);
+    phicir = 1;
+  FINSI;
+
+  SI (phici EGA 0);
+    phicir = 0;
+  FINSI;
+
+* Modification de psici
+  SI (psici < 0);
+    psicir = -1;
+  FINSI;
+
+  SI (psici > 0);
+    psicir = 1;
+  FINSI;
+
+  SI (psici EGA 0);
+    psicir = 0;
+  FINSI;
+
+* Modification de phicf
+  SI (phicf < 0);
+    phicfr = -1;
+  FINSI;
+
+  SI (phicf > 0);
+    phicfr = 1;
+  FINSI;
+
+  SI (phicf EGA 0);
+    phicfr = 0;
+  FINSI;
+
+* Modification de psicf
+  SI (psicf < 0);
+    psicfr = -1;
+  FINSI;
+
+  SI (psicf > 0);
+    psicfr = 1;
+  FINSI;
+
+  SI (psicf EGA 0);
+    psicfr = 0;
+  FINSI;
+
+**Valeurs pour vis
+* Modification de phivi
+  SI (phivi < 0);
+    phivir = -1;
+  FINSI;
+
+  SI (phivi > 0);
+    phivir = 1;
+  FINSI;
+
+  SI (phivi EGA 0);
+    phivir = 0;
+  FINSI;
+
+* Modification de psivi
+  SI (psivi < 0);
+    psivir = -1;
+  FINSI;
+
+  SI (psivi > 0);
+    psivir = 1;
+  FINSI;
+
+  SI (psivi EGA 0);
+    psivir = 0;
+  FINSI;
+
+* Modification de phivf
+  SI (phivf < 0);
+    phivfr = -1;
+  FINSI;
+
+  SI (phivf > 0);
+    phivfr = 1;
+  FINSI;
+
+  SI (phivf EGA 0);
+    phivfr = 0;
+  FINSI;
+
+* Modification de psivf
+  SI (psivf < 0);
+    psivfr = -1;
+  FINSI;
+
+  SI (psivf > 0);
+    psivfr = 1;
+  FINSI;
+
+  SI (psivf EGA 0);
+    psivfr = 0;
+  FINSI;
+
+**Calcul des variables
+phiv = phivir + phivfr;
+psiv = psivir + phivfr;
+phic = phicir + phicfr;
+psic = psicir + psicfr;
+
+**Test phi/psi
+
+SI ((ABS(phiv) EGA 2) ET (ABS(phic) EGA 2));
+
+  LoDis = VRAI;
+
+SINON;
+
+  SI ((psiv EGA 2) ET (psic EGA 2));
+
+    LoDis = VRAI;
+
+  SINON;
+
+    LoDis = FAUX;
+
+  FINSI;
+
+FINSI;
+
+**Enregistrement de la dislocation si à l'intérieur du volume
+**Et incrémentation de ndislot
+    SI LoDis;
+      pivdis0.ndislot = Ptemp0iv;
+      pfvdis0.ndislot = Ptemp0fv;
+      picdis0.ndislot = Ptemp0ic;
+      pfcdis0.ndislot = Ptemp0fc;
+      pmidis0.ndislot = Ptemp0;
+      ldis0.ndislot = Ldt;
+      ndislot = (ndislot + 1);
+    FINSI;
+
+**Si on a crée toutes les dislos à faire, on quitte la boucle
+    SI (ndislot EGA (ndislo+1));
+      QUIT BDislo;
+    FINSI;
+ 
+  FIN BDislo;
+
+**Initialisation pour ajouter des dislos à chaque itération
+  ndisobj = ndislot;
+
+*----------------------------------------------------------------------|
+* CREATION DES DISLOCATIONS INITIALES SUR TRIDIS
+*----------------------------------------------------------------------|
+
+**Tableau pour forcer le système des dislocations
+  Sys0 = TABL;
+
+* TT: mode de création de dislocations
+  TT = 2;
+
+* *Nuc: coordonnées des points pour la nucléation des dislocations
+  SI (TT EGA 1);
+
+**Creation des dislocations avec Tau (calculé)
+    REPE BCrdis ndislo;
+      XNuc = COOR 1 pmidis0.&BCrdis;
+      YNuc = COOR 2 pmidis0.&BCrdis;
+      ZNuc = COOR 3 pmidis0.&BCrdis;
+      vtruc = PROG Tau.1 Tau.2 Tau.3 Tau.4 Tau.5 Tau.6 Tau.7 
+       Tau.8 Tau.9 Tau.10 Tau.11 Tau.12 
+       XNuc YNuc ZNuc ldis0.&BCrdis;
+
+*    TRIDIS 'NUCLEAT' vtruc 'FRANCK';
+    FIN BCrdis;
+
+  SINON;
+
+**Creation des dislocations avec Sys0(forcé)
+    REPE BCis2 ndislo;
+      XNuc = COOR 1 pmidis0.&BCis2;
+      YNuc = COOR 2 pmidis0.&BCis2;
+      ZNuc = COOR 3 pmidis0.&BCis2;
+
+**Création de Sys0
+  REPE BSys 12;
+    Sys0.&BSys = 0.;
+  FIN BSys;
+
+inda0 = ENTI(sydislo0.&BCis2);
+Sys0.inda0 = 1.;
+
+      vtruc = PROG Sys0.1 Sys0.2 Sys0.3 Sys0.4 Sys0.5 Sys0.6 Sys0.7 
+       Sys0.8 Sys0.9 Sys0.10 Sys0.11 Sys0.12 
+       XNuc YNuc ZNuc ldis0.&BCis2;
+      LIST (vtruc);
+      TRIDIS 'NUCLEAT' vtruc 'FRANK';
+    FIN BCis2;
+
+* vtruc = PROG Sys0.1 Sys0.2 Sys0.3 Sys0.4 Sys0.5 Sys0.6 Sys0.7 
+*     Sys0.8 Sys0.9 Sys0.10 Sys0.11 Sys0.12 CoNmax CoNmax CoNmax 4.;
+*TRIDIS 'NUCLEAT' vtruc 'FRANK';
+
+  FINSI;
+
+*----------------------------------------------------------------------|
+* VISUALISATION DES DISLOCATIONS INITIALES
+*----------------------------------------------------------------------|
+
+**Initialisation des variables
+* Trdi: Contient les dislocations présentes à chaque pas
+* LiDi*: Variable où on ajoute les dislocations crées à chaque étape
+  Trdi = TABL;
+  LiDiv = pa1;
+  LiDic = pa1;
+
+**Boucle de creation des dislocations vis
+  REPE BLiDi ndislo;
+   DrDis = (pivdis0.&BLiDi DROI pfvdis0.&BLiDi) COUL 'CARA';
+   LiDiv = LiDiv ET DrDis;
+  FIN BLiDi;
+
+**Boucle de creation des dislocations coin
+  REPE BLiDi ndislo;
+   DrDis = (picdis0.&BLiDi DROI pfcdis0.&BLiDi) COUL 'POUR';
+   LiDic = LiDic ET DrDis;
+  FIN BLiDi;
+
+  Trdi.0 = (LiDic ET LiDiv);
+
+**Visualisation des dislocations
+  SI (graph);
+    TRAC (Con0 ET sfron1 ET LiDiv ET LiDic ET cube1);
+  FINSI;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* DISLOS SUR LE FRONT DE FISSURE
+*----------------------------------------------------------------------|
+
+SI (((tynu EGA 1) OU (tynu EGA 2))ET actri0);
+
+**Tableau pour forcer le système des dislocations
+  Sys0 = TABL;
+
+**Création de Sys0
+* Sys0: vecteur qui liste les dislocations par système à créer (forcées)
+  REPE BSys 12;
+    Sys0.&BSys = 0.;
+  FIN BSys;
+
+**On remplit Sys0 selon les systèmes qu'on veux pour les dislocations
+  Sys0.2 = 5;
+
+**Création des points sur la fissure initiale avec le bon nb de points
+  PDisl = REMA lfron1 (nodi+2);
+
+**Avancement des points de la fissure
+  DEPL PDisl 'PLUS' Vdisl;
+
+**Boucle sur les points pour faire des dislos
+  REPE BDF1 nodi;
+    PNuc = PDisl POIN (&BDF1+1);
+    XNuc = COOR 1 PNuc;
+    YNuc = COOR 2 PNuc;
+    ZNuc = COOR 3 PNuc;
+    vtruc = PROG Sys0.1 Sys0.2 Sys0.3 Sys0.4 Sys0.5 Sys0.6 Sys0.7
+     Sys0.8 Sys0.9 Sys0.10 Sys0.11 Sys0.12 
+     XNuc YNuc ZNuc Tdis0;
+    TRIDIS 'NUCLEAT' vtruc 'FRANK';
+
+  FIN BDF1;
+
+**Visualisation des dislocations
+  SI (graph);
+    TRAC (Con0 ET sfron1 ET Pdisl ET cube1);
+  FINSI;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* DEBUT BOUCLE TEMPORELLE
+*----------------------------------------------------------------------|
+
+**Nombre d'itérations
+nt1 = 3;
+ 
+**Initialisation de la boucle
+REPE BT1 nt1;
+ 
+  it = it + 1;
+  SAUT lign;
+  MESS '***********************' it '*************************';
+  TITR (CHAI 'iteration ' it);
+ 
+*----------------------------------------------------------------------|
+* PROPAGATION ELEMENTAIRE DE LA FISSURE
+*----------------------------------------------------------------------|
+
+**Si propagation de fissure
+SI(logda);
+ 
+**Angle de propagation
+* un1: champ de points unitaire au front
+* sgnK2: signe de K2G
+* masK2: masque pour éviter que K2 soit nul 
+* K2G: valeur de K2 modifié pour éviter des trucs faux
+* tet1c: angle de propagation
+* ETIP*: direction de la fissure dans le repère local
+* DA1VEC: nouvelle direction de propagation
+  un1 = MANU 'CHPO' pcrack1 . (it - 1)  'SCAL' 1.;
+**Angle
+  sgnK2 = (MASQ K2G 'EGSUPE' 0.) - (MASQ K2G 'INFERIEUR' 0.);
+**Modif pour etre tranquille
+  masK2 = MASQ (ABS K2G) 'EGINFE' (1.E-8*(ABS K1G));
+  K2G = (masK2) + ((un1 - masK2) * K2G);
+    tet0c = K1G / K2G;
+    tet8c = (tet0c**2) + (8. * un1);
+    tet1c = tet0c - ( sgnK2 * (tet8c**0.5) );
+    tet1c = 2. * (ATG (0.25 * tet1c));
+    tet1c = (0. * masK2 ) + ((un1 - masK2) * tet1c);
+**On recupere la direction du repere local de la fissure (CHPOINT)
+  ETIP1 = KTAB . 'UTILTET1' . 'DIRECTION1';
+  ETIP2 = KTAB . 'UTILTET1' . 'DIRECTION2';
+**On fait tourner de l'angle critique 
+  DA1VEC = ((COS tet1c) * ETIP1) + ((SIN tet1c) * ETIP2);
+ 
+**Vitesse de propagation
+* K1eff: K1 effectif
+* K1min: Valeur minimale de K1
+* dadn: "Vitesse" minimale de la fissure
+* dn: dn correspondant à une avancée minimale de la fissure
+* DA1VEC: vecteur contenant la direction et la vitesse de propagation
+  K1eff = ( (K1G**2) + (K2G**2) )**0.5;
+  K1eff = ( (K1G**2) + (K2G**2) + ((Estar0/mu0)*(K3G**2)) )**0.5;
+**Passage en MPa.m^0.5
+  K1eff = K1eff * 1.E-6;
+**quel est le dn correspondant a da1min ?
+  K1min= MINI K1eff 'ABS';
+  dadn = CParis * (K1min**mParis);
+  dn = da1min / dadn;
+  dadn = (CParis * dn) * (K1eff**mParis) ;
+  DA1VEC = dadn * DA1VEC;
+ 
+**Création du maillage par transaltion
+  pcrk1 = pcrack1 . (it - 1) PLUS DA1VEC; 
+
+**Visualisation de la vitesse sur la fissure
+  SI (graph);
+    TRAC (VECT DA1VEC 1) (pcrack1 . (it - 1) ET con0); 
+  FINSI;
+ 
+**Calcul de champ points utiles
+**on calcul la distance signee a la paroi 
+  dis0 = PSIP pcrack1 . (it - 1) env0;
+  dis1 = PSIP pcrk1              env0;
+**on cree un chpoint permettant de savoir si un point est a l interieur 
+  unvol1 = MANU 'CHML' vol0 'SCAL' 1.;
+  uncrk1 = PROI pcrk1 unvol1;
+ 
+*** Etape 1 : traitement des segments "a cheval" sur le bord  ***
+**boucle sur les segments de pcrk1 
+  dismall1 = 1.E-6 * da0;
+  ncrk1 = NBEL pcrk1;
+  icrk1 = 0;
+  REPE Bcrk1 ncrk1;
+    icrk1 = icrk1 + 1;
+**  recup des segments et des points    
+    pcrk1i = ELEM pcrk1              icrk1;
+    pt1a = POIN pcrk1i 'INITIAL';    pt1b = POIN pcrk1i 'FINAL';
+**  test pour savoir si a cheval
+    un1a = EXTR uncrk1 pt1a 'SCAL';  un1b = EXTR uncrk1 pt1b 'SCAL';
+    SI((ABS(un1a - un1b)) >eg 0.5);
+      phi1a = EXTR dis1 pt1a 'PHI';    phi1b = EXTR dis1 pt1b 'PHI';
+      SI(un1a < 0.5);
+**  il faut ramener le point pt1a    
+       v1a = phi1a / (phi1a - phi1b);
+       v1a = v1a * (pt1b MOIN pt1a);
+       DEPL pt1a 'PLUS' v1a;
+      SINO;
+**  il faut ramener le point pt1b    
+       v1b = phi1b / (phi1b - phi1a);
+       v1b = v1b * (pt1a MOIN pt1b);
+       DEPL pt1b 'PLUS' v1b;
+      FINS;
+    FINS;
+  FIN Bcrk1;
+ 
+*** Etape 2 : traitement des points encore a l'exterieur *** 
+**mise a jour de uncrk1
+  uncrk1 = PROI pcrk1 unvol1;
+  icrk1 = 0;
+  REPE Bcrk2 ncrk1;
+    icrk1 = icrk1 + 1;
+**  recup des segments et des points    
+    pcrk1i = ELEM pcrk1              icrk1;
+    pt1a = poin pcrk1i 'INITIAL'; 
+**  pt1a a l exterieur ?
+    un1a = EXTR uncrk1 pt1a 'SCAL';
+    SI(un1a < 0.5);
+      pcrk0i = ELEM pcrack1 . (it - 1) icrk1;
+      pt0a = poin pcrk0i 'INITIAL'; 
+**    distance signée associée
+      phi0a = EXTR dis0 pt0a 'PHI';
+      phi1a = EXTR dis1 pt1a 'PHI';
+**    il faut ramener le point pt1a    
+      v1a = phi1a / (phi0a - phi1a);
+      v1a = v1a * (pt1a MOIN pt0a);
+      DEPL pt1a 'PLUS' v1a;
+    FINS;
+  FIN Bcrk2;
+
+**sans oublier le dernier point du dernier segment
+  pt1a = POIN pcrk1i 'FINAL'; 
+**  pt1a a l exterieur ?
+  un1a = EXTR uncrk1 pt1a 'SCAL';
+  SI(un1a < 0.5);
+**    recup des segments et des points du front precedent
+    pcrk0i = ELEM pcrack1 . (it - 1) ncrk1;
+    pt0a = POIN pcrk0i 'FINAL'; 
+**    distance signée associée
+    phi0a = EXTR dis0 pt0a 'PHI';
+    phi1a = EXTR dis1 pt1a 'PHI';
+**    il faut ramener le point pt1a    
+    v1a = phi1a / (phi0a - phi1a);
+    v1a = v1a * (pt1a MOIN pt0a);
+    DEPL pt1a 'PLUS' v1a;
+  FINS;
+
+*** si tous les points du front sont sortis 
+**  c est qu on a tout cassé !!! => on quitte
+   meshun1 = EXTR uncrk1 'MAILLAGE';
+   SI(EGA (TYPE meshun1) 'ENTIER');   QUIT BT1;   FINS;
+ 
+*** Etape 3 : points sur le bord qui sont entrés a linterieur *** 
+**mise a jour de dis1
+  dis1 = PSIP pcrk1 env0;
+**1er point du 1er segment  
+    pcrk0i = ELEM pcrack1 . (it - 1) 1;
+    pt0a = POIN pcrk0i 'INITIAL';
+    phi0a = EXTR dis0 pt0a 'PHI';
+    SI((ABS phi0a) <EG dismall1);		
+      pcrk1i = ELEM pcrk1 1;
+      pt1a = POIN pcrk1i 'INITIAL';
+      phi1a = EXTR dis1 pt1a 'PHI';
+      SI((ABS phi1a) > dismall1);     
+        pt0b = POIN pcrk0i 'FINAL';
+        phi0b= EXTR dis0 pt0a 'PHI';
+        pt1b = POIN pcrk1i 'FINAL';
+        phi1b = EXTR dis1 pt1b 'PHI';
+        v1a = phi1a / (phi1b - phi1a) ;
+        v1a = v1a * (pt1a MOIN pt1b);
+        DEPL pt1a 'PLUS' v1a;
+      FINS;
+    FINS;
+**dernier point du dernier segment  
+    pcrk0i = ELEM pcrack1 . (it - 1) ncrk1;
+    pt0b = POIN pcrk0i 'FINAL';
+    phi0b= EXTR dis0 pt0a 'PHI';
+    SI((ABS phi0b) <EG dismall1);
+      pcrk1i = ELEM pcrk1 ncrk1;
+      pt1b = POIN pcrk1i 'FINAL';
+      phi1b= EXTR dis1 pt1b 'PHI';
+      SI((ABS phi1b) > dismall1);     
+        pt0a = POIN pcrk0i 'INITIAL';
+        phi0a = EXTR dis0 pt0a 'PHI';
+        pt1a = POIN pcrk1i 'INITIAL';
+        phi1a = EXTR dis1 pt1a 'PHI';
+        v1b = phi1b / (phi1a - phi1b);
+        v1b = v1b * (pt1b MOIN pt1a);
+        DEPL pt1b 'PLUS' v1b;
+      FINS;
+    FINS;
+
+*** on recupere le vrai nouveau front ***
+  pcrack1.it = ELEM pcrk1 'APPUYE'  meshun1;
+  SI((FLOT (it / 2)) EGA ((FLOT it) / 2.));
+    pcrack1.it = pcrack1.it COUL 'ROUG';
+  SINO;
+    pcrack1.it = pcrack1.it COUL 'ORAN';
+  FINS; 
+
+*** on maille la surface fissuree ***
+  &ELEM = VALE 'ELEM';
+  OPTI 'ELEM' TRI3;
+  SI (graph);
+    TRAC (pcrk1 ET pcrack1.(it-1));
+  FINSI;
+  nregl1 = 1 + (ENTI (da1min / da0));
+  sfiss1 = REGL pcrk1 nregl1 pcrack1.(it-1) ;
+*** on retraite la surface fissuree cree au debut ***
+  ELIM sfiss1 dismall1;
+  sfiss1 = (REGE sfiss1) ELEM 'TRI3';
+  crack1.it = sfiss1 ET crack1.(it-1) ; 
+  OPTI 'ELEM' &ELEM;
+
+*--------------------------------------------------------------------|
+* CREATION D'ENVELOPPES
+*--------------------------------------------------------------------|
+
+SurfA1 SurfB1 SurfC1 = INCR (pcrack1.it) ldenv (crack1.it) Vol0 Ax0;
+
+SI (graph);
+TRAC (SurfA1 ET SurfB1 ET SurfC1);
+FINS;
+
+Surf0 = CHAN 'TRI3' sfiss1;
+*Surf0 = ORIE Surf0;
+*TRIDIS 'FACETS' sfiss1;
+
+SI (sortie);
+ficsort = CHAI 'evtk/szone' it;
+OPTI SORT ficsort;
+SORT 'VTK' Vol0 'VOLU' SurfA1 'SurA' SurfB1 'SurB' SurfC1 'SurC';
+
+FINSI;
+
+**Création de la surface et du front pour les enveloppes
+**Les fronts doivent compter un nombre d'éléments constant 
+**indépendament de l'itération
+*OPTI ELEM QUA4;
+* ltfi: front de l'itération précédente
+* lfenv: nouveau front
+*ltfi = lfenv;
+
+*SI (NON((NBNO(pcrack1.it)) EGA (NBNO(lfenv))));
+**On remaille si le nombre d'éléments est différent 
+*  MESS 'Procedure REMA';
+*  lfenv = REMA pcrack1.it (NBNO(lfenv)); 
+*SINON;
+*  lfenv = pcrack1.it;
+*FINSI;
+
+**Création de la nouvelle surface
+* stem: surface réglée de la fissure
+*stem = REGL ltfi nregl1 lfenv;
+*ELIM stem dismall1;
+*stem = (REGE stem) ELEM 'QUA4';
+*sfenv = (sfenv ET stem); 
+*OPTI 'ELEM' &ELEM;
+ 
+*** fin de l avancée du maillage du front **********************
+ 
+*----------------------------------------------------------------------|
+* ACTUALISATIONS
+*----------------------------------------------------------------------|
+
+**Levels sets
+  psi1 phi1 = PSIP vol1 crack1.it  'DEUX'  pcrack1.it;
+
+SI (actri0);
+**Position des positions des dislos
+**Appel de DDCOOR
+*  S1 S2 S3 E1 E2 E3 = TRIDIS 'DDCOOR';
+
+**Appel de PSDI
+*  phidi1 psidi1 = PSDI S1 S2 S3 E1 E2 E3 pcrack1.it crack1.it;
+
+**Création de la sortie
+
+  SI (sortv);
+*    ficsort = CHAI 'evtk/PhiDis' it ;
+*    OPTI SORT ficsort;
+*    SORT 'EXCE' phidi1 'SEPA' 'TABU';
+  
+*    ficsort = CHAI 'evtk/PsiDis' it ;
+*    OPTI SORT ficsort;
+*    SORT 'EXCE' psidi1 'SEPA' 'TABU';
+  FINSI;
+FINSI;
+
+**Visualisation des nouveaux levels sets
+  SI(graph);
+    TRAC phi1 vol0 isov1 'COUPE' pf0 pam pac;
+    TRAC psi1 vol0 isov1 'COUPE' pf0 pf5 pf2;
+  FINS;
+ 
+**Modèle et rigidité
+  Che1X.it = TRIE mod1tot psi1 phi1;
+ 
+**Blocages des ddl X-fem non actifs dans les éléments de transition
+  Rel1x.it = RELA mod1tot;
+  Rig1tot = RIGI mod1tot mat1tot;
+  K1tot = Rig1tot ET cl1tot ET (Rel1x.it) ;
+*  K1tot = Rig1tot ET cl1tot ;
+
+
+*----------------------------------------------------------------------|
+* NUCLEATION DE DISLOCATIONS ALÉATOIRES
+*----------------------------------------------------------------------|
+
+SI ((doubti EGA 1) ET actri0);
+
+*----------------------------------------------------------------------|
+* CREATION DES POINTS D'ORIGINE DES DISLOCATIONS A CHAQUE BOUCLE
+*----------------------------------------------------------------------|
+
+SI ((tynu NEG 0) ET (it EGA 2));
+  ndisobj = 0;
+  ndislo = 5;
+  ndislot = 0;
+
+**Initialisation de variables pour la création de dislocations
+* sydislo0: système de chaque dislocation à créer
+* vdislo*: vecteur directeur des dislocations vis ou coin
+* p*dis0: points initial et final des dislocations vis ou coin
+* ldis0: taille des dislocations
+  sydislo0 = TABL;
+  vdislov0 = TABL;
+  vdisloc0 = TABL;
+  pivdis0 = TABL;
+  pfvdis0 = TABL;
+  picdis0 = TABL;
+  pfcdis0 = TABL;
+  pmidis0 = TABL;
+  ldis0 = TABL;
+
+**Système des dislocations à placer (temporaire)
+  sydislo0.1 = 1.;
+  sydislo0.2 = 2.;
+  sydislo0.3 = 3.;
+  sydislo0.4 = 4.;
+  sydislo0.5 = 5.;
+  sydislo0.6 = 6.;
+  sydislo0.7 = 2.;
+  sydislo0.8 = 2.;
+  sydislo0.9 = 2.;
+  sydislo0.10 = 2.;
+
+**Création des vecteurs contenant les directions des dislocations
+  REPE Bsydi ndislo;
+    ii = ENTI(&Bsydi);
+    vdislov0.ii = Burger.(ENTI(sydislo0.ii));
+    vdisloc0.ii = Coin.(ENTI(Sydislo0.ii));
+  FIN Bsydi;
+
+FINSI;
+
+* Ldislo: longueur des dislocations
+  Ldislo = Tdis0;
+
+**Appel de la procedure CRENV (Création des enveloppes)
+* Env*: enveloppes pour placement des dislocations
+*  EnvA  EnvB EnvC = CRENV lfenv ldenv sfenv Vol0 Ax0;
+
+**Visualisation des enveloppes
+  SI (graph);
+    TRAC (EnvA ET Con0) 'CACH';
+    TRAC (EnvC ET Con0) 'CACH';
+  FINSI;
+
+**Nouveau nombre de dislocations avant l'ajout de dislocations
+* ndisobj: nombre de dislocations à atteindre
+* ndislosy: itérateur
+  ndisobj = ndisobj + ndislo;
+  ndislosy = 1;
+
+**Boucle de placement du point initial des dislocations
+  REPE BDislo;
+
+**Direction de la dislocation
+* Si0: valeur pour déterminer le sens de la dislocation
+* Ldt: longueur de la dislocation tenant en compte son signe
+    Si0t = BRUI 'BLAN' 'UNIF' 0.5 0.5 1;
+    Si0 = ENTI 'PROCHE' (EXTR Si0t 1);
+    SI (Si0 EGA 0);
+      Ldt = -1*Ldislo;
+    SINON;
+      Ldt = Ldislo;
+    FINSI;
+    MESS Ldt;
+
+**Création des vecteurs temporaires de direction
+* dirdis*: direction des dislocations vis ou coins
+    dirdivp0 = (vdislov0.ndislosy) * (0.5*Ldt);
+    dirdivm0 = (vdislov0.ndislosy) * (-0.5*Ldt);
+    dirdicp0 = (vdisloc0.ndislosy) * (0.5*Ldt);
+    dirdicm0 = (vdisloc0.ndislosy) * (-0.5*Ldt);
+
+**Création d'un point aleatoire
+* Coo*: coordonnées aléatoires
+    Cooxt = BRUI 'BLAN' 'UNIF' 0  (L1a/2) 1 15;
+    Cooyt = BRUI 'BLAN' 'UNIF' (L1/2)  (L1/2) 1 31;
+    Coozt = BRUI 'BLAN' 'UNIF' 0  (L1/2) 1 74;
+
+**Extraction des valeurs de la liste
+    Coox = EXTR Cooxt 1;
+    Cooy = EXTR Cooyt 1;
+    Cooz = EXTR Coozt 1;
+ 
+**Création du point initial de la dislocation
+* Ptemp0: Point initial de dislocations à tester
+    Ptemp0 = Coox Cooy Cooz;
+
+**On déplace le point
+    DEPL (Ptemp0) 'TOUR' Ang1 (0. 0. 0.) Axe1;
+    DEPL (Ptemp0) 'TOUR' Ang2 (0. 0. 0.) Axe2;
+    DEPL (Ptemp0) 'PLUS' VecCen;
+
+**Creation du point final de la dislocation
+* Ptemp0i*: Point initial de la dislocation si elle est vis ou coin
+    Ptemp0iv = 0. 0. 0.;
+    Ptemp0ic = 0. 0. 0.;
+    DEPL (Ptemp0iv ET Ptemp0ic) 'PLUS' Ptemp0;
+    DEPL Ptemp0iv 'PLUS' dirdivm0;
+    DEPL Ptemp0ic 'PLUS' dirdicm0;
+
+* Ptemp0f*: Point final de la dislocation si elle est vis ou coin
+    Ptemp0fv = 0. 0. 0.;
+    Ptemp0fc = 0. 0. 0.;
+    DEPL (Ptemp0fv ET Ptemp0fc) 'PLUS' Ptemp0;
+    DEPL Ptemp0fv 'PLUS' dirdivp0;
+    DEPL Ptemp0fc 'PLUS' dirdicp0;
+
+**Changement du type des enveloppes pour 
+**pouvoir les utiliser dans DSPL
+    Env0 = CHAN 'TRI3' Env0;
+
+**Appel de la procedure DSPL (Verification placement dislo)
+* LoDis: Booléen qui vaux VRAI si la dislocation ne croise 
+**pas la fissure
+    LoDis = DSPL Env0 EnvA EnvC Ptemp0ic Ptemp0iv Ptemp0fc Ptemp0fv;
+
+**Ajout de la dislocation si elle ne croise pas la fissure
+    SI LoDis;
+      pivdis0.ndislot = Ptemp0iv;
+      pfvdis0.ndislot = Ptemp0fv;
+      picdis0.ndislot = Ptemp0ic;
+      pfcdis0.ndislot = Ptemp0fc;
+      pmidis0.ndislot = Ptemp0;
+      ldis0.ndislot = Ldt;
+      ndislot = (ndislot + 1);
+      ndislosy = ndislosy + 1;
+    FINSI;
+
+**Si on a crée toutes les dislos à faire, on quitte la boucle
+    SI (ndislot EGA (ndisobj));
+      QUIT BDislo;
+    FINSI;
+ 
+  FIN BDislo;
+
+*----------------------------------------------------------------------|
+* NUCLEATION DE DISLOCATIONS A CHAQUE BOUCLE
+*----------------------------------------------------------------------|
+
+**Initialisation de variable
+* ndisn: nombre de dislocations présentes avant le début de la boucle
+  ndisn = ndisobj-ndislo-1;
+
+SI ((tynu NEG 0) ET (it EGA 2) ET actri0);
+
+**Tableau pour forcer le système des dislocations
+  Sys0 = TABL;
+
+**Création de Sys0
+* Sys0: vecteur qui liste les dislocations par système à créer (forcées)
+  REPE BSys 12;
+    Sys0.&BSys = 0.;
+  FIN BSys;
+
+**On remplit Sys0 selon les systèmes qu'on veux pour les dislocations
+  Sys0.2 = 1;
+
+* TT: mode de création de dislocations
+  TT = 2;
+
+FINSI;
+
+  SI (TT EGA 1);
+
+**Création des dislocations avec Tau (calculé)
+    REPE BCrdis ndislo;
+      XNuc = COOR 1 pmidis0.(ndisn+&BCrdis);
+      YNuc = COOR 2 pmidis0.(ndisn+&BCrdis);
+      ZNuc = COOR 3 pmidis0.(ndisn+&BCrdis);
+      vtruc = PROG Tau.1 Tau.2 Tau.3 Tau.4 Tau.5 Tau.6 Tau.7 
+       Tau.8 Tau.9 Tau.10 Tau.11 Tau.12 XNuc YNuc ZNuc 
+       ldis0.(ndisn+&BCrdis);
+
+*    TRIDIS 'NUCLEAT' vtruc 'FRANCK';
+    FIN BCrdis;
+
+  SINON;
+
+**Création des dislocations avec Sys0 (forcées)
+    REPE BCrdis2 ndislo;
+      XNuc = COOR 1 pmidis0.(ndisn+&BCrdis2);
+      YNuc = COOR 2 pmidis0.(ndisn+&BCrdis2);
+      ZNuc = COOR 3 pmidis0.(ndisn+&BCrdis2);
+      vtruc = PROG Sys0.1 Sys0.2 Sys0.3 Sys0.4 Sys0.5 Sys0.6 Sys0.7 
+       Sys0.8 Sys0.9 Sys0.10 Sys0.11 Sys0.12 XNuc YNuc ZNuc 
+       ldis0.(ndisn+&BCrdis2);
+
+*    TRIDIS 'NUCLEAT' vtruc 'FRANCK';
+    FIN BCrdis2;
+
+  FINSI;
+
+*----------------------------------------------------------------------|
+* VISUALISATION DES DISLOCATIONS CREES
+*----------------------------------------------------------------------|
+
+SI ((tynu NEG 0) ET (it EGA 2) ET actri0);
+**Initialisation des variables
+* Trdi: Contient les dislocations présentes à chaque pas
+* LiDi*: Variable où on ajoute les dislocations crées à chaque étape
+  Trdi = TABL;
+  LiDiv = pa1;
+  LiDic = pa1;
+
+FINSI;
+
+SI actri0;
+**Initialisation des variables
+  LiDiTv = pa1;
+  LiDiTc = pa1;
+
+**Boucle de creation des dislocations vis
+
+  REPE BLiDi (ndislo);
+    DrDis = pivdis0.(ndisn+&BLiDi) DROI pfvdis0.(ndisn+&BLiDi);
+    LiDiTv = LiDiTv ET DrDis;
+  FIN BLiDi;
+
+**Boucle de creation des dislocations coin
+
+  REPE BLiDi2 (ndislo);
+    DrDis = picdis0.(ndisn+&BLiDi2) DROI pfcdis0.(ndisn+&BLiDi2);
+    LiDiTc = LiDiTc ET DrDis;
+  FIN BLiDi2;
+
+**Choix couleur
+  LiDiTc = LiDiTc COUL 'LIME';
+  LiDiTv = LiDiTv COUL 'TURQ';
+
+**Visualisation des dislocations
+  SI (graph);
+    TRAC (Con0 ET crack1.it ET LiDic ET LiDiv ET LiDiTc ET LiDiTv
+    ET cube1);
+  FINSI;
+  
+**Changement de couleur des nouvelles dislocations et ajout à liste
+  LiDiTc = LiDiTc COUL 'CARA';
+  LiDiTv = LiDiTv COUL 'POUR';
+  LiDic = LiDic ET LiDiTc;
+  LiDiv = LiDiv ET LiDiTv;
+  Trdi.it = (LiDic ET LiDiv);
+
+FINSI;
+FINSI;
+
+*----------------------------------------------------------------------|
+* CAS OU IL N'Y A PAS DE PROPAGATION (PREMIERE ITERATION)
+*----------------------------------------------------------------------|
+
+**Sans propagation, invariance de la fissure et des dislocations
+SINO;
+  crack1.it = crack1.(it-1);
+  pcrack1.it = pcrack1.(it-1);
+  
+  SI ((tynu EGA 0) OU (tynu EGA 2));
+    Trdi.it = Trdi.(it-1);
+  FINSI;  
+
+FINS;
+
+**Visualisation de la fissure
+SI (graph);
+  TRAC (con0 ET crack1.it) eye2; 
+FINSI;
+
+*----------------------------------------------------------------------|
+* RESOLUTION
+*----------------------------------------------------------------------|
+
+**Calcul du déplacement du volume et des facettes de la fissure
+* u1: Vecteur déplacement
+* u1phy: Vecteur déplacement compréhensible
+* sig1: Contrainte
+* uckr1*: Surfaces des lèvres de fissure déformées
+  u1.it  = RESO K1tot for1tot;
+  u1phy = XFEM 'RECO' u1.it mod1tot;
+  sig1  = SIGM mod1tot u1.it mat1tot;
+  ucrk1u ucrk1d = XFEM 'FISS' crack1.it  u1.it mod1tot;
+
+**Visualisation des déformées
+* amp1: facteur multiplicatif pour observer la déformée
+* def*: déformées
+  SI(graph);
+*    amp1 = 25.;
+    amp1 = 10.;
+    def1 = (DEFO u1phy vol0 amp1);
+    TRAC sig1 mod1tot def1 eye1;
+    def2 =  (DEFO u1phy con0 amp1)
+       ET (DEFO ucrk1u crack1.it amp1)
+       ET (DEFO ucrk1d crack1.it amp1);
+    TRAC def2 eye1;
+    def3 =  def1
+       ET (DEFO ucrk1u crack1.it amp1)
+       ET (DEFO ucrk1d crack1.it amp1);
+    TRAC def3 eye1 'COUPE' pf0 pam pac 'CACH';
+  FINS;
+
+**Si sorties activées
+  SI (sortie);
+
+**Sortie VTK des levres de fissure deformees
+    ficsort = CHAI 'evtk/defo' it;
+    adep = 10;
+
+**Lèvre superieure
+    DEPL crack1.it 'PLUS' (adep*ucrk1u);
+    ficsort = CHAI 'evtk/defosup' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' crack1.it 'DSUP';
+    DEPL crack1.it 'MOINS' (adep*ucrk1u);
+
+**Lèvre inferieure
+    DEPL crack1.it 'PLUS' (adep*ucrk1d);
+    ficsort = CHAI 'evtk/defoinf' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' crack1.it 'DINF';
+    DEPL crack1.it 'MOINS' (adep*ucrk1d);
+
+**Volume total
+    DEPL vol0 'PLUS' (adep*u1phy);
+    ficsort = CHAI 'evtk/defotot' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' u1.it 'FORC';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+
+**u1phy
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' u1phy 'UPHY';
+
+**Enregistrement des deformations
+    Detot.it = u1phy;
+  FINSI;
+
+*----------------------------------------------------------------------|
+* FORCES IMAGE
+*----------------------------------------------------------------------|
+***Creation du volume
+**Levres de la fissure
+
+SI (calfi);
+
+OPTI DIME 3 ELEM TRI3 MODE trid;
+
+levsu = (crack1.it) PLUS ucrk1u;
+levin = (crack1.it) PLUS ucrk1d;
+
+**Cotes des levres
+lvdu = COTE 3 levsu;
+lvdi = COTE 3 levin;
+
+dra1b = pa2 DROI (n1) pa1;
+
+**Surfaces de la face avant
+sursu = lvdu REGL dra3;
+surin = lvdi REGL dra1b;
+
+**Surface en haut
+drsup = COTE 3 sursu;
+surtop = drsup TRAN n1 (L1*ey);
+drsup2 = COTE 3 surtop;
+
+**Surface en bas
+drbas = COTE 3 surin;
+surbas = drbas TRAN n1 (L1*ey);
+drbas2 = COTE 3 surbas;
+
+**Surface opposée
+lignop = (COTE 3 levsu) PROJ (-1*ey) 'PLAN' Pa5 Pa6 Pa7;
+surmil = (INVE lignop) REGL (COTE 1 levsu);
+surop1 = lignop REGL drsup2;
+surop2 = lignop REGL drbas2;
+
+SI (graph);
+  TRAC (levsu ET levin ET sursu ET surin ET surop1 ET surop2 ET surmil);
+FINSI;
+
+**Coté gauche bas
+cot1 = (COTE 2 surmil) COUL 'JAUN';
+cot2 = (COTE 2 levin) COUL 'JAUN';
+cot3 = (COTE 4 surin) COUL 'JAUN';
+cot4 = (COTE 2 surbas) COUL 'JAUN';
+cot5 = (COTE 4 surop2) COUL 'JAUN';
+
+ligng = (cot1 ET cot2 ET cot3 ET cot4 ET cot5);
+ELIM ligng;
+ligng2 = REGE ligng;
+sugau = SURF ligng2 'PLANE';
+
+**Coté gauche haut
+cot1 = (COTE 2 surmil) COUL 'BLEU';
+cot6 = (COTE 4 surop1) COUL 'BLEU';
+cot7 = (COTE 2 surtop) COUL 'BLEU';
+cot8 = (COTE 4 sursu) COUL 'BLEU';
+cot9 = (COTE 2 levsu) COUL 'BLEU';
+
+ligng3 = (cot1 ET cot6 ET cot7 ET cot8 ET cot9);
+ELIM ligng3;
+ligng4 = REGE ligng3;
+sugas = SURF ligng4 'PLANE';
+
+**Coté droit bas
+cot1a = (COTE 4 surmil) COUL 'VERT';
+cot2a = (COTE 4 levin) COUL 'VERT';
+cot3a = (COTE 2 surin) COUL 'VERT';
+cot4a = (COTE 4 surbas) COUL 'VERT';
+cot5a = (COTE 2 surop2) COUL 'VERT';
+
+lignd = (cot1a ET cot2a ET cot3a ET cot4a ET cot5a);
+ELIM lignd;
+lignd2 = REGE lignd;
+sudau = SURF lignd2 'PLANE';
+
+**Coté droit haut
+cot1a = (COTE 4 surmil) COUL 'ROSE';
+cot6a = (COTE 2 surop1) COUL 'ROSE';
+cot7a = (COTE 4 surtop) COUL 'ROSE';
+cot8a = (COTE 2 sursu) COUL 'ROSE';
+cot9a = (COTE 4 levsu) COUL 'ROSE';
+
+lignd3 = (cot1a ET cot6a ET cot7a ET cot8a ET cot9a);
+ELIM lignd3;
+lignd4 = REGE lignd3;
+sudas = SURF lignd4 'PLANE';
+
+SI (graph);
+TRAC (sugau ET sugas ET sudau ET sudas);
+FINSI;
+
+**Illustrations
+surfi = (levin ET levsu ET surin ET sursu);
+surcot = (sugau ET sugas ET sudau ET sudas);
+survot = (surfi ET surcot ET surtop ET surbas ET surop1 ET surop2);
+
+**Volume bas
+**Orientation surfaces
+levin1 = ORIE levin 'DIRECTION' (ez);
+surin1 = ORIE surin 'DIRECTION' (-1*ey);
+sugau1 = ORIE sugau 'DIRECTION' (ex);
+sudau1 = ORIE sudau 'DIRECTION' (-1*ex);
+surba1 = ORIE surbas 'DIRECTION' (-1*ez);
+suropb = ORIE surop2 'DIRECTION' (ey);
+surmi1 = ORIE surmil 'DIRECTION' (ez);
+
+**Volume haut
+**Orientation surfaces
+
+levsu1 = ORIE levsu 'DIRECTION' (-1*ez);
+sursu1 = ORIE sursu 'DIRECTION' (-1*ey);
+sugas1 = ORIE sugas 'DIREmCTION' (ex);
+sudas1 = ORIE sudas 'DIRECTION' (-1*ex);
+surto1 = ORIE surtop 'DIRECTION' (ez);
+suropa = ORIE surop1 'DIRECTION' (ey);
+surmi2 = ORIE surmil 'DIRECTION' (-1*ez);
+
+OPTI DIME 3 ELEM TET4 MODE trid;
+
+**Creation volume bas
+surt = (levin1 ET surin1 ET sugau1 ET sudau1);
+surbas = (surt ET surba1 ET suropb ET surmi1);
+ELIM surbas;
+surbas2 = CHAN 'TRI3' surbas;
+volba = VOLU surbas2;
+
+**Creation volume haut
+surt = (levsu1 ET sursu1 ET sugas1 ET sudas1);
+surhau = (surt ET surto1 ET suropa ET surmi2);
+ELIM surhau;
+surhau2 = CHAN 'TRI3' surhau;
+volhau = VOLU surhau2;
+
+SI (graph);
+TRAC 'CACH' (volba ET volhau);
+FINSI;
+
+**volume final
+volfi = (volba ET volhau);
+ELIM volfi;
+
+SI (graph);
+TRAC 'CACH' volfi;
+FINSI;
+
+**Surfaces volume 
+sfoim = levsu ET levin ET sursu ET surin;
+ELIM sfoim dx1elim;
+
+***Creation de la force
+Vtest = CHAN POI1 sfoim;
+
+SI (graph);
+TRAC Vtest;
+FINSI;
+
+Disde2 Disco2 = TRID 'COND_LIM' Vtest Vtest;
+
+**Modèle et materiaux
+Modim = MODE volfi MECANIQUE ELASTIQUE ISOTROPE ;
+Matim = MATE Modim 'YOUN' Ey0 'NU' nu0 ;
+
+**Condi lim
+Rimg = RIGI Modim Matim;
+pocf = POIN drbas2 'INITIAL';
+cf1 = BLOQ 'DEPLA' surba1;
+*cf1 = BLOQ 'DIRECTION' ez surba1;
+cf2 = BLOQ 'DIRECTION' ey drbas2;
+cf3 = BLOQ 'DIRECTION' ex pocf;
+Rimg2 = RImg ET cf1;
+
+**Champ crée par les dislos
+*Extraction champ
+ISFX0= (EXCO 'SMXZ' Disco2);
+ISFY0= (EXCO 'SMYZ' Disco2);
+ISFZ0= (EXCO 'SMZZ' Disco2);     
+*Champ de force
+SFX0 = NOMC ( ISFX0 ) 'FX' 'NATU' 'DISCRET' ;
+SFY0 = NOMC ( ISFY0 ) 'FY' 'NATU' 'DISCRET' ;
+SFZ0 = NOMC ( ISFZ0 ) 'FZ' 'NATU' 'DISCRET' ;
+SF0 = SFX0 ET SFY0 ET SFZ0 ;
+CHFOR0 = FSUR 'MASS' Modim SF0 ;
+*Champ opposé
+CHFOR1 = (-1.0) * CHFOR0 ;
+*Champ pour visualisation
+CHVEC1 = VECT CHFOR1 'FORC' BLEU ;
+
+SI (graph);
+TRAC CHVEC1 volfi;
+FINSI;
+
+**Resolution
+Depim = RESO Rimg2 Chfor1;
+
+SI (graph);
+TRAC Depim volfi;
+FINSI;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* NUCLEATION DE DISLOCATIONS ALEATOIRES SUR LE VOLUME
+*----------------------------------------------------------------------|
+
+**Calculation of the tau
+
+**Calcul du champ des contraintes initialesr
+* Sig1: champ de contraintes
+* Sign1: champ de contraintes par noeud
+*Sig1 = SIGM mod1tot mat1tot u1.it;
+*Sign1 = CHAN 'NOEUD' mod1tot Sig1;
+
+**Contrainte calculée pour déterminer 
+**la nucléation de nouvelles dislocations
+*Tau = TABL;
+
+*REPE BTau 12;
+*  Tau.&BTau = RSS1 Sig1 Nplan.&BTau Burger.&BTau;
+*FIN BTau;
+
+**Max of tau for each field
+*TauMa = TABL;
+
+*REPE BTau2 12;
+*  TauMa.&BTau2 = MAXI Tau.&BTau2;
+*FIN BTau2;
+
+**Point of max value of tau
+*MaxCo = TABL;
+
+*REPE BTau3 12;
+*  MaxCo.BTau3 = Tau.&BTau3 POIN 'EGALE' TauMa.&BTau3;
+*FIN BTau3;
+
+**Rank tau by higher value
+*Initialisation
+*Temp1 = TABL;
+*Temp2 = TABL;
+*OrdLi = TABL;
+
+
+*Determine if dislocation will be inserted or not
+
+*Insert dislocations
+
+*if random number, nucleate on point
+
+
+
+
+
+
+
+
+
+
+
+
+*----------------------------------------------------------------------|
+* CALCUL DE LA CISSION PENDANT LA PROPAGATION
+*----------------------------------------------------------------------|
+
+**Calcul du champ des contraintes initialesr
+* Sig1: champ de contraintes
+* Sign1: champ de contraintes par noeud
+Sig1 = SIGM mod1tot mat1tot u1.it;
+Sign1 = CHAN 'NOEUD' mod1tot Sig1;
+
+**Contrainte calculée pour déterminer 
+**la nucléation de nouvelles dislocations
+*Tau = TABL;
+*TauT =TABL;
+*REPE BTau 12;
+*  Tau.&BTau = RSS1 Sig1 Nplan.&BTau Burger.&BTau;
+
+* SI (sortie);
+**Sortie VTK des levres de fissure deformees
+*    ficsort = CHAI 'evtk/tau' it '-' &BTau;
+*TauT.&BTau = CHAN 'CHPO' mod1tot Tau.&BTau;
+*    OPTI SORT ficsort;
+*    SORT 'VTK' vol0 'VOL0' TauT.&BTau 'TAU';
+*FINSI;
+*FIN BTau;
+
+*SI (graph) ;
+* TIT1 = CHAINE 'RESOLVED SHEAR STRESS [MPa]';
+* RSSL = TAU.1 ;
+* OEIL = oeil1;
+ 
+* REPETER BOU3 1000 ;
+* TRAC RSSL vol0 mod1tot 'COUPE' pf0 pf5 pf2 'NCLK';
+*   ob1 = MENU TIT1 'Sys1' 'Sys2' 'Sys3' 'Sys4' 'Sys5' 'Sys6' 'Sys7' 
+*  'Sys8' 'Sys9' 'Sys10' 'Sys11' 'Sys12' '111' '010'; 
+*  SI (EGA ob1 'Sys1');
+*   RSSL = TAU.1 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys2');
+*   RSSL = TAU.2 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys3');
+*   RSSL = TAU.3 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys4');
+*   RSSL = TAU.4 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys5');
+*   RSSL = TAU.5 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys6');
+*   RSSL = TAU.6 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys7');
+*   RSSL = TAU.7 ;
+*  ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys8');
+*   RSSL = TAU.8 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys9');
+*   RSSL = TAU.9 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys10');
+*   RSSL = TAU.10 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys11');
+*   RSSL = TAU.11 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 'Sys12');
+*   RSSL = TAU.12 ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 '111');
+*   OEIL = OEILP ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  SI (EGA ob1 '010');
+*   OEIL = OEILD ;
+*   ITERER BOU3 ;
+*  FINSI ;
+*  QUITTER BOU3 ;
+* FIN BOU3 ;
+*FINSI ;
+
+*----------------------------------------------------------------------|
+* DEPLACEMENT DES DISLOCATIONS UTILISATION DE TRIDIS SIMUL
+*----------------------------------------------------------------------|
+
+**Calcul du champ de contraintes actualisées
+* Sign1: champ des contraintes aux noeuds
+* Sigg1: champ des contraines en champ par point
+ u1phy = XFEM 'RECO' u1.it mod1tot;
+  Sigx1 = SIGM mod1tot mat1tot u1.it;
+  Sigxx1 = CHAN 'NOEUD' mod1tot Sigx1;
+  Sign1 = CHAN 'NOEUD' mod1tot Sig1;
+  Sigg1 = CHAN 'CHPO' Sign1 mod1tot;
+
+SI (calfi);
+**Forces images
+  SigIma = SIGM Modim Matim Depim;
+  FoIma = CHAN 'NOEUD' Modim SigIma;
+  FoCh= PROI mod1tot FoIma;
+
+SI (graph);
+TRAC FoCh mod1tot;
+FINSI;
+
+FINSI;
+
+SI actri0;
+
+SI graph;
+  TRAC Sigxx1 mod1tot;
+FINSI;
+
+*  Sigx1 = SIGM mod23 mat23 u1.it;
+*  Sigxx1 = CHAN 'NOEUD' mod23 Sigx1;
+*LIST Sign1;
+
+*  TRAC eye2 sfron1;
+*  TRAC eye1 (con0 ET sfron1 ET cube1) 'CACH';
+*  TRAC eye1 (con0 ET lfron1 ET cube1) 'CACH';
+
+*TRAC eye4 (vol0 ET shaut1 ET sbas1 ET cube1) 'CACH';
+
+* trites: test pour quitter la boucle de propagation de dislos
+trites = FAUX;
+
+**Initialisation de la boucle
+Vp00 = CHAN POI1 Vol0;
+
+**Calcul de gamma initial
+list0 = TRIDIS 'DDDATA';
+gamfe0 = EXTR list0 10;
+
+**Calcul des valeurs initiales
+
+SI (calfi);
+
+*Sign1
+    Cotot = Sigxx1 + FoCh;
+    TRIDIS 'PROJ_MIL' (Cotot);
+    TRIDIS 'SIMUL';
+
+**Calcul des deplacements et des contraintes
+Disde1 Disco1 = TRID 'COND_LIM' Vp00 Vp00;
+
+**Champ crée par les dislos
+SI (calfi);
+Vtest = CHAN POI1 sfoim;
+Disde2 Disco2 = TRID 'COND_LIM' Vtest Vtest;
+
+*Extraction champ
+ISFX0= (EXCO 'SMXZ' Disco2);
+ISFY0= (EXCO 'SMYZ' Disco2);
+ISFZ0= (EXCO 'SMZZ' Disco2);     
+*Champ de force
+SFX0 = NOMC ( ISFX0 ) 'FX' 'NATU' 'DISCRET' ;
+SFY0 = NOMC ( ISFY0 ) 'FY' 'NATU' 'DISCRET' ;
+SFZ0 = NOMC ( ISFZ0 ) 'FZ' 'NATU' 'DISCRET' ;
+SF0 = SFX0 ET SFY0 ET SFZ0 ;
+CHFOR0 = FSUR 'MASS' Modim SF0 ;
+*Champ opposé
+CHFOR1 = (-1.0) * CHFOR0 ;
+*Champ pour visualisation
+CHVEC1 = VECT CHFOR1 'FORC' JAUN ;
+
+**Conditions limites
+Depim = RESO Rimg2 Chfor1;
+
+SigIma = SIGM Modim Matim Depim;
+FoIma = CHAN 'NOEUD' Modim SigIma;
+FoCh= PROI mod1tot FoIma;
+FoCht = CHAN 'NOEUD' mod1tot FoCh;
+FoChso = CHAN 'CHPO' mod1tot FoCht;
+
+FINSI;
+
+**Calcul des FICs avant propagation
+SI (thedi);
+**Calcul de l'énergie après l'itération
+**Appel de G_THETA pour le calcul des FICs
+  MUTAB = TABL ;
+  MUTAB.'OBJECTIF' = MOT 'DECOUPLAGE';
+  MUTAB.'PSI' = psi1;
+  MUTAB.'PHI' = phi1;
+  MUTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  MUTAB.'MODELE' = mod1tot;
+  MUTAB.'CARACTERISTIQUES' = mat1tot;
+  MUTAB.'SOLUTION_RESO' = u1.it;
+  MUTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  MUTAB.'COUCHE' = 3;
+  MUTAB.'IMAGE' = calfi;
+  MUTAB.'TRIDIS'= actri0;
+  MUTAB.'VOL0' = Vol0;
+ 
+  G_NOUV MUTAB;
+
+**Mise en forme des énergies calculées
+ 
+* Kchpo3: champ solution de G_THETA, champ des FICs
+  Kchpo3 = MUTAB.'CHPO_RESULTATS' ;
+
+* K*ev: évolutions des FICs sur le front de fissure
+* TK*ev: table des évolutions des FICs
+  K1tev = EVOL 'BLEU' 'CHPO' Kchpo3 'K1' pcrack1.it;
+  K2tev = EVOL 'DEFA' 'CHPO' Kchpo3 'K2' pcrack1.it;
+  K3tev = EVOL 'ROUG' 'CHPO' Kchpo3 'K3' pcrack1.it;
+
+* S1tpr: abscises des évolutions des FICs entre itérations
+* K*tpr: ordonnées des évolutions des FICs entre itérations
+  S1tpr = EXTR K1tev 'ABSC';
+  K1tpr = EXTR K1tev 'ORDO';
+  K2tpr = EXTR K2tev 'ORDO';
+  K3tpr = EXTR K3tev 'ORDO';
+
+  FICI = TABL;
+  FICI.Point = S1tpr;
+  FICI.K1=K1tpr;
+  FICI.K2=K2tpr;
+  FICI.K3=K3tpr;
+
+FINS;
+
+**Sortie des valeurs calculées
+  SI (sortv ET thedi);
+    ficsort = CHAI 'evtk/FICini' it;
+    OPTI SORT ficsort;
+    SORT 'EXCE' FICI 'SEPA' 'TABU';
+
+SI (actri0);
+**Boucle pour la stabilisation des dislocations
+REPE Btri;
+MESS 'Nombre d iterations: ' &Btri;
+
+**Avancement des dislocations par appel à TriDis     
+  REPE Bdepdis 10;
+    MESS 'Pas de TriDis: ' &Bdepdis;
+SI (calfi);
+*Sign1
+    Cotot = Sigxx1 + FoCh;
+    TRIDIS 'PROJ_MIL' (Cotot);
+    TRIDIS 'SIMUL';
+SINON;
+    TRIDIS 'PROJ_MIL' Sigxx1;
+    TRIDIS 'SIMUL';
+FINSI;
+  FIN Bdepdis;
+
+* On rajoute le nombre d'itérations
+Tdisvo = &Btri;
+
+**Calcul des deplacements et des contraintes
+Disde1 Disco1 = TRID 'COND_LIM' Vp00 Vp00;
+
+**Champ crée par les dislos
+SI (calfi);
+Vtest = CHAN POI1 sfoim;
+Disde2 Disco2 = TRID 'COND_LIM' Vtest Vtest;
+
+*Extraction champ
+ISFX0= (EXCO 'SMXZ' Disco2);
+ISFY0= (EXCO 'SMYZ' Disco2);
+ISFZ0= (EXCO 'SMZZ' Disco2);     
+*Champ de force
+SFX0 = NOMC ( ISFX0 ) 'FX' 'NATU' 'DISCRET' ;
+SFY0 = NOMC ( ISFY0 ) 'FY' 'NATU' 'DISCRET' ;
+SFZ0 = NOMC ( ISFZ0 ) 'FZ' 'NATU' 'DISCRET' ;
+SF0 = SFX0 ET SFY0 ET SFZ0 ;
+CHFOR0 = FSUR 'MASS' Modim SF0 ;
+*Champ opposé
+CHFOR1 = (-1.0) * CHFOR0 ;
+*Champ pour visualisation
+CHVEC1 = VECT CHFOR1 'FORC' JAUN ;
+
+**Conditions limites
+Depim = RESO Rimg2 Chfor1;
+
+SigIma = SIGM Modim Matim Depim;
+FoIma = CHAN 'NOEUD' Modim SigIma;
+FoCh= PROI mod1tot FoIma;
+FoCht = CHAN 'NOEUD' mod1tot FoCh;
+FoChso = CHAN 'CHPO' mod1tot FoCht;
+
+**Sortie Contrainte forces images
+    ficsort = CHAI 'evtk/conima' it '-' &Btri;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' FoChso 'COIM';
+FINSI;
+
+SI (thedi);
+**Calcul de l'énergie après l'itération
+**Appel de G_THETA pour le calcul des FICs
+  DTAB = TABL ;
+  DTAB.'OBJECTIF' = MOT 'DECOUPLAGE';
+  DTAB.'PSI' = psi1;
+  DTAB.'PHI' = phi1;
+  DTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  DTAB.'MODELE' = mod1tot;
+  DTAB.'CARACTERISTIQUES' = mat1tot;
+  DTAB.'SOLUTION_RESO' = u1.it;
+  DTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  DTAB.'COUCHE' = 3;
+  DTAB.'IMAGE' = calfi;
+  DTAB.'TRIDIS'= actri0;
+  DTAB.'VOL0' = Vol0;
+ 
+  G_NOUV DTAB;
+
+**Mise en forme des énergies calculées
+ 
+* Kchpo3: champ solution de G_THETA, champ des FICs
+  Kchpo3 = DTAB.'CHPO_RESULTATS' ;
+
+* K*ev: évolutions des FICs sur le front de fissure
+* TK*ev: table des évolutions des FICs
+  K1tev = EVOL 'BLEU' 'CHPO' Kchpo3 'K1' pcrack1.it;
+  K2tev = EVOL 'DEFA' 'CHPO' Kchpo3 'K2' pcrack1.it;
+  K3tev = EVOL 'ROUG' 'CHPO' Kchpo3 'K3' pcrack1.it;
+
+* S1tpr: abscises des évolutions des FICs entre itérations
+* K*tpr: ordonnées des évolutions des FICs entre itérations
+  S1tpr = EXTR K1tev 'ABSC';
+  K1tpr = EXTR K1tev 'ORDO';
+  K2tpr = EXTR K2tev 'ORDO';
+  K3tpr = EXTR K3tev 'ORDO';
+
+  FICTs = TABL;
+  FICTs.Point = S1tpr;
+  FICTs.K1=K1tpr;
+  FICTs.K2=K2tpr;
+  FICTs.K3=K3tpr;
+
+FINS;
+
+**appel de G_THETA pour le calcul de J
+**  ETAB = TABL ;
+*  ETAB.'OBJECTIF' = MOT 'J   ';
+*  ETAB.'PSI' = psi1;
+*  ETAB.'PHI' = phi1;
+*  ETAB.'FRONT_FISSURE' = pcrack1.it ; 
+*  ETAB.'MODELE' = mod1tot;
+*  ETAB.'CARACTERISTIQUES' = mat1tot;
+*  ETAB.'SOLUTION_RESO' = u1.it;
+*  ETAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+*  ETAB.'COUCHE' = 2;
+*  ETAB.'TRIDIS' = actri0;
+*  ETAB.'VOL0' = Vol0;
+ 
+*  G_NOUV ETAB;  
+
+* Jchpo1: valeurs de J sur la fissure
+*  Jchpo3 = ETAB.'CHPO_RESULTATS'; 
+
+**Sortie des valeurs calculées
+  SI (sortv ET thedi);
+    ficsort = CHAI 'evtk/FICes' it '-' &Btri;
+    OPTI SORT ficsort;
+    SORT 'EXCE' FICTs 'SEPA' 'TABU';
+
+*    Jevp1 = EVOL 'CHPO' Jchpo3 'J' pcrack1.it;
+*    ficsort = CHAI 'evtk/Jes' it '-' &Btri;
+*    OPTI SORT ficsort;
+*    SORT 'EXCE' Jevp1 'SEPA' 'TABU';
+  FINSI;
+
+**Visualisation 
+SI (graph);
+  TRAC Vp00 Disde1;
+  TRAC Vp00 Disco1;
+FINSI;
+
+FINSI;
+
+**Calcul du décalage
+list0 = TRIDIS 'DDDATA';
+gamfe1 =  EXTR list0 10;
+
+SI (gamfe0 EGA 0.);
+
+deltri = 1;
+
+SINON;
+
+  deltri = ((gamfe1-gamfe0) ABS)/gamfe0;
+  deltri = deltri ABS;
+
+FINSI;
+
+**Test deltri
+SI ((deltri <EG 0.05) OU (&Btri EGA 20));
+trites = VRAI;
+FINSI; 
+
+**Remise des valeurs
+Disde0 = Disde1;
+Disco0 = DIsco1;
+gamfe0 = gamfe1;
+
+**Test pour quitter la boucle
+SI trites;
+disvo2 = INSE disvo2 (&BT1+1) Tdisvo;
+Tdisvo = 0;
+QUIT Btri;
+FINSI;
+
+FIN Btri;
+FINSI;
+FINSI;
+
+*Deplacement et contrainte dislocations
+Vp00 = CHAN POI1 vol0;
+DISTE0 DISCO0 = TRID 'COND_LIM' Vp00 Vp00;
+SigTe = SIGM Mod1tot Mat1tot Diste0;
+Sigte2 = CHAN 'NOEUD' Mod1tot SigTe;
+SigDis = CHAN 'CHPO' mod1tot Sigte2;
+
+*Contrainte totale
+SI (calfi);
+ConTot = FoChSo + SigDis + Sigg1;
+SINON;
+ConTot = SigDis + Sigg1;
+FINSI;
+
+
+  SI (sortie);
+**Volume total déformé avec champ des contraintes
+    ficsort = CHAI 'evtk/contr' it;
+    DEPL vol0 'PLUS' (adep*u1phy);
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Sigg1 'CONT';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+
+**Volume total déformé avec champ des contraintes et dislos
+    ficsort = CHAI 'evtk/contr' it;
+    DEPL vol0 'PLUS' (adep*u1phy);
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Sigg1 'CONT';
+    DEPL vol0 'MOINS' (adep*u1phy) ;
+
+**Deplacement XFEM
+    ficsort = CHAI 'evtk/deplxfem' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' u1.it 'DEXF';
+
+**Deplacement dislocations    
+    ficsort = CHAI 'evtk/depldis' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Diste0 'DEDI';
+
+SI (calfi);
+**Deplacement forces images
+    ficsort = CHAI 'evtk/deplima' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' volfi 'DTOT' Depim 'DEFO';
+FINSI;
+
+**Contrainte XFEM
+    ficsort = CHAI 'evtk/conxfem' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' Sigg1  'COXF';
+
+**Contrainte dislocations    
+    ficsort = CHAI 'evtk/condis' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' SigDis 'CODI';
+
+SI (calfi);
+**Contrainte forces images
+    ficsort = CHAI 'evtk/conima' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' FoChso 'COIM';
+FINSI;
+
+**Contrainte totale
+    ficsort = CHAI 'evtk/contot' it;
+    OPTI SORT ficsort;
+    SORT 'VTK' vol0 'DTOT' ConTot 'COTO';
+
+
+  FINSI;
+
+*----------------------------------------------------------------------|
+* CALCUL DES FICs PAR LA METHODE G_THETA==G_NOUV
+*----------------------------------------------------------------------|
+
+**Appel de G_THETA pour le calcul des FICs
+  KTAB = TABL ;
+  KTAB.'OBJECTIF' = MOT 'DECOUPLAGE';
+  KTAB.'PSI' = psi1;
+  KTAB.'PHI' = phi1;
+  KTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  KTAB.'MODELE' = mod1tot;
+  KTAB.'CARACTERISTIQUES' = mat1tot;
+  KTAB.'SOLUTION_RESO' = u1.it;
+  KTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  KTAB.'COUCHE' = 3;
+  KTAB.'TRIDIS'= actri0;
+  KTAB.'IMAGE' = calfi;
+  KTAB.'VOL0' = Vol0;
+ 
+  G_NOUV KTAB;
+ 
+* Kchpo1: champ solution de G_THETA, champ des FICs
+* TKckpo1: table contenant les champs FICs
+  Kchpo1 = KTAB.'CHPO_RESULTATS' ;
+  TKchpo1.it = Kchpo1;
+ 
+* K*ev: évolutions des FICs sur le front de fissure
+* TK*ev: table des évolutions des FICs
+  K1ev = EVOL 'BLEU' 'CHPO' Kchpo1 'K1' pcrack1.it;
+  K2ev = EVOL 'DEFA' 'CHPO' Kchpo1 'K2' pcrack1.it;
+  K3ev = EVOL 'ROUG' 'CHPO' Kchpo1 'K3' pcrack1.it;
+  TK1ev.it = K1ev;
+  TK2ev.it = K2ev;
+  TK3ev.it = K3ev;
+ 
+* S1pr: abscises des évolutions des FICs
+* K*pr: ordonnées des évolutions des FICs
+  S1pr = EXTR K1ev 'ABSC';
+  K1pr = EXTR K1ev 'ORDO';
+  K2pr = EXTR K2ev 'ORDO';
+  K3pr = EXTR K3ev 'ORDO';
+
+  FICTab = TABL;
+  FICTab.Point = S1pr;
+  FICTab.K1=K1pr;
+  FICTab.K2=K2pr;
+  FICTab.K3=K3pr;
+
+*K1eqpr = ((K1pr**2) + (K2pr**2))**0.5; 
+  K1eqpr = ((K1pr**2) + (K2pr**2) + ((Estar0/mu0)*(K3pr**2)))**0.5; 
+ 
+* K1eqev: évolution du K1 équivalent 
+  K1eqev = EVOL 'VERT' 'MANU' 's' S1pr 'K1eq' K1eqpr;
+  SI(it EGA 1);
+    tdess1 = TABL;
+    tdess1.1 = 'MOT' 'MARQ PLUS TIRR ';
+    tdess1.2 = 'MOT' 'MARQ CROI TIRR ';
+    tdess1.3 = 'MOT' 'TIRM ';
+  FINS;
+
+**Évolution des differents K suivant la fissure
+SI (graph);
+  DESS (K1ev ET K2ev ET K3ev ET K1eqev) tdess1 'TITR' 'SIF';
+  dadnev = CParis * (K1eqev**mParis);
+  DESS dadnev 'TITR' 'DADN';
+FINSI;
+ 
+* K*G: Valeurs des FICs separées
+  K1G = EXCO Kchpo1 'K1';
+  K2G = EXCO Kchpo1 'K2';
+  K3G = EXCO Kchpo1 'K3';
+ 
+**appel de G_THETA pour le calcul de J
+  GTAB = TABL ;
+  GTAB.'OBJECTIF' = MOT 'J   ';
+  GTAB.'PSI' = psi1;
+  GTAB.'PHI' = phi1;
+  GTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  GTAB.'MODELE' = mod1tot;
+  GTAB.'CARACTERISTIQUES' = mat1tot;
+  GTAB.'SOLUTION_RESO' = u1.it;
+  GTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  GTAB.'COUCHE' = 3;
+  GTAB.'IMAGE' = calfi;
+  GTAB.'TRIDIS' = actri0;
+  GTAB.'VOL0' = Vol0;
+ 
+  G_NOUV GTAB;  
+
+* Jchpo1: valeurs de J sur la fissure
+  Jchpo1 = GTAB.'CHPO_RESULTATS'; 
+
+**Affichage de l'évolution de J sur le front de fissure
+  SI(graph);
+    Jev1 = EVOL 'ROSE' 'CHPO' Jchpo1 'J' pcrack1.it;
+    DESS Jev1;
+  FINSI;
+
+*----------------------------------------------------------------------|
+* TEST ARRET DE LA FISSURE
+*----------------------------------------------------------------------|
+*Calcul de KI moyen
+KIMoy = (SOMM FICTab.K1) / (DIME FICTab.K1);
+
+*Si KImoyen < kic 
+SI (KIMoy <EG KICtot);
+logda = FAUX;
+MESS ('ARRET DE FISSURE, KI INFERIEUR A KIC');
+MESS (KIMoy);
+*Sinon
+SINON;
+logda = VRAI;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* PROPAGATION DE LA FISSURE À LA PROCHAINE ITÉRATION
+*----------------------------------------------------------------------|
+*  logda = VRAI;
+* da1min: Avancée minimale de la fissure
+  da1min = 1.4 * dx1;
+
+**Calcul des énergies "sans dislocations"
+SI (actri0);
+
+**Calcul des FICs sans dislos
+**Appel de G_THETA pour le calcul des FICs
+  PTAB = TABL ;
+  PTAB.'OBJECTIF' = MOT 'DECOUPLAGE';
+  PTAB.'PSI' = psi1;
+  PTAB.'PHI' = phi1;
+  PTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  PTAB.'MODELE' = mod1tot;
+  PTAB.'CARACTERISTIQUES' = mat1tot;
+  PTAB.'SOLUTION_RESO' = u1.it;
+  PTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  PTAB.'COUCHE' = 3;
+  PTAB.'IMAGE' = FAUX;
+  PTAB.'TRIDIS'= FAUX;
+  PTAB.'VOL0' = Vol0;
+ 
+  G_NOUV PTAB;
+
+* Kchpo2: champ solution de G_THETA, champ des FICs sans dislocs
+* TKckpo2: table contenant les champs FICs
+  Kchpo2 = PTAB.'CHPO_RESULTATS' ;
+  TKchpo2.it = Kchpo2;
+ 
+* K*sev: évolutions des FICs sur le front de fissure sans dislocs
+* TK*se: table des évolutions des FICs sans dislocs
+  K1sev = EVOL 'BLEU' 'CHPO' Kchpo2 'K1' pcrack1.it;
+  K2sev = EVOL 'DEFA' 'CHPO' Kchpo2 'K2' pcrack1.it;
+  K3sev = EVOL 'ROUG' 'CHPO' Kchpo2 'K3' pcrack1.it;
+  TK1se.it = K1sev;
+  TK2se.it = K2sev;
+  TK3se.it = K3sev;
+ 
+* S1spr: abscises des évolutions des FICs sans dislocs
+* K*spr: ordonnées des évolutions des FICs sans dislocs
+  S1spr = EXTR K1sev 'ABSC';
+  K1spr = EXTR K1sev 'ORDO';
+  K2spr = EXTR K2sev 'ORDO';
+  K3spr = EXTR K3sev 'ORDO';
+
+  FICTs = TABL;
+  FICTs.Point = S1spr;
+  FICTs.K1=K1spr;
+  FICTs.K2=K2spr;
+  FICTs.K3=K3spr;
+
+**Calcul des FICs sans dislos
+**Appel de G_THETA pour le calcul des FICs
+  MTAB = TABL ;
+  MTAB.'OBJECTIF' = MOT 'DECOUPLAGE';
+  MTAB.'PSI' = psi1;
+  MTAB.'PHI' = phi1;
+  MTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  MTAB.'MODELE' = mod1tot;
+  MTAB.'CARACTERISTIQUES' = mat1tot;
+  MTAB.'SOLUTION_RESO' = u1.it;
+  MTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  MTAB.'COUCHE' = 3;
+  MTAB.'IMAGE' = FAUX;
+  MTAB.'TRIDIS'= actri0;
+  MTAB.'VOL0' = Vol0;
+ 
+  G_NOUV MTAB;
+
+* Kchpo6: champ solution de G_THETA, champ des FICs sans dislocs
+* TKckpo6: table contenant les champs FICs
+  TKchpo6 = TABL;
+  Kchpo6 = MTAB.'CHPO_RESULTATS' ;
+  TKchpo6.it = Kchpo6;
+ 
+* K*sev: évolutions des FICs sur le front de fissure sans dislocs
+* TK*se: table des évolutions des FICs sans dislocs
+  K1sev = EVOL 'BLEU' 'CHPO' Kchpo6 'K1' pcrack1.it;
+  K2sev = EVOL 'DEFA' 'CHPO' Kchpo6 'K2' pcrack1.it;
+  K3sev = EVOL 'ROUG' 'CHPO' Kchpo6 'K3' pcrack1.it;
+  TK1se.it = K1sev;
+  TK2se.it = K2sev;
+  TK3se.it = K3sev;
+ 
+* S1spr: abscises des évolutions des FICs sans dislocs
+* K*spr: ordonnées des évolutions des FICs sans dislocs
+  S1spr = EXTR K1sev 'ABSC';
+  K1spr = EXTR K1sev 'ORDO';
+  K2spr = EXTR K2sev 'ORDO';
+  K3spr = EXTR K3sev 'ORDO';
+
+  FICTIs = TABL;
+  FICTIs.Point = S1spr;
+  FICTIs.K1=K1spr;
+  FICTIs.K2=K2spr;
+  FICTIs.K3=K3spr;
+
+**Calcul de J
+**appel de G_THETA pour le calcul de J
+  LTAB = TABL ;
+  LTAB.'OBJECTIF' = MOT 'J   ';
+  LTAB.'PSI' = psi1;
+  LTAB.'PHI' = phi1;
+  LTAB.'FRONT_FISSURE' = pcrack1.it ; 
+  LTAB.'MODELE' = mod1tot;
+  LTAB.'CARACTERISTIQUES' = mat1tot;
+  LTAB.'SOLUTION_RESO' = u1.it;
+  LTAB.'CHARGEMENTS_MECANIQUES' = for1tot;
+  LTAB.'COUCHE' = 3;
+  LTAB.'IMAGE' = FAUX;
+  LTAB.'TRIDIS' = FAUX;
+  LTAB.'VOL0' = Vol0;
+ 
+  G_NOUV LTAB;  
+
+* Jchpo2: valeurs de J sur la fissure
+  Jchpo2 = LTAB.'CHPO_RESULTATS'; 
+
+FINSI;
+
+**Sortie de J et des FICs et disvo2
+SI (sortv);
+  Jev1 = EVOL 'CHPO' Jchpo1 'J' pcrack1.it;
+  ficsort = CHAI 'evtk/Js' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' Jev1 'SEPA' 'TABU';  
+  
+  ficsort = CHAI 'evtk/FICs' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' FICTab 'SEPA' 'TABU';
+
+**Sorties si on a des dislos
+SI (actri0);
+  ficsort = CHAI 'evtk/disv' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' disvo2 'SEPA' 'TABU';
+
+  ficsort = CHAI 'evtk/FICNs' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' FICTs 'SEPA' 'TABU';
+
+  ficsort = CHAI 'evtk/FICNIs' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' FICTIs 'SEPA' 'TABU';
+
+  JevS1 = EVOL 'CHPO' Jchpo2 'J' pcrack1.it;
+  ficsort = CHAI 'evtk/JNs' it;
+  OPTI SORT ficsort;
+  SORT 'EXCE' Jevs1 'SEPA' 'TABU';
+FINSI;
+FINSI;
+
+FIN BT1;
+
+** Affichage de Rel1x
+SI (affic);
+  REPE BREL it;
+  MESS '***********************************************';
+  MESS &BREL;
+    SI (&BREL EGA 1);
+      LIST Rel1x.0;
+    SINON;
+      LIST Rel1x.(&BREL);
+    FINSI;
+  FIN BREL;
+FINSI;
+*----------------------------------------------------------------------|
+* CREATION D'UNE PARTIE DES FICHIERS DE SORTIE
+*----------------------------------------------------------------------|
+
+**Sortie de la surface de la fissure et des dislocations
+SI (sortie);
+**Surface de la fissure
+  ficsort = CHAI 'evtk/mail'; 
+  OPTI SORT ficsort;
+  SORT 'VTK' Vol0 'VOLU' crack1;
+
+**Dislocations
+  ficsort = CHAI 'evtk/disl'; 
+  OPTI SORT ficsort;
+  SORT 'VTK' Vol0 'VOLU' Trdi;
+
+FINSI;
+
+*----------------------------------------------------------------------|
+* FIN DU CODE
+*----------------------------------------------------------------------|
+
+FIN ;

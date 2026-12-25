@@ -1,0 +1,483 @@
+/// Numbering of the unknowns, and the linear equilibrium `K u = f` under
+/// imposed values.
+namespace fem
+
+/// The solution and a warning when the matrix is close to singular.
+pub struct Equilibrium {
+    pub u: NodalField
+    pub warning: Option<str>
+}
+
+/// The unknowns of a problem: `keys[i]` is `node * DOF_KINDS + code`.
+pub struct Numbering {
+    index: Map<u64, u64>
+    keys: Vec<u64>
+}
+
+/// An unknown held at a value by the constraint of that rank. The number given is
+/// `value + tail`, and the truth `blur` away from it at most; `least` is nothing
+/// beside it, as in `Fine`.
+@derive(Copy)
+pub struct Fixed { value: f64, constraint: u64, tail: f64 = 0.0, blur: f64 = 0.0, least: f64 = std.f64.INFINITY }
+
+fn Fixed.twin(f: Fixed) -> algebra.Twin { algebra.Twin { hi: f.value, lo: f.tail } }
+
+/// Rounding of given values, against the sum of their sizes: one unit in the last
+/// place each. A larger gap was asked for, however far from zero the values are.
+const GIVEN: f64 = std.f64.EPSILON
+
+pub fn Numbering.new() -> Numbering { Numbering { index: Map.new(), keys: [] } }
+
+/// Rank of an unknown, added when it is new.
+fn Numbering.add(mut n: Numbering, g: mesh.Geometry, node: u64, dof: Dof) -> u64 {
+    let key = g.rep(node) * DOF_KINDS + dof.code()
+    if n.index.lookup(key) is .Some(at) { return at }
+    n.index.insert(key, n.keys.len())
+    n.keys.push(key)
+    n.keys.len() - 1
+}
+
+fn Numbering.find(n: Numbering, g: mesh.Geometry, node: u64, dof: Dof) -> Option<u64> { n.index.lookup(g.rep(node) * DOF_KINDS + dof.code()) }
+
+pub fn Numbering.cover(mut n: Numbering, g: mesh.Geometry, blocks: Vec<Block>) {
+    for b in blocks {
+        for id in b.nodes {
+            for d in b.dofs { let _ = n.add(g, id, d) }
+        }
+    }
+}
+
+pub fn Numbering.cover_held(mut n: Numbering, g: mesh.Geometry, constraints: Vec<Constraint>) {
+    for c in constraints { let _ = n.add(g, c.node, c.dof) }
+}
+
+priv fn Numbering.cover_related(mut n: Numbering, g: mesh.Geometry, relations: Vec<Relation>) {
+    for r in relations { for t in r.terms { let _ = n.add(g, t.node, t.dof) } }
+}
+
+pub fn Numbering.len(n: Numbering) -> u64 { n.keys.len() }
+
+/// "UX au noeud 3"
+pub fn Numbering.describe(n: Numbering, at: u64) -> str { "${Dof.of_code(n.keys[at] % DOF_KINDS).primal()} au noeud ${n.keys[at] / DOF_KINDS + 1}" }
+
+/// Where each unknown of the block sits.
+fn Numbering.places(n: Numbering, g: mesh.Geometry, b: Block) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in b.nodes {
+        for d in b.dofs { out.push(n.find(g, id, d) ?? 0) }
+    }
+    out
+}
+
+/// A CHPOINT of the kept unknowns, or of the loads that match them.
+pub fn Numbering.field(n: Numbering, values: Vec<f64>, loads: bool, keep: u64 -> bool) -> NodalField {
+    let out = NodalField { parts: [] }
+    for d in DOFS {
+        let part = NodalPart { comp: if loads { d.dual() } else { d.primal() }, nodes: [], values: [] }
+        for i in 0..n.keys.len() {
+            if n.keys[i] % DOF_KINDS == d.code() && keep(i) {
+                part.nodes.push(n.keys[i] / DOF_KINDS)
+                part.values.push(values[i])
+            }
+        }
+        if !part.nodes.is_empty() { out.parts.push(part) }
+    }
+    out
+}
+
+/// The same field of these unknowns, or of their loads, each value `by` less known.
+fn Numbering.loosen(n: Numbering, move f: NodalField, by: Vec<f64>) -> NodalField {
+    for p in mut f.parts {
+        let d = Dof.from_primal(p.comp) ?? (Dof.from_dual(p.comp) ?? continue)
+        for i in 0..p.nodes.len() { if n.index.lookup(p.nodes[i] * DOF_KINDS + d.code()) is .Some(at) { p.slipped(i, p.slip(i) + by[at]) } }
+    }
+    f
+}
+
+/// Adds `factor` times the nodal loads of `f` to `load`, except the imposed values.
+fn Numbering.add_load(n: Numbering, g: mesh.Geometry, f: NodalField, factor: f64, op: str, mut load: Vec<f64>) fails { fault.Fault } {
+    for p in f.parts {
+        if p.comp == IMPOSED { continue }
+        for x in p.fine { if !x.harmless() && !(x.unsure() <= PASSED * x.real().abs()) { fail fault.of(.Value, "$op : precision insuffisante, charge ${p.comp} connue a ${format.exponent(x.unsure(), 1, 1)} pres") } }
+        let .Some(d) = Dof.from_dual(p.comp) else { fail fault.of(.Type, "$op : composante '${p.comp}' inattendue dans le second membre") }
+        for i in 0..p.nodes.len() {
+            match n.find(g, p.nodes[i], d) {
+                .Some(at) => { load[at] += factor * p.values[i] },
+                .None => if p.values[i] != 0.0 {
+                    fail fault.of(.Value, "$op : ${p.comp} applique au noeud ${g.rep(p.nodes[i]) + 1}, qui n'a pas d'inconnue ${d.primal()}")
+                },
+            }
+        }
+    }
+}
+
+/// Loads as reals, how far each is from what the script gives (`blurs`), and what
+/// is nothing beside its number at each unknown (`limits`, infinite without any).
+struct Rounded { values: Vec<f64>, blurs: Vec<f64>, limits: Vec<f64> }
+
+/// The sum of fields, each times its factor, for a solver that takes reals. Fields
+/// may cancel each other: they are added before they are rounded, and a sum that a
+/// real does not show is refused. `tell` judges what the rest hides.
+fn Numbering.all_loads(n: Numbering, g: mesh.Geometry, items: Vec<(algebra.Number, NodalField)>, op: str) -> Rounded fails { fault.Fault } {
+    let out = Rounded { values: Vec.filled(n.len(), 0.0), blurs: Vec.filled(n.len(), 0.0), limits: Vec.filled(n.len(), std.f64.INFINITY) }
+    let sum = gathered(g, items)?
+    n.add_load(g, sum, 1.0, op, mut out.values)?
+    for p in sum.parts {
+        for i in 0..p.nodes.len() {
+            let x = p.known(i)
+            if x.cut() > x.limit() { fail fault.of(.Value, "$op : precision insuffisante, charge ${p.comp} connue a ${format.exponent(x.cut() + x.unsure(), 1, 1)} pres dans un reel") }
+            let .Some(d) = Dof.from_dual(p.comp) else { continue }
+            let .Some(at) = n.find(g, p.nodes[i], d) else { continue }
+            out.blurs[at] += x.cut() + x.unsure()
+            if p.values[i] != 0.0 { out.limits[at] = std.f64.min(out.limits[at], x.least) }
+        }
+    }
+    out
+}
+
+/// Loads that are not rounded, and how far each is from being known. `strict` is
+/// the share of the usual tolerances to grant: what a load of 1e30 may leave aside
+/// once a like one cancels it is told by where it comes from. `nothing` is the
+/// smallest force it told to be nothing: loads may cancel each other and leave no
+/// other scale. `limits` tells it for each load, those written as reals included.
+struct Finer { loads: Vec<algebra.Exact>, blurs: Vec<f64>, limits: Vec<f64>, nothing: f64, strict: f64 }
+
+/// The load of `f`, already added to `load` as reals.
+fn Numbering.finer(n: Numbering, g: mesh.Geometry, f: NodalField, load: Vec<f64>) -> Finer {
+    let out = Finer { loads: load.map { x => algebra.Exact.of(x) }, blurs: Vec.filled(load.len(), 0.0), limits: Vec.filled(load.len(), std.f64.INFINITY), nothing: 0.0, strict: 1.0 }
+    for p in f.parts {
+        let .Some(d) = Dof.from_dual(p.comp) else { continue }
+        for i in 0..p.nodes.len() {
+            let .Some(at) = n.find(g, p.nodes[i], d) else { continue }
+            if p.fine.is_empty() {
+                let x = p.known(i)
+                out.loads[at] = out.loads[at].plus(algebra.Exact.of(-p.values[i])).plus(x.x)
+                out.limits[at] = std.f64.min(out.limits[at], x.least)
+                out.blurs[at] += x.unsure()
+                continue
+            }
+            // One part per component: `load` holds this value, rounded.
+            let x = p.fine[i].clone()
+            let size = p.values[i].abs()
+            let limit = x.limit()
+            out.loads[at] = x.x.clone()
+            out.blurs[at] = x.unsure()
+            out.limits[at] = x.least
+            if limit.is_finite() && limit > 0.0 && (out.nothing == 0.0 || limit < out.nothing) { out.nothing = limit }
+            if limit < 0.9 * SETTLED * size * out.strict { out.strict = limit / (SETTLED * size) }
+        }
+    }
+    out
+}
+
+/// Adds the values imposed by `f` to `imposed`, by multiplier, with what is known of
+/// them.
+fn add_imposed(f: NodalField, mut imposed: Map<u64, Fine>) {
+    for p in f.parts {
+        if p.comp != IMPOSED { continue }
+        for i in 0..p.nodes.len() {
+            let x = p.known(i)
+            imposed.insert(p.nodes[i], match imposed.lookup(p.nodes[i]) { .Some(other) => other.plus(x), .None => x })
+        }
+    }
+}
+
+/// What the real that shows the value leaves out: a decimal such as `0.1` is not a real.
+fn Fine.tail(a: Fine) -> f64 { a.x.plus(algebra.Exact.of(-a.real())).round() }
+
+/// The value of each held unknown; zero unless imposed.
+fn Numbering.held(n: Numbering, g: mesh.Geometry, k: Stiffness, imposed: Map<u64, Fine>, op: str) -> Vec<Option<Fixed>> fails { fault.Fault } {
+    let fixed: Vec<Option<Fixed>> = Vec.filled(n.keys.len(), .None)
+    let carriers: Set<u64> = Set.new()
+    for id in k.carriers() { let _ = carriers.insert(id) }
+    for c in 0..k.constraints.len() {
+        let con = k.constraints[c]
+        let at = n.find(g, con.node, con.dof) ?? 0
+        let given = imposed.lookup(con.multiplier) ?? Fine.given(0.0)
+        let value = given.real()
+        if !given.unsure().is_finite() { fail fault.of(.Value, "$op : precision insuffisante, valeur imposee inconnue (${con.dof.primal()} au noeud ${g.rep(con.node) + 1})") }
+        match fixed[at] {
+            .None => { fixed[at] = .Some(Fixed { value, constraint: c, tail: given.tail(), blur: given.unsure(), least: given.least }) },
+            .Some(other) => {
+                let apart = (other.value - value).abs()
+                let off = apart + (other.tail - given.tail()).abs() + given.unsure()
+                if apart > GIVEN * (other.value.abs() + value.abs()) {
+                    fail fault.of(.Value, "$op : ${con.dof.primal()} impose deux fois au noeud ${g.rep(con.node) + 1} avec des valeurs differentes")
+                }
+                fixed[at] = .Some(Fixed { value: other.value, constraint: other.constraint, tail: other.tail, blur: std.f64.max(other.blur, off), least: std.f64.min(other.least, given.least) })
+            },
+        }
+    }
+    // An imposed value acts only through the very BLOQ it was built from.
+    for id in imposed.keys_view() {
+        if !carriers.contains(id) {
+            fail fault.of(.Value, "$op : valeur imposee (DEPI) dont le blocage (BLOQ) ne figure pas dans la rigidite")
+        }
+    }
+    fixed
+}
+
+/// `out += factor * K x`
+fn Numbering.multiply(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, factor: f64, x: Vec<f64>, mut out: Vec<f64>) {
+    for b in blocks {
+        let at = n.places(g, b)
+        for i in 0..at.len() {
+            let sum = 0.0
+            for j in 0..at.len() { sum += b.k[i * at.len() + j] * x[at[j]] }
+            out[at[i]] += factor * sum
+        }
+    }
+}
+
+/// `out += |K| x`: what errors `x` may do to the forces.
+fn Numbering.spread(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, x: Vec<f64>, mut out: Vec<f64>) {
+    for b in blocks {
+        let at = n.places(g, b)
+        for j in 0..at.len() {
+            if x[at[j]] == 0.0 { continue }
+            for i in 0..at.len() { out[at[i]] += b.k[i * at.len() + j].abs() * x[at[j]] }
+        }
+    }
+}
+
+/// Adds the diagonal of the blocks to `out`.
+fn Numbering.stiffen(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, mut out: Vec<f64>) {
+    for b in blocks {
+        let at = n.places(g, b)
+        for i in 0..at.len() { out[at[i]] += b.k[i * at.len() + i] }
+    }
+}
+
+/// `u`, `K u - f` at the held unknowns (ties included), the multiplier of each
+/// tie, and the error measured by the solver.
+struct Solved { u: Vec<f64>, residual: Vec<f64>, ties: Vec<f64>, error: f64 }
+
+fn Numbering.solve(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<f64>, ties: Vec<Tie>, op: str) -> Solved needs { std.tasks.Tasks } fails { fault.Fault } {
+    n.reduced(g, blocks, fixed, ties, true, op)?.solve(blocks, fixed, load, ties, algebra.RESIDUAL, op)?
+}
+
+/// As `Reduced.draft`, without ties.
+fn Numbering.draft(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<f64>, op: str) -> Solved needs { std.tasks.Tasks } fails { fault.Fault } { n.reduced(g, blocks, fixed, [], true, op)?.draft(blocks, fixed, load, [], op)? }
+
+/// The eliminated system of the free unknowns and of the ties, for any loads and
+/// imposed values. `places` gives the unknowns of each block. A tie is brought to
+/// its `sizes`.
+struct Reduced { places: Vec<Vec<u64>>, free: Vec<u64>, rank: Vec<Option<u64>>, sizes: Vec<f64>, solver: Solver }
+
+priv fn Numbering.singular(n: Numbering, at: u64, pivot: f64, op: str) -> fault.Fault { fault.of(.Singular, "$op : matrice singuliere ou trop mal conditionnee, verifier les blocages (${n.describe(at)}, pivot relatif ${format.exponent(pivot, 1, 1)})") }
+
+/// `large` allows the fronts, for a problem without relations nor stops: ties make the
+/// matrix indefinite.
+fn Numbering.reduced(n: Numbering, g: mesh.Geometry, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, ties: Vec<Tie>, large: bool, op: str) -> Reduced needs { std.tasks.Tasks } fails { fault.Fault } {
+    let rank: Vec<Option<u64>> = Vec.filled(fixed.len(), .None)
+    let free: Vec<u64> = []
+    for i in 0..fixed.len() {
+        if fixed[i] is .None {
+            rank[i] = .Some(free.len())
+            free.push(i)
+        }
+    }
+    let places = blocks.map { b => n.places(g, b) }
+    if large && ties.is_empty() {
+        let wide = n.fronts(g, blocks, free, rank, places, op) catch {
+            algebra.Singular { index, pivot } => fail n.singular(free[index], pivot, op),
+            fault.Fault { kind, line, msg } => fail fault.Fault { kind, line, msg },
+        }
+        if move wide is .Some(g) { return Reduced { places, free, rank, sizes: [], solver: .Fronts(g) } }
+    }
+    let entries: Vec<algebra.Entry> = []
+    for b in 0..blocks.len() {
+        let at = places[b].clone()
+        for i in 0..at.len() {
+            let .Some(row) = rank[at[i]] else { continue }
+            for j in 0..at.len() {
+                let value = blocks[b].k[i * at.len() + j]
+                if value == 0.0 { continue }
+                if rank[at[j]] is .Some(col) { entries.push(algebra.Entry { row, col, value }) }
+            }
+        }
+    }
+    // Each tie is one more line and column, brought to the size of the stiffness
+    // it acts on so that the solver weighs both alike.
+    let sizes: Vec<f64> = []
+    if !ties.is_empty() {
+        let diagonal: Vec<f64> = Vec.filled(free.len(), 0.0)
+        for e in entries { if e.row == e.col { diagonal[e.row] += e.value } }
+        for t in 0..ties.len() {
+            let size = 0.0
+            for (at, _) in ties[t].terms { if rank[at] is .Some(k) { size = std.f64.max(size, diagonal[k].abs()) } }
+            if !(size > 0.0) { size = 1.0 }
+            for (at, factor) in ties[t].terms {
+                let .Some(k) = rank[at] else { continue }
+                entries.push(algebra.Entry { row: k, col: free.len() + t, value: factor * size })
+                entries.push(algebra.Entry { row: free.len() + t, col: k, value: factor * size })
+            }
+            sizes.push(size)
+        }
+    }
+    let factors = algebra.Factors.of(free.len() + ties.len(), entries) catch {
+        algebra.Singular { index: at, pivot } => {
+            if at >= free.len() { fail fault.of(.Singular, "$op : matrice singuliere, relations redondantes ou structure mal bloquee (relation sur ${n.describe(ties[at - free.len()].terms[0].0)})") }
+            fail n.singular(free[at], pivot, op)
+        },
+    }
+    Reduced { places, free, rank, sizes, solver: .Band(factors) }
+}
+
+/// `blocks` and the terms of `ties` are those of the elimination, `share` is as in `Solver`.
+fn Reduced.solve(r: Reduced, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<f64>, ties: Vec<Tie>, share: f64, op: str) -> Solved fails { fault.Fault } { r.answer(blocks, fixed, load, ties, share, false, op)? }
+
+/// The same for a caller that corrects the answer with more digits and checks its balance.
+fn Reduced.draft(r: Reduced, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<f64>, ties: Vec<Tie>, op: str) -> Solved fails { fault.Fault } { r.answer(blocks, fixed, load, ties, algebra.RESIDUAL, true, op)? }
+
+priv fn Reduced.answer(r: Reduced, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<f64>, ties: Vec<Tie>, share: f64, draft: bool, op: str) -> Solved fails { fault.Fault } {
+    let u = fixed.map { f => match f { .Some(fix) => fix.value, .None => 0.0 } }
+    // `residual` starts as K_fixed u_fixed - f, and ends as K u - f.
+    let residual: Vec<f64> = load.map { v => -v }
+    for b in 0..blocks.len() {
+        let size = r.places[b].len()
+        for j in 0..size {
+            let from = r.places[b][j]
+            if r.rank[from] is .Some(_) || u[from] == 0.0 { continue }
+            for i in 0..size { residual[r.places[b][i]] += blocks[b].k[i * size + j] * u[from] }
+        }
+    }
+    let rhs: Vec<f64> = r.free.map { i => -residual[i] }
+    for t in 0..ties.len() {
+        let left = ties[t].value
+        for (at, factor) in ties[t].terms { if r.rank[at] is .None { left -= factor * u[at] } }
+        rhs.push(left * r.sizes[t])
+    }
+    let x = r.solver.solve(rhs, share, draft, op)?
+    for v in x { if !v.is_finite() { fail fault.of(.Singular, "$op : matrice singuliere ou trop mal conditionnee, solution sans valeur finie") } }
+    for i in 0..r.free.len() { u[r.free[i]] = x[i] }
+    for b in 0..blocks.len() {
+        let size = r.places[b].len()
+        for i in 0..size {
+            let to = r.places[b][i]
+            if r.rank[to] is .Some(_) { continue }
+            for j in 0..size { if r.rank[r.places[b][j]] is .Some(_) { residual[to] += blocks[b].k[i * size + j] * u[r.places[b][j]] } }
+        }
+    }
+    let pull: Vec<f64> = Vec.from_fn(ties.len()) { t => x[r.free.len() + t] * r.sizes[t] }
+    // At a held unknown the ties pull too, and the support answers for both.
+    for t in 0..ties.len() {
+        for (at, factor) in ties[t].terms { if r.rank[at] is .None { residual[at] += factor * pull[t] } }
+    }
+    Solved { u, residual, ties: pull, error: r.solver.error() }
+}
+
+/// Solves for the free unknowns, then stores in `LX` at each multiplier the
+/// opposite of the support reaction (`K u + LX = f`). The multiplier of a
+/// relation acts on each of its unknowns through its factor.
+pub fn equilibrium(g: mesh.Geometry, k: Stiffness, f: NodalField) -> Equilibrium needs { std.tasks.Tasks } fails { fault.Fault } {
+    let n = Numbering.new()
+    n.cover(g, k.blocks)
+    if n.len() == 0 { fail fault.of(.Value, "RESO : la rigidite ne contient aucun element") }
+    n.cover_held(g, k.constraints)
+    n.cover_related(g, k.relations)
+    let load: Vec<f64> = Vec.filled(n.len(), 0.0)
+    n.add_load(g, f, 1.0, "RESO", mut load)?
+    let imposed: Map<u64, Fine> = Map.new()
+    add_imposed(f, mut imposed)
+    let fixed = n.held(g, k, imposed, "RESO")?
+    let leaning = lean(g, n, k.blocks, fixed, n.finer(g, f, load), k.relations, imposed, "RESO")?
+    let solved = leaning.solved.clone()
+    let out = n.field(solved.u, false) { _ => true }
+    for p in mut out.parts {
+        for d in DOFS { if d.primal() == p.comp { p.fine = p.nodes.map { node => leaning.u[n.find(g, node, d) ?? 0].clone() } } }
+    }
+    if !k.constraints.is_empty() || !k.relations.is_empty() {
+        let lx = NodalPart { comp: MULTIPLIER, nodes: [], values: [] }
+        for c in 0..k.constraints.len() {
+            let con = k.constraints[c]
+            let at = n.find(g, con.node, con.dof) ?? 0
+            // A repeated condition carries no reaction: the first one takes it all.
+            let holds = match fixed[at] { .Some(fix) => fix.constraint == c, .None => false }
+            lx.hold(con.multiplier, if holds { leaning.net[at].clone() } else { Fine.given(0.0) })
+        }
+        for r in 0..k.relations.len() {
+            lx.hold(k.relations[r].multiplier, leaning.forces[r].clone())
+        }
+        out.parts.push(once_each(lx)?)
+    }
+    let warning: Option<str> = if solved.error > algebra.DOUBTFUL {
+        .Some("RESO : matrice mal conditionnee, erreur relative estimee a ${format.exponent(solved.error, 1, 1)}")
+    } else { .None }
+    Equilibrium { u: out, warning }
+}
+
+/// One value per multiplier: a blocking joined twice to the stiffness acts once.
+priv fn once_each(lx: NodalPart) -> NodalPart fails { fault.Fault } {
+    let rank: Map<u64, u64> = Map.new()
+    let out = NodalPart { comp: lx.comp.clone(), nodes: [], values: [] }
+    for i in 0..lx.nodes.len() {
+        match rank.lookup(lx.nodes[i]) {
+            .Some(at) => out.set(at, out.fine[at].plus(lx.fine[i]))?,
+            .None => {
+                rank.insert(lx.nodes[i], out.nodes.len())
+                out.hold(lx.nodes[i], lx.fine[i])
+            },
+        }
+    }
+    out
+}
+
+/// Support forces of the constraints of `k` for a solution `u` of `RESO`. Each
+/// component is summed without rounding the multipliers, and refused when they do
+/// not tell it.
+pub fn reactions(g: mesh.Geometry, k: Stiffness, u: NodalField) -> NodalField fails { fault.Fault } {
+    let multipliers: Map<u64, Fine> = Map.new()
+    for p in u.parts {
+        if p.comp != MULTIPLIER { continue }
+        for i in 0..p.nodes.len() { multipliers.insert(p.nodes[i], p.known(i)) }
+    }
+    let out = NodalField { parts: [] }
+    for d in DOFS {
+        // Conditions repeated on one point add up.
+        let place: Map<u64, u64> = Map.new()
+        let nodes: Vec<u64> = []
+        let sums: Vec<Fine> = []
+        let pulls: Vec<(u64, Fine)> = []
+        let seen: Set<u64> = Set.new()
+        for c in k.constraints {
+            if c.dof != d || !seen.insert(c.multiplier) { continue }
+            let .Some(lx) = multipliers.lookup(c.multiplier) else {
+                fail fault.of(.Value, "REAC : ce blocage n'a pas servi a calculer ce champ")
+            }
+            pulls.push((g.rep(c.node), lx.by(-1.0)))
+        }
+        for r in k.relations {
+            if !seen.insert(r.multiplier) { continue }
+            // A small factor makes a small pull, not a smaller number of the script.
+            let widest = 0.0
+            for t in r.terms { if t.dof == d { widest = std.f64.max(widest, t.factor.abs()) } }
+            for t in r.terms {
+                if t.dof != d { continue }
+                let .Some(lx) = multipliers.lookup(r.multiplier) else {
+                    fail fault.of(.Value, "REAC : cette relation n'a pas servi a calculer ce champ")
+                }
+                let pull = lx.by(-t.factor)
+                if t.factor != 0.0 { pull.least = lx.by(widest).least }
+                pull.blur += lx.real().abs() * t.doubt
+                pulls.push((g.rep(t.node), pull))
+            }
+        }
+        for (node, pull) in pulls {
+            match place.lookup(node) {
+                .Some(at) => { sums[at] = sums[at].plus(pull) },
+                .None => {
+                    place.insert(node, nodes.len())
+                    nodes.push(node)
+                    sums.push(pull.clone())
+                },
+            }
+        }
+        let part = NodalPart { comp: d.dual(), nodes: [], values: [] }
+        for i in 0..nodes.len() {
+            part.push(nodes[i], sums[i])?
+        }
+        if !part.nodes.is_empty() { out.parts.push(part) }
+    }
+    out
+}

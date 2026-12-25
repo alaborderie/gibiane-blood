@@ -1,0 +1,23 @@
+* Priorites, boucles, tables, procedures, listes.
+* ATTENDU gauche_a_droite = 20 0
+* ATTENDU somme = 5050 0
+* ATTENDU table = 12 0
+* ATTENDU dernier = 9. 1E-14
+* ATTENDU sinus = 0.5 1E-14
+MESS 'gauche_a_droite =' (2 + 3 * 4) ;
+S = 0 ;
+REPETER B 100 ; S = S + &B ; FIN B ;
+MESS 'somme =' S ;
+T = TABLE ;
+T . 'SOUS' = TABLE ;
+T . 'SOUS' . 3 = 12 ;
+MESS 'table =' (T . 'SOUS' . 3) ;
+L = PROG 0. PAS 0.5 9. ;
+SI ((DIME L) EGA 19) ;
+  MESS 'dernier =' (EXTR L (DIME L)) ;
+SINON ;
+  ERRE 'mauvaise longueur' ;
+FINSI ;
+MESS 'sinus =' (SIN 30.) ;
+FIN ;
+Ce texte apres FIN n'est jamais lu (

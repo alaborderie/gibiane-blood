@@ -1,0 +1,24 @@
+* Control: a unilateral stop that must stay open.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'SEG2' 'MODE' 'PLAN' 'CONT';
+P1 = 0. 0.;
+P2 = 8.E-1 0.;
+LI = DROI 3 P1 P2;
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'BARR';
+MA1 = MATE MO1 'YOUN' 1.9E11 'NU' 0.3 'SECT' 2.5E-4;
+RI1 = RIGI MO1 MA1;
+CL1 = BLOQ P1 'UX';
+CL2 = BLOQ LI 'UY';
+* Stop UX(P2) <= gap, never reached by either load
+CM = BLOQ 'MAXI' 'UX' P2;
+DG = DEPI CM 4.0421052632E-4;
+KT = RI1 ET CL1 ET CL2 ET CM;
+U1 = RESO KT ((FORC 'FX' 1.2E4 P2) ET DG);
+U2 = RESO KT ((FORC 'FX' -1.2E4 P2) ET DG);
+UT = EXTR U1 'UX' P2;
+UC = EXTR U2 'UX' P2;
+RS = EXTR (REAC CM U1) 'FX' P2;
+MESS 'RESULT_U_TOWARD' UT;
+MESS 'RESULT_U_AWAY' UC;
+MESS 'RESULT_REAC_STOP' RS;
+FIN;

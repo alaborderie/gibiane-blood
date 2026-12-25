@@ -1,0 +1,20 @@
+* Short deep Timoshenko cantilever, transverse tip load.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+P2 = 1. 0. 0.;
+LI = DROI 40 P1 P2;
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'TIMO';
+* VECT fixes the local Oy axis to global Y
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 3.E-1 'SECT' 2.E-2
+      'INRY' 1.6666666667E-5 'INRZ' 6.6666666667E-5 'TORS' 4.58E-5
+      'SECY' 1.6666666667E-2 'SECZ' 1.6666666667E-2 'VECT' (0. 1. 0.);
+RI1 = RIGI MO1 MA1;
+CL1 = BLOQ P1 'UX' 'UY' 'UZ' 'RX' 'RY' 'RZ';
+F1 = FORC 'FY' -1.E4 P2;
+U1 = RESO (RI1 ET CL1) F1;
+UY = EXTR U1 'UY' P2;
+RZ = EXTR U1 'RZ' P2;
+MESS 'RESULT_UY_TIP' UY;
+MESS 'RESULT_RZ_TIP' RZ;
+FIN;

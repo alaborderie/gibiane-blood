@@ -1,0 +1,165 @@
+/// The sign of an area or a volume, without rounding: a real is a whole number
+/// times a power of two, so the coordinates of an element, brought to the same
+/// power, are whole numbers of any size. Nothing is lost to overflow, underflow
+/// or the order in which the nodes are listed.
+namespace mesh
+
+/// A whole number: 32 bits a limb, the lowest first, no zero limb on top.
+struct Whole { negative: bool, limbs: Vec<u64> }
+
+const LIMB: u64 = 4_294_967_296
+
+priv fn trimmed(move limbs: Vec<u64>) -> Vec<u64> {
+    while !limbs.is_empty() && limbs[limbs.len() - 1] == 0 { let _ = limbs.pop() ?? 0 }
+    limbs
+}
+
+/// The order of the sizes of two numbers: -1, 0 or 1.
+priv fn compared(a: Vec<u64>, b: Vec<u64>) -> i64 {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    for i in 0..a.len() {
+        let k = a.len() - 1 - i
+        if a[k] != b[k] { return if a[k] < b[k] { -1 } else { 1 } }
+    }
+    0
+}
+
+priv fn summed(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let carry: u64 = 0
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let s = carry + (if i < a.len() { a[i] } else { 0 }) + (if i < b.len() { b[i] } else { 0 })
+        out.push(s % LIMB)
+        carry = s / LIMB
+    }
+    if carry != 0 { out.push(carry) }
+    out
+}
+
+/// `a - b` for `a` not under `b`.
+priv fn taken(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let borrow: u64 = 0
+    for i in 0..a.len() {
+        let less = borrow + (if i < b.len() { b[i] } else { 0 })
+        borrow = if a[i] < less { 1 } else { 0 }
+        out.push(a[i] + borrow * LIMB - less)
+    }
+    trimmed(move out)
+}
+
+priv fn Whole.plus(a: Whole, b: Whole) -> Whole {
+    if a.negative == b.negative { return Whole { negative: a.negative, limbs: summed(a.limbs, b.limbs) } }
+    if compared(a.limbs, b.limbs) < 0 { return Whole { negative: b.negative, limbs: taken(b.limbs, a.limbs) } }
+    Whole { negative: a.negative, limbs: taken(a.limbs, b.limbs) }
+}
+
+priv fn Whole.minus(a: Whole, b: Whole) -> Whole { a.plus(Whole { negative: !b.negative, limbs: b.limbs.clone() }) }
+
+priv fn Whole.times(a: Whole, b: Whole) -> Whole {
+    if a.limbs.is_empty() || b.limbs.is_empty() { return Whole { negative: false, limbs: [] } }
+    let out = Vec.filled(a.limbs.len() + b.limbs.len(), 0u64)
+    for i in 0..a.limbs.len() {
+        let carry: u64 = 0
+        for j in 0..b.limbs.len() {
+            // At most (2^32-1)^2 + 2 (2^32-1), which is the largest u64.
+            let s = a.limbs[i] * b.limbs[j] + out[i + j] + carry
+            out[i + j] = s % LIMB
+            carry = s / LIMB
+        }
+        out[i + b.limbs.len()] = carry
+    }
+    Whole { negative: a.negative != b.negative, limbs: trimmed(move out) }
+}
+
+priv fn Whole.sign(a: Whole) -> i64 { if a.limbs.is_empty() { 0 } else if a.negative { -1 } else { 1 } }
+
+/// `x` as a whole number times two to a power.
+priv fn split(x: f64) -> (u64, i64) {
+    let bits = x.to_bits()
+    let exponent = (bits / 4_503_599_627_370_496) % 2048
+    let fraction = bits % 4_503_599_627_370_496
+    if exponent == 0 { (fraction, -1074) } else { (fraction + 4_503_599_627_370_496, exponent.to_i64() - 1075) }
+}
+
+/// `x` in units of two to the power `unit`, which is not above its own.
+priv fn whole(x: f64, unit: i64) -> Whole {
+    let (digits, power) = split(x)
+    if digits == 0 { return Whole { negative: false, limbs: [] } }
+    let shift = (power - unit).to_u64()
+    let limbs = Vec.filled(shift / 32, 0u64)
+    let step: u64 = 1
+    for _ in 0..(shift % 32) { step = step * 2 }
+    let (low, high) = ((digits % LIMB) * step, (digits / LIMB) * step)
+    limbs.push(low % LIMB)
+    let middle = low / LIMB + high % LIMB
+    limbs.push(middle % LIMB)
+    limbs.push(high / LIMB + middle / LIMB)
+    Whole { negative: x < 0.0, limbs: trimmed(move limbs) }
+}
+
+struct WholeVec { x: Whole, y: Whole, z: Whole }
+
+priv fn WholeVec.zero() -> WholeVec {
+    WholeVec { x: Whole { negative: false, limbs: [] }, y: Whole { negative: false, limbs: [] }, z: Whole { negative: false, limbs: [] } }
+}
+
+priv fn WholeVec.plus(a: WholeVec, b: WholeVec) -> WholeVec { WholeVec { x: a.x.plus(b.x), y: a.y.plus(b.y), z: a.z.plus(b.z) } }
+
+priv fn WholeVec.cross(a: WholeVec, b: WholeVec) -> WholeVec {
+    WholeVec {
+        x: a.y.times(b.z).minus(a.z.times(b.y)),
+        y: a.z.times(b.x).minus(a.x.times(b.z)),
+        z: a.x.times(b.y).minus(a.y.times(b.x)),
+    }
+}
+
+priv fn WholeVec.dot(a: WholeVec, b: WholeVec) -> Whole { a.x.times(b.x).plus(a.y.times(b.y)).plus(a.z.times(b.z)) }
+
+/// The points `ids` seen from the first one, in a unit common to all.
+priv fn whole_points(g: Geometry, ids: Vec<u64>) -> Vec<WholeVec> {
+    let unit: i64 = 971
+    for id in ids {
+        let p = g.at(id)
+        for x in [p.x, p.y, p.z] {
+            let (digits, power) = split(x)
+            if digits != 0 && power < unit { unit = power }
+        }
+    }
+    let o = g.at(ids[0])
+    let (x, y, z) = (whole(o.x, unit), whole(o.y, unit), whole(o.z, unit))
+    ids.map { id =>
+        let p = g.at(id)
+        WholeVec { x: whole(p.x, unit).minus(x), y: whole(p.y, unit).minus(y), z: whole(p.z, unit).minus(z) }
+    }
+}
+
+/// Twice the area of the polygon through `at`, as a vector.
+priv fn turned_area(at: Vec<WholeVec>, corners: Vec<u64>) -> WholeVec {
+    let n = WholeVec.zero()
+    for k in 0..corners.len() { n = n.plus(at[corners[k]].cross(at[corners[(k + 1) % corners.len()]])) }
+    n
+}
+
+/// True when the corners of a surface element span no area.
+priv fn no_area(g: Geometry, corners: Vec<u64>) -> bool {
+    let at = whole_points(g, corners)
+    let n = turned_area(at, Vec.from_fn(at.len()) { k => k })
+    n.x.sign() == 0 && n.y.sign() == 0 && n.z.sign() == 0
+}
+
+/// The sign of the volume of a solid: that of the faces joined to the first node,
+/// each face seen as the fan around its middle. Zero only when the volume is.
+priv fn volume_sign(g: Geometry, shape: Shape, ids: Vec<u64>) -> i64 {
+    let at = whole_points(g, ids)
+    let volume = Whole { negative: false, limbs: [] }
+    for side in shape.sides() {
+        let corners = corner_nodes(side.shape, side.nodes)
+        let sum = WholeVec.zero()
+        for k in corners { sum = sum.plus(at[k]) }
+        // The middle of 3 or of 4 corners: 12 times either is a whole number.
+        let weight = Whole { negative: false, limbs: [if corners.len() == 3 { 4 } else { 3 }] }
+        volume = volume.plus(sum.dot(turned_area(at, corners)).times(weight))
+    }
+    volume.sign()
+}

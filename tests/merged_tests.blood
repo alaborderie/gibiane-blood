@@ -1,0 +1,215 @@
+/// Operators that read, join, pick or draw, on numbers and fields that carry what is
+/// known of them, and on what `MODE AXIS` and `RELA` add.
+namespace merged_tests
+
+/// What a script prints, on one line, or the kind of error that stops it.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            let words: Vec<str> = []
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+            std.text.join(words, " ")
+        } catch {
+            fault.Fault { kind, .. } => kind.label(),
+            _ => "sortie",
+        }
+    }
+}
+
+/// `X` shows 0.1 but lost its digits beside 1e11: no material may use it.
+const BLURRED: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; S = (DROI 1 A B) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; X = (0.1 + 1.E11) - 1.E11; "
+
+priv fn as_young(number: str) -> str { play("$BLURRED E1 = MATE M YOUN $number NU 0.; MESS OK;") }
+
+test "a number keeps its error through ET, EXTR VALE and EXCO" {
+    assert as_young("X") == "VALEUR"
+    assert as_young("(EXTR ((PROG 1.) ET X) 2)") == "VALEUR"
+    assert as_young("(EXTR (X ET (PROG 1.)) 1)") == "VALEUR"
+    assert as_young("(EXTR (X ET (PROG 1.)) 2)") == "OK"
+    assert as_young("(EXTR ((PROG X) ET 1.) 2)") == "OK"
+    let field = "MANU CHPO S 2 UX X UY 0.1"
+    assert as_young("(EXTR (EXTR ($field) VALE UX) 1)") == "VALEUR"
+    assert as_young("(EXTR (EXTR ($field) VALE UX A) 1)") == "VALEUR"
+    assert as_young("(EXTR (EXTR ($field) VALE UY) 1)") == "OK"
+    assert as_young("(EXTR (EXCO (MOTS UX) ($field) (MOTS VX)) VX A)") == "VALEUR"
+    assert as_young("(EXTR (EXCO (MOTS UY) ($field) (MOTS VX)) VX A)") == "OK"
+    let constants = "(MATE M YOUN 1. NU 0.1) * X"
+    assert as_young("(EXTR (EXCO (MOTS YOUN) ($constants) (MOTS RHO)) RHO 1 1 1)") == "VALEUR"
+}
+
+test "EXCO with a list of names keeps the digits a real cannot hold" {
+    let got = play("OPTI DIME 2; A = 0. 0.; F = (MANU CHPO A 1 UX 1.E17) ET (MANU CHPO A 1 UX 1.); G = EXCO (MOTS UX) F (MOTS UX) NOID; H = G - (MANU CHPO A 1 UX 1.E17); MESS (EXTR H UX A);")
+    assert std.num.parse_f64(got)? == 1.0
+}
+
+test "a stiffness made of one relation is not empty" {
+    assert play("OPTI DIME 2; A = 0. 0.; B = 1. 0.; K = RELA 1. UX A - 1. UX B; MESS (VIDE K) (VIDE (VIDE RIGIDITE));") == "FAUX VRAI"
+}
+
+test "DEFO and VECT read the unknowns of a revolution" {
+    let base = "OPTI DIME 2 ELEM QUA4 MODE AXIS; A = 1. 0.; B = 2. 0.; S = (DROI 1 A B) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; K = (RIGI M (MATE M YOUN 1. NU 0.)) ET (BLOQ UZ S); F = FORC FR 1. B; U = RESO K F; "
+    assert play("$base D = DEFO S U; LIST D;").contains("1 maillage(s)")
+    assert play("$base LIST (VECT U DEPL);").contains("UR UZ")
+    assert play("$base LIST (VECT F FORC);").contains("FR FZ")
+}
+
+/// One clamped cube pressed on its top: by symmetry no middle point of the foot is
+/// pushed sideways, and only rounding is left there.
+test "a reaction that symmetry makes zero is given beside the others on its point" {
+    for turn in ["", "DEPL V TOUR 30. (0. 0. 0.) (0. 0. 1.); DEPL T TOUR 30. (0. 0. 0.) (0. 0. 1.); "] {
+        let got = play("OPTI DIME 3 ELEM CU20; L = DROI 1 (0. 0. 0.) (150. 0. 0.); S = L TRAN 1 (0. 150. 0.); V = S VOLU 1 TRAN (0. 0. 130.); T = S PLUS (0. 0. 130.); $turn ELIM 1.E-6 (V ET T); M = MODE V MECANIQUE ELASTIQUE; K = (RIGI M (MATE M YOUN 21287. NU 0.2)) ET (BLOQ DEPL S); U = RESO K (PRES MASS M 2. T); R = RESU (REAC K U); MESS (MAXI ABS (EXCO R FX)) (MAXI ABS (EXCO R FY)) (MAXI (EXCO R FZ));")
+        let sums: Vec<f64> = []
+        for w in got.split(" ") { sums.push(std.num.parse_f64(w) catch { _ => std.f64.NAN }) }
+        assert sums.len() == 3
+        assert sums[0] < 1.0e-6 && sums[1] < 1.0e-6
+        assert (sums[2] - 45000.0).abs() < 1.0e-6
+    }
+}
+
+test "a decimal read from a file is the number written there" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let root = "build/lire-decimaux"
+        let made = try {
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.Fs.write("$root/d.csv", b"0.1;-1.0D-1\n1.;1.\n")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        // A tenth of 1e17 in reals leaves about one unit, and in decimals nothing.
+        let shown = try {
+            app.execute_in("OPTI DIME 2; A = 0. 0.; F = MANU CHPO A 1 UX 1.23E17; T = LIRE CSV 'd.csv'; MESS (EXTR ((F * (EXTR (T . 1) 1)) - (F / 10.)) UX A) (EXTR ((F * (EXTR (T . 2) 1)) + (F / 10.)) UX A);", .Some(root.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch { fault.Fault { msg, .. } => msg, _ => "sortie" }
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+        assert shown.split(" ").filter({ w => !w.is_empty() }).map({ w => std.num.parse_f64(w) catch { _ => 9.0 } }) == [0.0, 0.0]
+    }
+}
+
+/// Two supports of a square, and an FX known to 5.6e-3 that shows 3.6e-3 beside the large FY.
+const HELD: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; S = MANU QUA4 A B C D; M = MODE S MECANIQUE ELASTIQUE; H = BLOQ UX A; K = (RIGI M (MATE M YOUN 1. NU 0.2)) ET H ET (BLOQ UY A) ET (BLOQ UY B); X = ((0.01 + 1.E14) - 1.E14) - 0.012; "
+
+test "a large force across a reaction does not hide that rounding blurred it" {
+    for big in ["1.", "1.E6", "1.E9"] {
+        // On the support itself, inside the structure, and through an imposed value.
+        assert play("$HELD R = REAC K (RESO K ((FORC FX X A) ET (FORC FY $big A))); LIST R;") == "VALEUR"
+        assert play("$HELD R = REAC K (RESO K ((FORC FX X C) ET (FORC FY $big A))); LIST R;") == "VALEUR"
+        assert play("$HELD K = K ET (BLOQ UX B); R = REAC K (RESO K ((DEPI H X) ET (FORC FY $big A))); LIST R;") == "VALEUR"
+    }
+    let got = play("$HELD R = REAC K (RESO K ((FORC FX -0.002 A) ET (FORC FY 1.E6 A))); MESS (EXTR R FX A);")
+    assert (std.num.parse_f64(got)? - 0.002).abs() < 1.0e-15
+}
+
+test "MESU of a side with a blurred end is not a pressure" {
+    let base = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; K = (RIGI M (MATE M YOUN 1. NU 0.2)) ET (BLOQ DEPL L); "
+    let solve = "Y = MESU (MANU SEG2 A (X 0.)); R = REAC K (RESO K (PRES MASS M Y L)); MESS (EXTR R FY A);"
+    assert play("$base X = (0.01 + 1.E14) - 1.E14; $solve") == "VALEUR"
+    let got = play("$base X = 0.01; $solve")
+    assert (std.num.parse_f64(got)? + 0.005).abs() < 1.0e-15
+}
+
+test "MESU, COOR and NORM know the points as well as their coordinates" {
+    // 0.1 is the coordinate X shows, known to a ten-thousandth of it.
+    for (x, want) in [("X", "VALEUR"), ("0.1", "OK")] {
+        let flat = "P = $x 0.; Q = $x 0.1; T = 0. 0.1;"
+        assert as_young_of(flat, "(COOR 1 P)") == want
+        assert as_young_of(flat, "(COOR 2 Q)") == "OK"
+        assert as_young_of(flat, "(EXTR (COOR 1 (MANU SEG2 A P)) SCAL P)") == want
+        assert as_young_of(flat, "(NORM P)") == want
+        for part in ["SEG2 A P", "SEG2 A Q", "TRI3 A P T", "QUA4 A P Q T"] { assert as_young_of(flat, "(MESU (MANU $part))") == want }
+        // Across a side an error only counts by its square.
+        assert as_young_of("P = 1000. $x;", "(MESU (MANU SEG2 (0. 0.1) P))") == "OK"
+        // Each way to make points of others.
+        for made in ["DROI 3 A P", "(DROI 2 A B) TRAN 2 (0. $x)", "(MANU SEG2 A P) PLUS (0. 5.)", "HOMO (MANU SEG2 A B) $x A", "TOUR (MANU SEG2 A P) 30. A", "SYME (MANU SEG2 A P) POINT B", "CERC 4 P A (0. $x)", "CERC 4 'ROTA' 90. P A", "(MANU SEG2 P B) ROTA 2 $x A", "DALL (DROI 2 A P) (DROI 2 P Q) (DROI 2 Q T) (DROI 2 T A)", "SURF ((DROI 2 A P) ET (DROI 2 P Q) ET (DROI 2 Q T) ET (DROI 2 T A)) PLAN", "MANU SEG2 A (P PLUS (0. 0.01))", "MANU SEG2 A (P * 2.)", "MANU SEG2 A (B * $x)"] {
+            assert as_young_of("$flat G = $made;", "(MESU G)") == want
+        }
+        assert as_young_of("P = 0.5 0.; G = MANU SEG2 A P; DEPL G PLUS (MANU CHPO P 1 UX $x);", "(MESU G)") == want
+    }
+}
+
+test "MESU of volumes knows the points as well as their coordinates" {
+    for (x, want) in [("X", "VALEUR"), ("0.1", "OK")] {
+        let space = "OPTI DIME 3 ELEM CUB8; O = 0. 0. 0.; I = 1. 0. 0.; J = 0. 1. 0.; Z = 0. 0. $x;"
+        assert as_young_of(space, "(MESU (MANU TET4 O I J Z))") == want
+        assert as_young_of(space, "(MESU (CHAN 'QUADRATIQUE' (MANU TET4 O I J Z)))") == want
+        assert as_young_of(space, "(MESU ((DROI 1 O I) TRAN 1 J))") == "OK"
+        assert as_young_of(space, "(MESU (((DROI 1 O I) TRAN 1 J) VOLU 2 TRAN Z))") == want
+        assert as_young_of(space, "(COOR 3 Z)") == want
+        assert as_young_of(space, "(COOR 1 (Z PLUS I))") == "OK"
+    }
+}
+
+/// The same as `as_young`, once `script` has run.
+priv fn as_young_of(script: str, number: str) -> str { play("$BLURRED $script Y = $number; OPTI DIME 2 ELEM QUA4; E1 = MATE M YOUN Y NU 0.; MESS OK;") }
+
+test "exact points and ordinary meshes stay well known, near the origin and far from it" {
+    for at in ["0.", "0.3", "1.E9"] {
+        let mesh = "O = $at $at; G = (DROI 3 O (O PLUS (1. 0.))) TRAN 3 (0. 1.);"
+        assert as_young_of(mesh, "(MESU G)") == "OK"
+        // Turning about a far point loses digits for good.
+        assert as_young_of("$mesh G = TOUR G 30. O;", "(MESU G)") == (if at == "1.E9" { "VALEUR" } else { "OK" })
+    }
+    let far = "P = 1.E12 1.E12; Q = 1000000000001. 1.E12; G = (DROI 1 P Q) TRAN 1 (0. 1.);"
+    assert as_young_of(far, "(MESU G)") == "OK"
+    assert as_young_of(far, "(MESU (G PLUS (5. 5.)))") == "OK"
+    // Moved so far that a tenth loses its digits.
+    assert as_young_of("G = (MANU SEG2 A (0.1 0.)) PLUS (1.E12 0.);", "(MESU G)") == "VALEUR"
+}
+
+test "moving a mesh far wider than what a point is off by keeps what is known of the point" {
+    for (x, want) in [("X", "VALEUR"), ("0.1", "OK")] {
+        let wide = "P = $x 0.; H = 1.E12 0.; G = MANU SEG2 P H;"
+        for move_it in ["PLUS (0. 1.)", "PLUS (1. 1.)", "MOIN (0. 1.)", "PLUS (MANU CHPO G 1 UY 1.)", "'TOUR' 0. A", "HOMO 1. A", "SYME POINT A"] {
+            assert as_young_of("$wide DEPL G $move_it;", "(ABS (COOR 1 P))") == want
+        }
+        // The same for the points of its image, of a line and of a sweep from it.
+        for made in ["G PLUS (0. 1.)", "G MOIN (0. 1.)", "TOUR G 0. A", "HOMO G 1. A", "DROI 2 P H", "(DROI 1 P H) TRAN 1 (0. 1.)", "(DROI 1 P H) TRAN 2 (0. 1.E12)"] {
+            assert as_young_of("$wide N = $made; Q = N POIN 'PROCHE' (0. 1.);", "(COOR 1 Q)") == want
+        }
+        // A displacement that is itself off.
+        assert as_young_of("P = 0. 0.; G = MANU SEG2 P (1.E12 0.); DEPL G PLUS ($x 0.);", "(COOR 1 P)") == want
+    }
+    // A coordinate that shows zero.
+    assert as_young_of("P = (X - X) 0.; G = MANU SEG2 P (1.E12 0.); DEPL G PLUS (0. 1.);", "(1. + (1.E6 * (COOR 1 P)))") == "VALEUR"
+    // Where the point goes far and comes back.
+    assert as_young_of("P = X 0.; G = MANU SEG2 P (1.E12 0.); DEPL G PLUS (1.E12 0.); DEPL G MOIN (1.E12 0.);", "(COOR 1 P)") == "VALEUR"
+    // What was known of a far point is not taken for the rounding of its coordinate.
+    let far = "P = (0.01 + 1.E14) 0.; G = MANU SEG2 P (1.01E14 0.);"
+    assert as_young_of("$far DEPL G PLUS (0. 1.); DEPL G MOIN (1.E14 0.);", "(COOR 1 P)") == "VALEUR"
+    assert as_young_of("$far N = (G PLUS (0. 1.)) MOIN (1.E14 0.); Q = N POIN 'PROCHE' (0. 1.);", "(COOR 1 Q)") == "VALEUR"
+}
+
+/// A square clamped at its foot, and the vertical reaction at A to a pressure `Y` on it.
+const CLAMPED: str = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; K = (RIGI M (MATE M YOUN 1. NU 0.2)) ET (BLOQ DEPL L); "
+
+priv fn pressed(script: str) -> str { play("$CLAMPED $script R = REAC K (RESO K (PRES MASS M Y L)); MESS (EXTR R FY A);") }
+
+test "a copy of a point that is off is off as well, and so is one that goes far and back" {
+    let far = "P = (0.01 + 1.E14) 0.; G = MANU SEG2 P (1.01E14 0.);"
+    for made in ["G TRAN 1 (0. 1.)", "G TRAN 2 (0. 1.)", "G PLUS (0. 1.)", "G REGL 1 (G PLUS (0. 1.))"] {
+        assert pressed("$far N = $made; DEPL N MOIN (1.E14 0.); Y = COOR 1 (N POIN PROC (0. 1.));") == "VALEUR"
+    }
+    // The first move takes digits away, the second one is exact.
+    for wide in ["1.", "1.E12", "1.E16"] {
+        assert pressed("P = 0.0234375 0.; G = MANU SEG2 P ($wide 0.); DEPL G PLUS (1.E14 0.); DEPL G MOIN (1.E14 0.); Y = COOR 1 P;") == "VALEUR"
+        assert pressed("P = 0.7 0.; G = MANU SEG2 P ($wide 0.); DEPL G PLUS (1.E5 0.); DEPL G MOIN (100000.7 0.); Y = 1.E11 * (COOR 1 P);") == "VALEUR"
+        let got = pressed("P = 0.0234375 0.; G = MANU SEG2 P ($wide 0.); DEPL G PLUS (1. 0.); DEPL G MOIN (1. 0.); Y = COOR 1 P;")
+        assert (std.num.parse_f64(got)? + 0.01171875).abs() < 1.0e-15
+    }
+}
+
+test "an arc far from the origin loses the digits of its nodes" {
+    for (at, want) in [("1.E14", "VALEUR"), ("0.", "OK"), ("1.E6", "OK")] {
+        for made in ["CERC 5 D C E", "CERC 5 PASS D (C PLUS (0.6 0.8)) E", "CERC 5 'ROTA' 90. D C"] {
+            assert as_young_of("C = $at 0.; D = C PLUS (1. 0.); E = C PLUS (0. 1.); G = $made; DEPL G MOIN ($at 0.);", "(COOR 1 (G POIN PROC (0.3 0.95)))") == want
+        }
+    }
+}
+
+test "a square around the origin is as well known as any other" {
+    let square = "O = -1. -1.; Q = 1. -1.; G = DROI 20 O Q; V = G TRAN 20 (0. 2.);"
+    assert as_young_of(square, "(MESU V)") == "OK"
+    let got = play("OPTI DIME 2 ELEM QUA4; $square M = MODE V MECANIQUE ELASTIQUE; K = (RIGI M (MATE M YOUN 1. NU 0.)) ET (BLOQ DEPL G); R = REAC K (RESO K (PRES MASS M 1. (COTE 3 V))); MESS (MESU V) (MAXI (RESU R));")
+    let shown = got.split(" ").map { w => std.num.parse_f64(w) catch { _ => 9.0 } }
+    assert (shown[0] - 4.0).abs() < 1.0e-12 && (shown[1] - 2.0).abs() < 1.0e-9
+}

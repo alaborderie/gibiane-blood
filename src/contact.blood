@@ -1,0 +1,1578 @@
+/// Linear relations between unknowns, exact or one-sided, solved with one
+/// multiplier each: `K u + C^T l = f`, `low <= C u <= high`. A multiplier pushes
+/// only on the bound it touches.
+namespace fem
+
+/// A bound, the sum of the sizes it was computed from, and the relation that
+/// sets it. `moved` shifts it, to try how the answer follows. The true bound is `blur`
+/// away at most for what the value given bears, `near` with that of held unknowns.
+@derive(Copy)
+struct Bound { value: f64, size: f64, by: u64, moved: f64 = 0.0, blur: f64 = 0.0, near: f64 = 0.0 }
+
+/// A relation as it was written, over all its unknowns. `doubts` are those of its
+/// factors, `least` is nothing beside its value. All are the reals they round to,
+/// to the last digit: `0.1 u = 0.1` asks for 1, and near proportional relations stay as near.
+struct Raw { terms: Vec<(u64, f64)>, value: f64, doubts: Vec<f64>, least: f64 }
+
+/// One distinct row of `C` over the free unknowns, scaled so that its leading
+/// factor is 1. What the held unknowns bring is already in the bounds.
+struct Row { terms: Vec<(u64, f64)>, low: Option<Bound>, high: Option<Bound> }
+
+/// Where a row stands: free between its bounds, or held on one.
+@derive(Copy, Eq)
+enum Hold { Free, Low, High }
+
+/// Rows, with the row of each relation of the script, if any, and the factor that brings
+/// it there. `givers` are all the bounds given to each row, with the side they are on.
+struct Rows { rows: Vec<Row>, givers: Vec<Vec<(Hold, Bound)>>, hosts: Vec<Option<u64>>, scales: Vec<f64>, raw: Vec<Raw> }
+
+/// Relative gap under which two factors of a relation are as large.
+const TOUCH: f64 = 1.0e-10
+/// Rounding of a sum, against the terms of that very sum.
+const ROUNDED: f64 = 16.0 * std.f64.EPSILON
+/// The same for a sum kept with twice the digits.
+const EXACT: f64 = FAINTLY * std.f64.EPSILON * std.f64.EPSILON
+/// The same for a size already in `algebra.faint` units.
+const FAINTLY: f64 = 64.0
+/// Shares of the diagonal added when the supports alone do not hold the
+/// structure, only to find which stops it leans on. A slender one needs a soft
+/// cushion, or it would rest on the cushion rather than on its stops.
+const CUSHIONS: [f64; 4] = [1.0e-6, 1.0e-8, 1.0e-10, 1.0e-12]
+const MAX_SEARCH: u64 = 1000
+
+/// The relations in an order that depends on what they say and on how well it is known,
+/// not on how they were joined, so that rounding and refusals do not either.
+priv fn sorted(g: mesh.Geometry, n: Numbering, relations: Vec<Relation>, imposed: Map<u64, Fine>) -> Vec<u64> {
+    let keys: Vec<Vec<f64>> = relations.map { r =>
+        let given = imposed.lookup(r.multiplier) ?? Fine.given(0.0)
+        let terms: Vec<(u64, f64, f64)> = r.terms.map { t => (n.find(g, t.node, t.dof) ?? 0, t.factor, t.doubt) }
+        terms.sort_by { a, b => a.0.cmp(b.0) }
+        let key: Vec<f64> = []
+        for (at, factor, _) in terms {
+            key.push(at.to_f64())
+            key.push(factor)
+        }
+        key.push(match r.sense { .Equal => 0.0, .AtMost => 1.0, .AtLeast => 2.0 })
+        key.push(given.real())
+        for (_, _, doubt) in terms { key.push(doubt) }
+        key.push(r.rough)
+        key.push(given.unsure())
+        key
+    }
+    let order = Vec.from_fn(relations.len()) { i => i }
+    order.sort_by { a, b =>
+        for k in 0..std.num.min(keys[a].len(), keys[b].len()) {
+            if keys[a][k] < keys[b][k] { return .Less }
+            if keys[a][k] > keys[b][k] { return .Greater }
+        }
+        a.cmp(b)
+    }
+    order
+}
+
+/// Relations merge only when one is a multiple of the other over the free
+/// unknowns; the tightest bound then counts. One without free unknowns is
+/// already decided.
+fn Rows.of(g: mesh.Geometry, n: Numbering, fixed: Vec<Option<Fixed>>, relations: Vec<Relation>, imposed: Map<u64, Fine>, op: str) -> Rows fails { fault.Fault } {
+    let out = Rows { rows: [], givers: [], hosts: Vec.filled(relations.len(), .None), scales: [], raw: [] }
+    for r in relations {
+        let given = imposed.lookup(r.multiplier) ?? Fine.given(0.0)
+        out.raw.push(Raw { terms: r.terms.map { t => (n.find(g, t.node, t.dof) ?? 0, t.factor) }, value: given.real(), doubts: r.terms.map { t => t.doubt }, least: given.least })
+    }
+    // Rows by their first unknown, so that twins are found quickly.
+    let by_first: Map<u64, Vec<u64>> = Map.new()
+    out.scales = Vec.filled(relations.len(), 1.0)
+    for r in sorted(g, n, relations, imposed) {
+        let relation = relations[r].clone()
+        let given = imposed.lookup(relation.multiplier) ?? Fine.given(0.0)
+        let value = given.real()
+        let blur = (if given.unsure() <= GIVEN * value.abs() { 0.0 } else { given.unsure() }) + value.abs() * relation.rough
+        if !blur.is_finite() { fail fault.of(.Value, "$op : precision insuffisante, valeur imposee a une relation inconnue") }
+        let off = blur
+        let sums: Map<u64, f64> = Map.new()
+        let sizes: Map<u64, f64> = Map.new()
+        let held: Vec<(u64, f64)> = []
+        let there: Vec<f64> = []
+        let size = value.abs()
+        for t in relation.terms {
+            let at = n.find(g, t.node, t.dof) ?? 0
+            sums.insert(at, (sums.lookup(at) ?? 0.0) + t.factor)
+            sizes.insert(at, (sizes.lookup(at) ?? 0.0) + t.factor.abs())
+            if fixed[at] is .Some(f) {
+                held.push((there.len(), t.factor))
+                there.push(f.value)
+                size += (t.factor * f.value).abs()
+                off += t.factor.abs() * f.blur + t.doubt * f.value.abs()
+            }
+        }
+        let terms: Vec<(u64, f64)> = []
+        let empty = true
+        for at in sums.keys_view() {
+            let factor = sums.lookup(at) ?? 0.0
+            if factor.abs() <= GIVEN * (sizes.lookup(at) ?? 0.0) { continue }
+            empty = false
+            if fixed[at] is .None { terms.push((at, factor)) }
+        }
+        if empty { fail fault.of(.Value, "$op : relation dont tous les coefficients s'annulent") }
+        let left = -gap(held, there, value)
+        if terms.is_empty() {
+            let slack = GIVEN * size
+            let broken = match relation.sense { .Equal => left.abs() > slack, .AtMost => left < -slack, .AtLeast => left > slack }
+            if broken { fail fault.of(.Value, "$op : relation contredite par les blocages (${n.describe(n.find(g, relation.terms[0].node, relation.terms[0].dof) ?? 0)})") }
+            let clear = match relation.sense { .Equal => false, .AtMost => left >= off, .AtLeast => left <= -off }
+            if off > SETTLED * size && !clear { fail fault.of(.Value, "$op : precision insuffisante, relation entre blocages connue a ${format.exponent(off, 1, 1)} pres (${n.describe(n.find(g, relation.terms[0].node, relation.terms[0].dof) ?? 0)})") }
+            continue
+        }
+        terms.sort_by { a, b => a.0.cmp(b.0) }
+        let scale = 0.0
+        for (_, factor) in terms { if factor.abs() > scale.abs() * (1.0 + TOUCH) { scale = factor } }
+        terms = terms.map { t => (t.0, t.1 / scale) }
+        let first = terms[0].0
+        let near = by_first.lookup(first) ?? []
+        let host = out.rows.len()
+        for i in near { if same_terms(out.rows[i].terms, terms) { host = i } }
+        if host == out.rows.len() {
+            out.rows.push(Row { terms, low: .None, high: .None })
+            out.givers.push([])
+            near.push(host)
+            by_first.insert(first, near)
+        }
+        out.scales[r] = scale
+        out.hosts[r] = .Some(host)
+        let flipped = scale < 0.0
+        let bound = Bound { value: left / scale, size: size / scale.abs(), by: r, blur: blur / scale.abs(), near: off / scale.abs() }
+        if relation.sense == .Equal || (relation.sense == .AtMost) != flipped {
+            out.rows[host].cap(bound)
+            out.givers[host].push((Hold.High, bound))
+        }
+        if relation.sense == .Equal || (relation.sense == .AtLeast) != flipped {
+            out.rows[host].lift(bound)
+            out.givers[host].push((Hold.Low, bound))
+        }
+    }
+    for row in out.rows {
+        if row.low is .Some(a) && row.high is .Some(b) {
+            if a.value - b.value > GIVEN * (a.size + b.size) { fail fault.of(.Value, "$op : relations incompatibles, ${n.describe(row.terms[0].0)} ne peut etre a la fois sous ${b.value} et au-dessus de ${a.value}") }
+        }
+    }
+    out
+}
+
+/// Equal up to the rounding of two given factors, their sum and one division on
+/// each side.
+priv fn same_terms(a: Vec<(u64, f64)>, b: Vec<(u64, f64)>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].0 != b[i].0 || (a[i].1 - b[i].1).abs() > 3.0 * GIVEN * a[i].1.abs() { return false } }
+    true
+}
+
+/// Lowers the upper bound.
+priv fn Row.cap(mut r: Row, bound: Bound) { if r.high is .Some(b) && b.value <= bound.value { return } else { r.high = .Some(bound) } }
+
+/// Raises the lower bound.
+priv fn Row.lift(mut r: Row, bound: Bound) { if r.low is .Some(b) && b.value >= bound.value { return } else { r.low = .Some(bound) } }
+
+/// A row whose bounds meet holds in both directions. They may cross by the
+/// rounding of the values given, which `Rows.of` checks.
+priv fn Row.is_exact(r: Row) -> bool {
+    match (r.low, r.high) {
+        (.Some(a), .Some(b)) => b.value <= a.value,
+        _ => false,
+    }
+}
+
+/// The forces that tell the multiplier: those of the unknown that meets the
+/// smallest.
+priv fn Row.met(r: Row, met: Vec<f64>) -> f64 {
+    let least = std.f64.INFINITY
+    for (at, factor) in r.terms { least = std.f64.min(least, met[at] / factor.abs()) }
+    least
+}
+
+/// The sizes the row is summed from, `u` giving that of each unknown.
+priv fn Row.size(r: Row, u: Vec<f64>) -> f64 {
+    let size = 0.0
+    for (at, factor) in r.terms { size += (factor * u[at]).abs() }
+    size
+}
+
+priv fn Row.bound(r: Row, hold: Hold) -> Bound {
+    let none = Bound { value: 0.0, size: 0.0, by: 0 }
+    match hold { .Low => r.low ?? none, .High => r.high ?? none, .Free => none }
+}
+
+/// An equality the solver adds. `Contact` gives it free unknowns only.
+struct Tie { terms: Vec<(u64, f64)>, value: f64 }
+
+/// `forces` holds one multiplier per relation of the script: nearly proportional
+/// ones may pull very hard against each other. `net` is what supports take at each
+/// held unknown, `f - K u - C^T l`, and `u` the displacements.
+struct Leaning { solved: Solved, forces: Vec<Fine>, u: Vec<Fine>, net: Vec<Fine> }
+
+/// What a trial set of held rows gives: `pull` is the force of each row, `wrong`
+/// the rows to move to `next`, `miss` how far a free one is out of its bounds,
+/// `change` the last correction of the unknowns, `around` their scale (`motion`),
+/// `held` the rows it holds, `rest` its balance and `last` its last correction of
+/// the forces, `system` what was solved.
+struct Trial { system: System, u: Vec<algebra.Twin>, held: Vec<Held>, rest: Rest, last: Drift, solved: Solved, change: Vec<f64>, around: Vec<f64>, pull: Vec<f64>, next: Vec<Hold>, wrong: Vec<u64>, miss: Vec<f64>, close: Vec<Close> }
+
+/// The equalities solved, and the held rows that each is a mix of.
+struct System { ties: Vec<Tie>, mixes: Vec<Vec<(u64, algebra.Twin)>>, reduced: Reduced }
+
+/// A free row that rounding alone tells from its bound `side`.
+@derive(Copy)
+struct Close { row: u64, side: Hold, slack: f64 }
+
+/// The problem without its state. `sees` gives the groups whose rounding reaches
+/// each unknown: its own when it is free, those it holds otherwise. A group is made
+/// of the free unknowns that stiffness and relations link. `exact` is `load` before
+/// rounding, `strict` the share of the usual tolerances it leaves, `nothing` the force
+/// it told to be nothing (`Finer`).
+struct Contact { exact: Vec<algebra.Exact>, nothing: f64, strict: f64, sees: Vec<Vec<u64>>, g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Vec<algebra.Twin>, rows: Vec<Row>, givers: Vec<Vec<(Hold, Bound)>>, scales: Vec<f64>, raw: Vec<Raw>, op: str }
+
+priv fn groups_seen(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, raw: Vec<Raw>) -> Vec<Vec<u64>> {
+    let links: Vec<(u64, u64)> = []
+    for b in blocks {
+        let at = n.places(g, b)
+        for i in 0..at.len() { for j in 0..i { if b.k[i * at.len() + j] != 0.0 { links.push((at[i], at[j])) } } }
+    }
+    for r in raw { for i in 0..r.terms.len() { for j in 0..i { links.push((r.terms[i].0, r.terms[j].0)) } } }
+    let first = Vec.from_fn(n.len()) { k => k }
+    for (i, j) in links {
+        if fixed[i] is .Some(_) || fixed[j] is .Some(_) { continue }
+        let x = algebra.root(mut first, i)
+        let y = algebra.root(mut first, j)
+        if x < y { first[y] = x } else { first[x] = y }
+    }
+    let sees: Vec<Vec<u64>> = Vec.from_fn(n.len()) { k => if fixed[k] is .None { [algebra.root(mut first, k)] } else { [] } }
+    for (i, j) in links {
+        for (held, free) in [(i, j), (j, i)] {
+            if fixed[held] is .None || fixed[free] is .Some(_) { continue }
+            let group = algebra.root(mut first, free)
+            if !sees[held].contains(group) { sees[held].push(group) }
+        }
+    }
+    sees
+}
+
+/// The largest value on the groups that each unknown sees.
+priv fn Contact.largest(c: Contact, values: Vec<f64>) -> Vec<f64> { largest_seen(c.sees, c.fixed, values) }
+
+priv fn largest_seen(sees: Vec<Vec<u64>>, fixed: Vec<Option<Fixed>>, values: Vec<f64>) -> Vec<f64> {
+    let most: Vec<f64> = Vec.filled(values.len(), 0.0)
+    for k in 0..values.len() { if fixed[k] is .None { most[sees[k][0]] = std.f64.max(most[sees[k][0]], values[k]) } }
+    sees.map { groups =>
+        let out = 0.0
+        for group in groups { out = std.f64.max(out, most[group]) }
+        out
+    }
+}
+
+/// What is nothing at each unknown beside the smallest numbers of the script that
+/// act on its group, as a force and as a motion. `gaps` are bounds of relations.
+struct Leasts { forces: Vec<f64>, motions: Vec<f64> }
+
+fn leasts(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, raw: Vec<Raw>, stiff: Vec<f64>, given: Vec<f64>) -> Leasts {
+    let count = fixed.len()
+    let sees = groups_seen(g, n, blocks, fixed, raw)
+    // The inverse of the smallest is the largest of the inverses.
+    let own = given.map { x => if x.is_finite() && x > 0.0 { 1.0 / x } else { 0.0 } }
+    let places: Vec<f64> = Vec.filled(count, 0.0)
+    for r in raw {
+        if !r.least.is_finite() || r.least == 0.0 { continue }
+        for (at, factor) in r.terms { if factor != 0.0 { places[at] = std.f64.max(places[at], factor.abs() / r.least) } }
+    }
+    // An imposed place acts on all the groups that its unknown holds.
+    let moved: Vec<f64> = Vec.filled(count, 0.0)
+    for i in 0..count {
+        let .Some(f) = fixed[i] else { continue }
+        if !f.least.is_finite() || f.least == 0.0 { continue }
+        places[i] = std.f64.max(places[i], 1.0 / f.least)
+        for group in sees[i] { moved[group] = std.f64.max(moved[group], places[i]) }
+    }
+    for i in 0..count { if fixed[i] is .None { places[i] = std.f64.max(places[i], moved[i]) } }
+    let forces = largest_seen(sees, fixed, own)
+    let motions = largest_seen(sees, fixed, places)
+    let out = Leasts { forces: [], motions: [] }
+    for i in 0..count {
+        let force = std.f64.max(forces[i], own[i])
+        let motion = std.f64.max(motions[i], places[i])
+        if stiff[i] > 0.0 {
+            force = std.f64.max(force, motion / stiff[i])
+            motion = std.f64.max(motion, force * stiff[i])
+        }
+        out.forces.push(if force > 0.0 { 1.0 / force } else { std.f64.INFINITY })
+        out.motions.push(if motion > 0.0 { 1.0 / motion } else { std.f64.INFINITY })
+    }
+    out
+}
+
+/// A row held on a bound, and the multiplier of the relation that sets it.
+struct Held { row: u64, bound: Bound, force: algebra.Twin }
+
+/// What is left of the balance `f - K u - C^T l` at every unknown, the size of the
+/// loads and element forces that meet there, and the net force of the relations. `noise`
+/// is what twice the digits of a real leave there for a large system, or empty; `blur` is then
+/// at least how far `left` is from the true one at the free unknowns.
+struct Rest { left: Vec<algebra.Twin>, met: Vec<f64>, ties: Vec<algebra.Twin>, noise: Vec<f64> = [], blur: Vec<f64> = [] }
+
+/// The same, telling its rounding when the fronts solved for `u`. What they leave at a
+/// free unknown is judged beside the forces of its whole group, as their residual is: where
+/// elements only move along, no force tells how much is nothing. The last correction and
+/// the forces on supports are still judged on their own. `acting` is as `Contact.acting` gives it.
+priv fn Contact.weighed(c: Contact, reduced: Reduced, blocks: Vec<Block>, held: Vec<Held>, u: Vec<algebra.Twin>, acting: f64) -> Rest {
+    let rest = c.rest(blocks, held, u)
+    if reduced.solver is .Fronts(_) {
+        let count = u.len()
+        // The `faint` sizes of all that is added at each unknown, how many they are, and what
+        // sinks under the smallest real in `dot_twin`.
+        let sizes: Vec<f64> = Vec.filled(count, 0.0)
+        let terms: Vec<f64> = Vec.filled(count, 2.0)
+        let sunk: Vec<f64> = Vec.filled(count, 0.0)
+        for b in 0..blocks.len() {
+            let at: view Vec<u64> = reduced.places[b]
+            for i in 0..at.len() {
+                let (sum, acts) = (0.0f64, 0.0f64)
+                for j in 0..at.len() {
+                    let (k, x) = (blocks[b].k[i * at.len() + j], u[at[j]].hi)
+                    if k == 0.0 || x == 0.0 { continue }
+                    sum += algebra.faint(k * x)
+                    acts += 1.0
+                }
+                sizes[at[i]] += sum
+                terms[at[i]] += at.len().to_f64() + 1.0
+                sunk[at[i]] += acts * algebra.dot_sunk(sum)
+            }
+        }
+        rest.blur = Vec.from_fn(count) { i => algebra.sum_blur(terms[i], sizes[i] + algebra.faint(c.load[i].hi)) + sunk[i] }
+        c.reweigh(reduced, blocks, u, algebra.fair_share(algebra.RESIDUAL * acting, reduced.free.len()), mut rest)
+        let largest = c.largest(rest.met)
+        rest.noise = Vec.from_fn(count) { i => FAINTLY * sizes[i] + if c.fixed[i] is .None { algebra.RESIDUAL * largest[i] } else { 0.0 } }
+    }
+    rest
+}
+
+/// Forces that cancel may hide more than twice the digits of a real can hold: what is left at
+/// each free unknown that is not known to `share` is added up again, without rounding. For a
+/// problem without relations.
+priv fn Contact.reweigh(c: Contact, reduced: Reduced, blocks: Vec<Block>, u: Vec<algebra.Twin>, share: f64, mut rest: Rest) {
+    let doubtful = Vec.from_fn(u.len()) { i => c.fixed[i] is .None && !(rest.blur[i] <= share && rest.left[i].hi.is_finite()) }
+    if !(doubtful.any { x => x }) { return }
+    let whole = u.map { x => algebra.Exact.of_twin(x) }
+    let left = c.exact.clone()
+    for b in 0..blocks.len() {
+        let at: view Vec<u64> = reduced.places[b]
+        for i in 0..at.len() {
+            if !doubtful[at[i]] { continue }
+            for j in 0..at.len() {
+                let k = blocks[b].k[i * at.len() + j]
+                if k != 0.0 { left[at[i]] = left[at[i]].minus(whole[at[j]].by(k)) }
+            }
+        }
+    }
+    for i in 0..u.len() {
+        if !doubtful[i] { continue }
+        rest.left[i] = left[i].twin()
+        rest.blur[i] = left[i].lost + std.f64.EPSILON * rest.left[i].hi.abs()
+    }
+}
+
+/// The size of all that acts on the free unknowns, the pull of imposed places included, or a
+/// little less: they may cancel. Only for the fronts, which are judged by it.
+priv fn Contact.acting(c: Contact, reduced: Reduced) -> f64 {
+    if !(reduced.solver is .Fronts(_)) { return 0.0 }
+    let given = c.load.map { f => f.hi }
+    let blur: Vec<f64> = Vec.filled(given.len(), 0.0)
+    let places = c.fixed.map { f => match f { .Some(x) => x.twin(), .None => algebra.Twin.of(0.0) } }
+    let (sizes, terms): (Vec<f64>, Vec<f64>) = (given.map { x => std.f64.EPSILON * x.abs() }, Vec.filled(given.len(), 2.0))
+    for b in 0..c.blocks.len() {
+        let at: view Vec<u64> = reduced.places[b]
+        for j in 0..at.len() {
+            let x = places[at[j]].hi
+            if x == 0.0 { continue }
+            for i in 0..at.len() {
+                let force = c.blocks[b].k[i * at.len() + j] * x
+                given[at[i]] -= force
+                sizes[at[i]] += std.f64.EPSILON * force.abs()
+                terms[at[i]] += 2.0
+            }
+        }
+    }
+    for i in 0..given.len() { if c.fixed[i] is .None { blur[i] = terms[i] * sizes[i] } }
+    let size = algebra.norm(reduced.free.map { i => given[i] })
+    let least = size - algebra.norm(blur)
+    if least >= NEARLY * size { return least }
+    let sums = c.exact.clone()
+    for b in 0..c.blocks.len() {
+        let at: view Vec<u64> = reduced.places[b]
+        for j in 0..at.len() {
+            if places[at[j]].hi == 0.0 { continue }
+            let place = algebra.Exact.of_twin(places[at[j]])
+            for i in 0..at.len() { if c.fixed[at[i]] is .None { sums[at[i]] = sums[at[i]].minus(place.by(c.blocks[b].k[i * at.len() + j])) } }
+        }
+    }
+    NEARLY * algebra.norm(reduced.free.map { i => std.f64.max(0.0, sums[i].round().abs() - sums[i].lost) })
+}
+
+/// Share of a size that its own rounding may take.
+const NEARLY: f64 = 0.999999
+
+/// How much the last correction changed the net force of the relations at each
+/// unknown, what is left there (all of it at a free unknown, where nothing should
+/// be), and the multiplier of each held row.
+struct Drift { ties: Vec<f64>, net: Vec<f64>, rows: Vec<f64> }
+
+/// Displacements and multipliers have twice the digits of a real, and relations
+/// are taken as they were written: nearly proportional ones hide in what a real
+/// rounds off, and turn it into large displacements.
+priv fn Contact.rest(c: Contact, blocks: Vec<Block>, held: Vec<Held>, u: Vec<algebra.Twin>) -> Rest {
+    let left = c.load.clone()
+    let met = c.load.map { f => f.hi.abs() }
+    for b in blocks {
+        let at = c.n.places(c.g, b)
+        let local = at.map { k => u[k] }
+        for i in 0..at.len() {
+            let force = algebra.dot_twin(b.k, i * at.len(), local, 0.0)
+            left[at[i]] = left[at[i]].minus(force)
+            met[at[i]] += force.hi.abs()
+        }
+    }
+    let ties = c.pulls(held, held.map { h => algebra.Exact.of_twin(h.force) }).map { t => t.twin() }
+    Rest { left: Vec.from_fn(u.len()) { i => left[i].minus(ties[i]) }, met, ties }
+}
+
+/// The net force of the relations at each unknown, from the multiplier of each
+/// held row. Only the sum is rounded, by whoever needs it.
+priv fn Contact.pulls(c: Contact, held: Vec<Held>, forces: Vec<algebra.Exact>) -> Vec<algebra.Exact> {
+    let out: Vec<algebra.Exact> = Vec.filled(c.fixed.len(), algebra.Exact.of(0.0))
+    for k in 0..held.len() { for (at, factor) in c.raw[held[k].bound.by].terms { out[at] = out[at].plus(forces[k].by(factor)) } }
+    out
+}
+
+/// The assembled stiffness of each unknown.
+priv fn Contact.stiffness(c: Contact) -> Vec<f64> {
+    let stiff: Vec<f64> = Vec.filled(c.fixed.len(), 0.0)
+    c.n.stiffen(c.g, c.blocks, mut stiff)
+    stiff
+}
+
+/// For each unknown, its size or the forces that meet there over its assembled
+/// stiffness. The rounding of those forces is the least error on it, even when
+/// it is zero. An element that barely resists an unknown counts for as little.
+priv fn Contact.motion(c: Contact, u: Vec<algebra.Twin>, rest: Rest) -> Vec<f64> {
+    let stiff = c.stiffness()
+    Vec.from_fn(u.len()) { i => if c.fixed[i] is .None && stiff[i] > 0.0 { std.f64.max(u[i].hi.abs(), (rest.met[i] + rest.ties[i].hi.abs()) / stiff[i]) } else { u[i].hi.abs() } }
+}
+
+/// `sum factor * u - less`, rounded once.
+priv fn gap(terms: Vec<(u64, f64)>, u: Vec<f64>, less: f64) -> f64 {
+    algebra.dot_less(terms.map { t => t.1 }, 0, terms.map { t => algebra.Twin.of(u[t.0]) }, less)
+}
+
+/// How far a row is above a bound, from the relation that sets it.
+priv fn Contact.above(c: Contact, b: Bound, u: Vec<algebra.Twin>) -> f64 {
+    let raw = c.raw[b.by].clone()
+    algebra.dot_less(raw.terms.map { t => t.1 }, 0, raw.terms.map { t => u[t.0] }, raw.value) / c.scales[b.by] - b.moved
+}
+
+/// A correction below this share of the answer needs no other after it.
+const PASSED: f64 = 1.0e-9
+const MOST_PASSES: u64 = 8
+/// The same after the fronts, whose corrections cost more than the solve of a band. What
+/// follows them is still under a ten-thousandth of the last one.
+const ENOUGH: f64 = 1.0e-7
+
+/// The force that the loads told to be nothing, or as much less as is asked beyond
+/// the usual tolerances.
+priv fn Contact.aside(c: Contact, share: f64) -> f64 { if share < PASSED { c.nothing * (share / SETTLED) } else { c.nothing } }
+
+/// The error on a force that is nothing at each unknown: a `share` of the loads,
+/// element forces and net force of the relations there. Those of its group count for
+/// the rounding they leave with twice the digits, other loads and pulls that cancel
+/// not at all. Where nothing acts, the largest force of all gives the scale.
+priv fn Contact.floors(c: Contact, r: Rest, share: f64) -> Vec<f64> {
+    let largest = c.largest(r.met)
+    let most = 0.0
+    for x in r.met { most = std.f64.max(most, x) }
+    Vec.from_fn(r.met.len()) { i =>
+        let here = share * (r.met[i] + r.ties[i].hi.abs()) + EXACT * largest[i] + if r.noise.is_empty() { 0.0 } else { r.noise[i] }
+        std.f64.max(c.aside(share), c.strict * (if here > 0.0 { here } else { EXACT * most }))
+    }
+}
+
+/// The same `floors` beside the whole force on each point. The components of a force
+/// depend on the axes: by symmetry one of them may be zero, and only the rounding of the
+/// others is left. Directions that stiffness does not link stay apart, and so do forces
+/// and moments. Only what is `rounded` may be judged so.
+priv fn Contact.whole(c: Contact, floors: Vec<f64>) -> Vec<f64> {
+    let family = c.n.keys.map { key => (key / DOF_KINDS, if key % DOF_KINDS < Dof.Rx.code() { 0u64 } else if key % DOF_KINDS < Dof.T.code() { 1 } else { 2 }) }
+    let near: Map<(u64, u64), Vec<u64>> = Map.new()
+    for i in 0..family.len() {
+        let mates = near.lookup(family[i]) ?? []
+        mates.push(i)
+        near.insert(family[i], mates)
+    }
+    Vec.from_fn(floors.len()) { i =>
+        let most = floors[i]
+        for j in near.lookup(family[i]) ?? [] { if (c.sees[i].any { group => c.sees[j].contains(group) }) { most = std.f64.max(most, floors[j]) } }
+        most
+    }
+}
+
+/// Share of itself to which a number is known when only rounding is lost, that of `MESU`
+/// and of sums over elements included.
+const KNOWN_WELL: f64 = 1.0e-12
+/// Share of the whole force on a point that the rounding of all loads may add up to.
+const BESIDE: f64 = 1.0e-10
+
+/// The held unknowns whose reaction depends on numbers that rounding alone blurs. One
+/// load, place or bound that is less known may be all of a reaction, however large the
+/// other forces on its point: it takes the allowance of `whole` from all that it reaches.
+/// Loads are compared with the largest of their own direction.
+priv fn Contact.rounded(c: Contact, loads: Vec<f64>, doubts: Doubts) -> Vec<bool> {
+    let kinds = c.n.keys.map { key => key % DOF_KINDS }
+    let most: Map<(u64, u64), f64> = Map.new()
+    for i in 0..loads.len() { if c.fixed[i] is .None { most.insert((c.sees[i][0], kinds[i]), std.f64.max(most.lookup((c.sees[i][0], kinds[i])) ?? 0.0, loads[i])) } }
+    let own = Vec.from_fn(loads.len()) { i =>
+        let size = loads[i]
+        for group in c.sees[i] { size = std.f64.max(size, most.lookup((group, kinds[i])) ?? 0.0) }
+        let place = match c.fixed[i] { .Some(f) => f.value.abs(), .None => 0.0 }
+        doubts.loads[i] <= KNOWN_WELL * size && doubts.places[i] <= KNOWN_WELL * place
+    }
+    let lost: Set<u64> = Set.new()
+    for i in 0..own.len() {
+        // A load on a support goes no further.
+        if own[i] || (c.fixed[i] is .Some(_) && doubts.places[i] == 0.0) { continue }
+        for group in c.sees[i] { let _ = lost.insert(group) }
+    }
+    for r in 0..c.rows.len() {
+        let size = std.f64.max((c.rows[r].low ?? c.rows[r].bound(.High)).value.abs(), c.rows[r].bound(.High).value.abs())
+        if doubts.rows[r] > KNOWN_WELL * size { for (at, _) in c.rows[r].terms { for group in c.sees[at] { let _ = lost.insert(group) } } }
+    }
+    Vec.from_fn(own.len()) { i => own[i] && !(c.sees[i].any { group => lost.contains(group) }) }
+}
+
+/// The error that is nothing on each displacement, for a `share` of its motion. `by` is what
+/// solved: the fronts leave an error everywhere, also where symmetry stops all motion, and
+/// a small share of the motions of the group is then nothing too.
+priv fn Contact.margins(c: Contact, by: Solver, around: Vec<f64>, share: f64) -> Vec<f64> {
+    let largest = c.largest(around)
+    let aside = c.aside(share)
+    let stiff = if aside > 0.0 { c.stiffness() } else { [] }
+    let beside = if by is .Fronts(_) { PASSED } else { EXACT }
+    Vec.from_fn(around.len()) { i =>
+        let own = c.strict * (share * around[i] + beside * largest[i])
+        if aside > 0.0 && stiff[i] > 0.0 { std.f64.max(own, aside / stiff[i]) } else { own }
+    }
+}
+
+priv fn Contact.drift(c: Contact, now: Rest, was: Rest, move rows: Vec<f64>) -> Drift {
+    let net = Vec.from_fn(now.left.len()) { i => if c.fixed[i] is .None { now.left[i].hi.abs() } else { now.left[i].minus(was.left[i]).hi.abs() } }
+    Drift { ties: Vec.from_fn(now.ties.len()) { i => now.ties[i].minus(was.ties[i]).hi.abs() }, net, rows }
+}
+
+/// Whether the last correction was nothing everywhere, for a `share` of the forces
+/// and motions around.
+priv fn Contact.calm(c: Contact, done: Trial, share: f64) -> bool {
+    let floors = c.floors(done.rest, share)
+    let margins = c.margins(done.system.reduced.solver, done.around, share)
+    for i in 0..floors.len() { if done.last.ties[i] > floors[i] || done.last.net[i] > floors[i] || done.change[i].abs() > margins[i] { return false } }
+    for k in 0..done.held.len() { if c.blurred(done.held[k], done.last.rows[k], floors) { return false } }
+    true
+}
+
+/// Whether an error `shift` changes the multiplier of a held row by more than
+/// what is nothing at one of its unknowns.
+priv fn Contact.blurred(c: Contact, h: Held, shift: f64, floors: Vec<f64>) -> bool { c.raw[h.bound.by].terms.any { t => (shift * t.1).abs() > floors[t.0] } }
+
+/// How a row stands: `out` is how far it is on the wrong side (of its bound
+/// `side` when free, of a zero force when held), `slack` what its sum may round
+/// off, `by` what the last correction changed.
+@derive(Copy)
+struct Stand { side: Hold, out: f64, slack: f64, by: f64 }
+
+priv fn Contact.stands(c: Contact, i: u64, hold: Hold, held: Option<Held>, u: Vec<algebra.Twin>, around: Vec<f64>, met: Vec<f64>, moved: Vec<f64>, pulled: f64) -> Stand {
+    let row = c.rows[i].clone()
+    if held is .Some(h) {
+        let pull = h.force.round() * c.scales[h.bound.by]
+        return Stand { side: hold, out: if hold == .High { -pull } else { pull }, slack: EXACT * row.met(met), by: pulled }
+    }
+    let over = if row.high is .Some(b) { c.above(b, u) } else { -std.f64.INFINITY }
+    let under = if row.low is .Some(b) { -c.above(b, u) } else { -std.f64.INFINITY }
+    let side: Hold = if over >= under { .High } else { .Low }
+    Stand { side, out: std.f64.max(over, under), slack: EXACT * (row.size(around) + row.bound(side).size), by: gap(row.terms, moved, 0.0).abs() }
+}
+
+/// The ties with the values that the same mixes of `values` give.
+priv fn mixed(ties: Vec<Tie>, mixes: Vec<Vec<(u64, algebra.Twin)>>, values: Vec<f64>) -> Vec<Tie> {
+    Vec.from_fn(ties.len()) { t =>
+        let sum = algebra.Twin.of(0.0)
+        for (of, part) in mixes[t] { sum = sum.plus(part.times(algebra.Twin.of(values[of]))) }
+        Tie { terms: ties[t].terms.clone(), value: sum.round() }
+    }
+}
+
+/// Adds the forces of the ties to the held rows they are made of, and returns
+/// what each row received.
+priv fn Contact.share_out(c: Contact, mixes: Vec<Vec<(u64, algebra.Twin)>>, forces: Vec<f64>, mut held: Vec<Held>) -> Vec<f64> {
+    let sums: Vec<algebra.Twin> = Vec.filled(held.len(), algebra.Twin.of(0.0))
+    for t in 0..mixes.len() { for (of, part) in mixes[t] { sums[of] = sums[of].plus(part.times(algebra.Twin.of(forces[t]))) } }
+    for k in 0..held.len() { held[k].force = held[k].force.plus(sums[k].over(algebra.Twin.of(c.scales[held[k].bound.by]))) }
+    sums.map { x => x.round() }
+}
+
+/// Solves with `hold`, then tells which rows sit on the wrong side. More solves
+/// correct the first from what it leaves unbalanced: the size of the last
+/// correction at a row is the error to forgive there, whatever other parts of the
+/// structure carry.
+priv fn Contact.attempt(c: Contact, hold: Vec<Hold>, cushion: f64) -> Trial needs { std.tasks.Tasks } fails { fault.Fault } {
+    let ties: Vec<Tie> = []
+    let mixes: Vec<Vec<(u64, algebra.Twin)>> = []
+    let basis = Basis { rows: [], by_pivot: Map.new() }
+    let held: Vec<Held> = []
+    let place: Map<u64, u64> = Map.new()
+    for i in 0..c.rows.len() {
+        if hold[i] == .Free { continue }
+        let bound = c.rows[i].bound(hold[i])
+        place.insert(i, held.len())
+        held.push(Held { row: i, bound, force: algebra.Twin.of(0.0) })
+        let m = basis.less(held.len() - 1, c.rows[i].terms)
+        if m.whole { fail fault.of(.Singular, "${c.op} : matrice singuliere, relations redondantes (relation sur ${c.n.describe(c.rows[i].terms[0].0)})") }
+        if m.left >= APART {
+            ties.push(Tie { terms: c.rows[i].terms.clone(), value: 0.0 })
+            mixes.push([(held.len() - 1, algebra.Twin.of(1.0))])
+        } else {
+            let unit = algebra.Twin.of(m.left)
+            let terms: Vec<(u64, f64)> = []
+            for at in m.terms.keys_view() { terms.push((at, (m.terms.lookup(at) ?? unit).over(unit).hi)) }
+            terms.sort_by { a, b => a.0.cmp(b.0) }
+            let parts: Vec<(u64, algebra.Twin)> = []
+            for of in m.mix.keys_view() { parts.push((of, (m.mix.lookup(of) ?? unit).over(unit))) }
+            ties.push(Tie { terms, value: 0.0 })
+            mixes.push(parts)
+        }
+        basis.add(m)
+    }
+    let softened: Vec<Block> = if cushion > 0.0 { c.blocks.clone() } else { [] }
+    for b in mut softened {
+        let size = b.nodes.len() * b.dofs.len()
+        for k in 0..size { b.k[k * size + k] *= 1.0 + cushion }
+    }
+    let blocks: view Vec<Block> = if cushion > 0.0 { softened } else { c.blocks }
+    let bounds = held.map { h => h.bound.value + h.bound.moved }
+    let reduced = c.n.reduced(c.g, blocks, c.fixed, ties, c.rows.is_empty(), c.op)?
+    let solved = reduced.draft(blocks, c.fixed, c.load.map { f => f.round() }, mixed(ties, mixes, bounds), c.op)?
+    let still: Vec<Option<Fixed>> = c.fixed.map { f => match f { .Some(x) => .Some(Fixed { value: 0.0, constraint: x.constraint }), .None => .None } }
+    let u = Vec.from_fn(solved.u.len()) { i => match c.fixed[i] { .Some(x) => x.twin(), .None => algebra.Twin.of(solved.u[i]) } }
+    c.share_out(mixes, solved.ties, mut held)
+    let acting = c.acting(reduced)
+    let rest = c.weighed(reduced, blocks, held, u, acting)
+    let change = Solved { u: [], residual: [], ties: [], error: 0.0 }
+    let around: Vec<f64> = []
+    let stands: Vec<Stand> = []
+    let last = Drift { ties: [], net: [], rows: [] }
+    let large = reduced.solver is .Fronts(_)
+    let passed = if large { ENOUGH } else { PASSED }
+    for pass in 0..MOST_PASSES {
+        let before = held.map { h => h.force.hi * c.scales[h.bound.by] }
+        let missing = mixed(ties, mixes, held.map { h => -c.above(h.bound, u) })
+        change = reduced.solve(blocks, still, rest.left.map { f => f.round() }, missing, algebra.CORRECTION, c.op)?
+        let strongest = 0.0
+        for k in 0..u.len() { u[k] = u[k].plus(algebra.Twin.of(change.u[k])) }
+        let shifts = c.share_out(mixes, change.ties, mut held)
+        for x in before { strongest = std.f64.max(strongest, x.abs()) }
+        let was = rest.clone()
+        rest = c.weighed(reduced, blocks, held, u, acting)
+        last = c.drift(rest, was, Vec.from_fn(held.len()) { k => (shifts[k] / c.scales[held[k].bound.by]).abs() })
+        around = c.motion(u, rest)
+        // Each pass divides the error by about as much as the one before.
+        let rough = false
+        let near = if large { c.margins(reduced.solver, around, passed) } else { around.map { x => passed * x } }
+        for k in 0..around.len() { if change.u[k].abs() > near[k] { rough = true } }
+        for x in shifts { if x.abs() > passed * strongest { rough = true } }
+        let floors = c.floors(rest, passed)
+        for i in 0..floors.len() { if last.ties[i] > floors[i] { rough = true } }
+        for k in 0..held.len() { if c.blurred(held[k], last.rows[k], floors) { rough = true } }
+        // Nor does one settle a row while the correction itself hides the answer.
+        let now = Vec.from_fn(c.rows.len()) { i =>
+            let k = place.lookup(i)
+            c.stands(i, hold[i], k.map { move k => held[k].clone() }, u, around, rest.met, change.u, match k { .Some(k) => shifts[k].abs(), .None => 0.0 })
+        }
+        for i in 0..now.len() {
+            if c.rows[i].is_exact() { continue }
+            let s = now[i]
+            if s.out.abs() > s.slack && s.out.abs() <= s.slack + 2.0 * s.by && (pass == 0 || s.by < 0.5 * stands[i].by) { rough = true }
+        }
+        stands = now
+        if !rough { break }
+    }
+    c.balanced(reduced, rest, acting)?
+    solved.u = u.map { x => x.round() }
+    solved.residual = rest.left.map { x => -x.round() }
+    solved.ties = held.map { h => h.force.round() * c.scales[h.bound.by] }
+    let pull: Vec<f64> = Vec.filled(c.rows.len(), 0.0)
+    for k in 0..held.len() { pull[held[k].row] = solved.ties[k] }
+    let next = hold.clone()
+    let wrong: Vec<u64> = []
+    let close: Vec<Close> = []
+    let miss: Vec<f64> = Vec.filled(c.rows.len(), 0.0)
+    for i in 0..c.rows.len() {
+        if c.rows[i].is_exact() { continue }
+        let s = stands[i]
+        let slack = s.slack + 2.0 * s.by
+        if hold[i] != .Free {
+            if s.out <= slack { continue }
+            next[i] = .Free
+        } else {
+            if s.out < -slack { continue }
+            if s.out <= slack {
+                close.push(Close { row: i, side: s.side, slack })
+                continue
+            }
+            // The values given may not agree to the last digit on a row that the
+            // held ones imply.
+            let given = GIVEN * (c.rows[i].size(solved.u) + c.rows[i].bound(s.side).size)
+            if s.out <= given && basis.less(held.len(), c.rows[i].terms).whole { continue }
+            next[i] = s.side
+            miss[i] = s.out
+        }
+        wrong.push(i)
+    }
+    Trial { system: System { ties, mixes, reduced }, u, held, rest, last, solved, change: change.u.clone(), around, pull, next, wrong, miss, close }
+}
+
+/// Refuses what the fronts found when the balance itself, computed from the elements, is not
+/// met to `algebra.RESIDUAL` of all that acts, what rounding may hide of it included.
+priv fn Contact.balanced(c: Contact, reduced: Reduced, rest: Rest, acting: f64) fails { fault.Fault } {
+    if !(reduced.solver is .Fronts(_)) { return }
+    let left = algebra.norm(reduced.free.map { i => rest.left[i].hi.abs() + rest.blur[i] }) / NEARLY
+    if !(left <= algebra.RESIDUAL * acting) { fail fault.of(.Singular, "${c.op} : precision insuffisante, residu relatif ${format.exponent(left / acting, 1, 1)}") }
+}
+
+/// Moves every misplaced row at once while that helps, which takes few trials,
+/// then gives way to `climb`.
+priv fn Contact.search(c: Contact, start: Vec<Hold>, cushion: f64) -> (Vec<Hold>, Trial) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let first = c.attempt(start, cushion)?
+    if first.wrong.is_empty() { return (start.clone(), first) }
+    let fewest = first.wrong.len()
+    let hold = first.next.clone()
+    let patience: u64 = 5
+    while patience > 0 {
+        let t = c.attempt(hold, cushion) catch {
+            // Too many rows at once may repeat each other.
+            fault.Fault { .. } => break,
+        }
+        if t.wrong.is_empty() { return (hold, t) }
+        if t.wrong.len() < fewest {
+            fewest = t.wrong.len()
+            patience = 5
+        } else { patience -= 1 }
+        hold = t.next.clone()
+    }
+    c.climb(start, first, cushion)?
+}
+
+/// Goldfarb and Idnani's dual method. Held rows always push the right way. The
+/// row most out of bounds is brought back; a row whose force vanishes on the way
+/// is let go there. The energy rises at each step, so no state comes twice.
+priv fn Contact.climb(c: Contact, start: Vec<Hold>, first: Trial, cushion: f64) -> (Vec<Hold>, Trial) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let hold = start.clone()
+    let t = first.clone()
+    loop {
+        let pulled = false
+        for i in t.wrong {
+            if hold[i] == .Free { continue }
+            hold[i] = .Free
+            pulled = true
+        }
+        if !pulled { break }
+        t = c.attempt(hold, cushion)?
+    }
+    let force = t.pull.clone()
+    let trials: u64 = 0
+    while !t.wrong.is_empty() {
+        let worst = t.wrong[0]
+        for i in t.wrong { if t.miss[i] > t.miss[worst] { worst = i } }
+        hold[worst] = t.next[worst]
+        loop {
+            trials += 1
+            if trials > MAX_SEARCH { fail fault.of(.Value, "${c.op} : etat des blocages unilateraux non trouve apres $MAX_SEARCH essais") }
+            let goal = c.attempt(hold, cushion) catch {
+                fault.Fault { kind, line, msg } => {
+                    // The new row may be a combination of the held ones.
+                    let out = c.relieve(hold, worst, mut force) ?? fail fault.Fault { kind, line, msg }
+                    hold[out] = .Free
+                    continue
+                },
+            }
+            let share: f64 = 1.0
+            let leaving: Option<u64> = .None
+            for i in goal.wrong {
+                if hold[i] == .Free || i == worst { continue }
+                let reached = std.f64.max(0.0, force[i] / (force[i] - goal.pull[i]))
+                if leaving is .None || reached < share {
+                    share = reached
+                    leaving = .Some(i)
+                }
+            }
+            for i in 0..force.len() { force[i] += share * (goal.pull[i] - force[i]) }
+            let .Some(out) = leaving else {
+                t = goal
+                break
+            }
+            force[out] = 0.0
+            hold[out] = .Free
+        }
+    }
+    (hold, t)
+}
+
+/// When row `worst` is a combination of the held ones, no displacement brings it
+/// back while they all hold: it takes over their force until one of them carries
+/// none. That one is returned.
+priv fn Contact.relieve(c: Contact, hold: Vec<Hold>, worst: u64, mut force: Vec<f64>) -> Option<u64> {
+    let made = c.basis(hold, .Some(worst)).less(worst, c.rows[worst].terms)
+    if !made.whole { return .None }
+    let held: Vec<u64> = []
+    for i in 0..hold.len() { if hold[i] != .Free && i != worst { held.push(i) } }
+    let shares = held.map { i => match made.mix.lookup(i) { .Some(x) => -x.hi, .None => 0.0 } }
+    let push: f64 = if hold[worst] == .High { 1.0 } else { -1.0 }
+    let least = std.f64.INFINITY
+    let leaving: Option<u64> = .None
+    for k in 0..held.len() {
+        let i = held[k]
+        let own: f64 = if hold[i] == .High { 1.0 } else { -1.0 }
+        let share = push * own * shares[k]
+        if c.rows[i].is_exact() || share <= ROUNDED { continue }
+        let reached = std.f64.max(0.0, own * force[i]) / share
+        if reached < least {
+            least = reached
+            leaving = .Some(i)
+        }
+    }
+    let .Some(out) = leaving else { return .None }
+    for k in 0..held.len() { force[held[k]] -= push * least * shares[k] }
+    force[worst] += push * least
+    force[out] = 0.0
+    .Some(out)
+}
+
+/// A row less its shares of others: `mix` tells how much of each original row it
+/// is made of, `left` its largest factor, at `pivot`. It is `whole`ly made of the
+/// others when each factor left is mere rounding of what it is the difference of,
+/// however small beside the other factors.
+struct Mix { terms: Map<u64, algebra.Twin>, mix: Map<u64, algebra.Twin>, left: f64, pivot: u64, whole: bool }
+
+/// Rows whose common part is taken away one after the other, with twice the
+/// digits of a real. Nearly proportional rows then show what sets them apart.
+struct Basis { rows: Vec<Mix>, by_pivot: Map<u64, u64> }
+
+priv fn Basis.less(b: Basis, id: u64, terms: Vec<(u64, f64)>) -> Mix {
+    let left: Map<u64, algebra.Twin> = Map.new()
+    let sizes: Map<u64, f64> = Map.new()
+    let mix: Map<u64, algebra.Twin> = Map.new()
+    mix.insert(id, algebra.Twin.of(1.0))
+    for (at, factor) in terms {
+        left.insert(at, algebra.Twin.of(factor))
+        sizes.insert(at, factor.abs())
+    }
+    // A row holds none of the pivots before its own, so one pass in order does.
+    let next: Option<u64> = b.first(left, 0)
+    while next is .Some(k) {
+        let row = b.rows[k].clone()
+        let share = (left.lookup(row.pivot) ?? algebra.Twin.of(0.0)).over(row.terms.lookup(row.pivot) ?? algebra.Twin.of(1.0))
+        for at in row.terms.keys_view() {
+            let part = share.times(row.terms.lookup(at) ?? algebra.Twin.of(0.0))
+            left.insert(at, (left.lookup(at) ?? algebra.Twin.of(0.0)).minus(part))
+            sizes.insert(at, (sizes.lookup(at) ?? 0.0) + part.hi.abs())
+        }
+        left.remove(row.pivot)
+        for of in row.mix.keys_view() { mix.insert(of, (mix.lookup(of) ?? algebra.Twin.of(0.0)).minus(share.times(row.mix.lookup(of) ?? algebra.Twin.of(0.0)))) }
+        next = b.first(left, k + 1)
+    }
+    let kept: Map<u64, algebra.Twin> = Map.new()
+    let most = 0.0
+    let pivot: u64 = 0
+    for at in left.keys_view() {
+        let rest = left.lookup(at) ?? algebra.Twin.of(0.0)
+        if rest.hi.abs() <= 2.0 * GIVEN * (sizes.lookup(at) ?? 0.0) { continue }
+        kept.insert(at, rest)
+        if rest.hi.abs() > most || (rest.hi.abs() == most && at < pivot) {
+            most = rest.hi.abs()
+            pivot = at
+        }
+    }
+    Mix { terms: kept, mix, left: most, pivot, whole: most == 0.0 }
+}
+
+/// The first row from `from` on whose pivot is among `left`.
+priv fn Basis.first(b: Basis, left: Map<u64, algebra.Twin>, from: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in left.keys_view() {
+        let .Some(k) = b.by_pivot.lookup(at) else { continue }
+        if k >= from && (found is .None || k < (found ?? k)) { found = .Some(k) }
+    }
+    found
+}
+
+priv fn Basis.add(mut b: Basis, m: Mix) {
+    b.by_pivot.insert(m.pivot, b.rows.len())
+    b.rows.push(m.clone())
+}
+
+/// The held rows, but `except`.
+priv fn Contact.basis(c: Contact, hold: Vec<Hold>, except: Option<u64>) -> Basis {
+    let b = Basis { rows: [], by_pivot: Map.new() }
+    for i in 0..hold.len() {
+        if hold[i] == .Free || except == .Some(i) { continue }
+        let m = b.less(i, c.rows[i].terms)
+        if !m.whole { b.add(m) }
+    }
+    b
+}
+
+/// Below this share of its own factors, what sets a row apart replaces it in the
+/// system to solve.
+const APART: f64 = 0.1
+
+/// Some stops must hold the structure: softer and softer cushions tell which,
+/// each from the answer before. The result itself uses none.
+priv fn Contact.settle(c: Contact, start: Vec<Hold>, loose: fault.Fault) -> (Vec<Hold>, Trial) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let guess = start.clone()
+    for cushion in CUSHIONS {
+        let (better, _) = c.search(guess, cushion) catch { fault.Fault { .. } => continue }
+        guess = better
+        return c.search(guess, 0.0) catch { fault.Fault { .. } => continue }
+    }
+    fail fault.Fault { kind: loose.kind, line: loose.line, msg: loose.msg.clone() }
+}
+
+fn lean(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, load: Finer, relations: Vec<Relation>, imposed: Map<u64, Fine>, op: str) -> Leaning needs { std.tasks.Tasks } fails { fault.Fault } {
+    let all = Rows.of(g, n, fixed, relations, imposed, op)?
+    let c = Contact { exact: load.loads.clone(), nothing: load.nothing, strict: load.strict, sees: groups_seen(g, n, blocks, fixed, all.raw), g: g.clone(), n: n.clone(), blocks: blocks.clone(), fixed: fixed.clone(), load: load.loads.map { x => x.twin() }, rows: all.rows.clone(), givers: all.givers.clone(), scales: all.scales.clone(), raw: all.raw.clone(), op: op.clone() }
+    let start: Vec<Hold> = c.rows.map { r => if r.is_exact() { Hold.High } else { Hold.Free } }
+    let one_sided = start.contains(.Free)
+    let (hold, done) = c.search(start, 0.0) catch {
+        fault.Fault { kind, line, msg } => {
+            if kind != .Singular || !one_sided { fail fault.Fault { kind, line, msg } }
+            c.settle(start, fault.Fault { kind, line, msg })?
+        },
+    }
+    // An exact row pulls through the bound that its force leans on. Its two
+    // relations may differ by a rounding, which a large force makes visible.
+    let sides = Vec.from_fn(hold.len()) { i => if !c.rows[i].is_exact() { hold[i] } else if done.pull[i] < 0.0 { Hold.Low } else { Hold.High } }
+    let switched = false
+    for i in 0..hold.len() { if c.rows[i].bound(hold[i]).by != c.rows[i].bound(sides[i]).by { switched = true } }
+    if switched {
+        let (again, there) = c.search(sides, 0.0)?
+        hold = again
+        done = there
+    }
+    let forces = done.held.map { h => algebra.Exact.of_twin(h.force) }
+    let u = done.u.map { x => algebra.Exact.of_twin(x) }
+    let stiff = c.stiffness()
+    let small = leasts(g, n, blocks, fixed, c.raw, stiff, load.limits)
+    if !c.calm(done, done.system.sure()) || !c.tells(done, small) { c.polish(mut done, mut forces, mut u, small)? }
+    c.verify(relations, done)?
+    c.settled(done)?
+    c.steady(hold, done)?
+    let around = c.largest(done.rest.met)
+    // What is given back may be computed with as reals are.
+    let least = c.floors(done.rest, SETTLED)
+    let floors = Vec.from_fn(u.len()) { i => least[i] + c.strict * GIVEN * around[i] }
+    let given = floors.clone()
+    let margins = c.margins(done.system.reduced.solver, done.around, SETTLED)
+    let net = c.left(done, u, c.pulls(done.held, forces))
+    let rounding = if done.rest.noise.is_empty() { Vec.filled(u.len(), 0.0) } else { done.rest.noise.clone() }
+    // What is unknown of the loads reaches all their group, as they do.
+    let hidden = c.largest(load.blurs)
+    let pushed = c.largest(load.loads.map { x => x.round().abs() })
+    // Next to a larger load it hides nothing yet: what comes out still tells it.
+    for i in 0..u.len() {
+        if fixed[i] is .None && hidden[i] > std.f64.max(small.forces[i], SETTLED * pushed[i]) { fail fault.of(.Value, "$op : precision insuffisante, charges connues a ${format.exponent(hidden[i], 1, 1)} pres (${n.describe(i)})") }
+    }
+    let doubts = c.doubts(done, load.blurs)
+    let more = c.unsure(hold, done, doubts)?
+    if more.idle.is_empty() {
+        let beside = c.whole(c.floors(done.rest, BESIDE))
+        let rounded = c.rounded(load.loads.map { x => x.round().abs() }, doubts)
+        for i in 0..u.len() { if rounded[i] { given[i] = std.f64.max(given[i], beside[i]) } }
+    }
+    let out = Leaning { solved: done.solved.clone(), forces: Vec.filled(relations.len(), Fine.given(0.0)), u: Vec.from_fn(u.len()) { i => Fine { x: u[i].clone(), blur: done.change[i].abs() + more.motions[i], floor: margins[i], least: small.motions[i] } }, net: Vec.from_fn(u.len()) { i => Fine { x: net[i].clone(), blur: done.last.net[i] + rounding[i] + doubts.loads[i] + more.net[i], floor: given[i], least: small.forces[i] } } }
+    // Loads that cancel may leave a motion that nothing tells, beside what a number
+    // of the script does: it is not shown.
+    let scales = c.along(c.scales(load.loads.map { x => x.round().abs() }, load.blurs, done.held, doubts), done.solved.u, out.u.map { x => x.unsure() })
+    for i in 0..u.len() {
+        let (error, at) = (out.u[i].unsure(), u[i].round())
+        if error > SETTLED * at.abs() && error > small.motions[i] || scales.lose(i, at, error, 1.0) { fail fault.of(.Value, "$op : precision insuffisante, deplacement connu a ${format.exponent(out.u[i].unsure(), 1, 1)} pres (${n.describe(i)})") }
+    }
+    // A multiplier is known well enough when it is so at all its unknowns.
+    for r in 0..relations.len() {
+        for (at, factor) in c.raw[r].terms { if factor != 0.0 {
+            out.forces[r].floor = std.f64.min(out.forces[r].floor, floors[at] / factor.abs())
+            out.forces[r].least = std.f64.min(out.forces[r].least, small.forces[at] / factor.abs())
+        } }
+    }
+    for k in 0..done.held.len() {
+        let by = done.held[k].bound.by
+        out.forces[by].x = forces[k].clone()
+        out.forces[by].blur = done.last.rows[k] + more.rows[k]
+    }
+    let shifts = Vec.from_fn(c.rows.len()) { i => c.ahead(i, .Low, done.solved.u) > 0.0 || c.ahead(i, .High, done.solved.u) > 0.0 }
+    // Any relation of a row may push when the errors decide which one does.
+    for r in 0..relations.len() {
+        let .Some(i) = all.hosts[r] else { continue }
+        let shifted = shifts[i]
+        if more.idle.is_empty() && !shifted { continue }
+        let most = done.pull[i].abs() + if more.idle.is_empty() { 0.0 } else { more.idle[i] }
+        if shifted || out.forces[r].x.round() == 0.0 { out.forces[r].blur += most / c.scales[r].abs() }
+    }
+    out
+}
+
+/// What is known of a solution found with reals, and of the forces on its supports.
+/// The loads are off by `own`, and by `noise` that rounding leaves; supports by the
+/// blur of their values, and the motions are already off by `before`. `acting` is the size of
+/// all that acts on each unknown, whose error is in `own`. Also gives, by unknown, the
+/// refusals of motions `u` that all this does not tell, beside what the smallest number
+/// of the script does (`limits`), and of forces `reaction` on supports, if any: the rule
+/// of `lean`. Errors that hide none of its numbers only go with the results. Errors that
+/// the last digits of forces up to `most` cover are not worth a solve.
+fn told(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, u: Vec<f64>, acting: Vec<f64>, own: Vec<f64>, noise: Vec<f64>, before: Vec<f64>, limits: Vec<f64>, most: f64, reaction: Vec<f64>, op: str) -> (Unsure, Vec<(u64, fault.Fault)>) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let count = u.len()
+    let places: Vec<f64> = fixed.map { f => match f { .Some(x) => x.blur, .None => 0.0 } }
+    let out = Unsure { motions: before.clone(), net: Vec.from_fn(count) { i => if fixed[i] is .Some(_) { own[i] } else { 0.0 } }, rows: [] }
+    let least = std.f64.INFINITY
+    let step = std.f64.INFINITY
+    for x in limits { least = std.f64.min(least, x) }
+    for f in fixed { if f is .Some(x) { step = std.f64.min(step, x.least) } }
+    let felt: Vec<f64> = Vec.filled(count, 0.0)
+    n.spread(g, blocks, places, mut felt)
+    let total = 0.0
+    let hides = false
+    for i in 0..count {
+        total += felt[i]
+        if places[i] > step || before[i] > 0.0 { hides = true }
+        if fixed[i] is .Some(_) { continue }
+        total += own[i]
+        if own[i] + noise[i] > least { hides = true }
+    }
+    if !hides && total <= 4.0 * GIVEN * most { return (out, []) }
+    let still: Vec<Option<Fixed>> = fixed.map { f => match f { .Some(x) => .Some(Fixed { value: 0.0, constraint: x.constraint }), .None => .None } }
+    let none: Vec<algebra.Exact> = Vec.filled(count, algebra.Exact.of(0.0))
+    let c = Contact { exact: none, nothing: 0.0, strict: 1.0, sees: groups_seen(g, n, blocks, fixed, []), g: g.clone(), n: n.clone(), blocks: blocks.clone(), fixed: still, load: Vec.filled(count, algebra.Twin.of(0.0)), rows: [], givers: [], scales: [], raw: [], op: op.clone() }
+    let stiff = c.stiffness()
+    let small = leasts(g, n, blocks, fixed, [], stiff, limits)
+    let (hold, done) = c.search([], 0.0)?
+    let doubts = Doubts { loads: Vec.from_fn(count) { i => own[i] + noise[i] }, places, rows: [] }
+    let by = c.unsure(hold, done, doubts)?
+    // The places themselves act, not the zeros that stand for them in `c`.
+    let real = Contact { fixed: fixed.clone(), ..c }
+    let acts = real.scales(acting, doubts.loads, [], doubts)
+    for i in 0..count {
+        out.motions[i] += by.motions[i]
+        out.net[i] += by.net[i]
+    }
+    let lost: Vec<(u64, fault.Fault)> = []
+    let moves = real.along(acts, u, out.motions)
+    for i in 0..count {
+        let error = out.motions[i]
+        if hides && error > SETTLED * u[i].abs() && error > small.motions[i] || moves.lose(i, u[i], error, 1.0) { lost.push((i, fault.of(.Value, "$op : precision insuffisante, solution connue a ${format.exponent(error, 1, 1)} pres (${n.describe(i)})"))) }
+        if fixed[i] is .None || reaction.is_empty() { continue }
+        if out.net[i] > SETTLED * reaction[i].abs() && out.net[i] > small.forces[i] || acts.lose(i, reaction[i], out.net[i], stiff[i]) { lost.push((i, fault.of(.Value, "$op : precision insuffisante, reaction connue a ${format.exponent(out.net[i], 1, 1)} pres (${n.describe(i)})"))) }
+    }
+    (out, lost)
+}
+
+/// The same, which fails on the first refusal.
+fn tell(g: mesh.Geometry, n: Numbering, blocks: Vec<Block>, fixed: Vec<Option<Fixed>>, u: Vec<f64>, acting: Vec<f64>, own: Vec<f64>, noise: Vec<f64>, before: Vec<f64>, limits: Vec<f64>, most: f64, reaction: Vec<f64>, op: str) -> Unsure needs { std.tasks.Tasks } fails { fault.Fault } {
+    let (out, lost) = told(g, n, blocks, fixed, u, acting, own, noise, before, limits, most, reaction, op)?
+    for (_, why) in lost { fail why.clone() }
+    out
+}
+
+/// How far what is given to a solve may be from the truth: the load on each unknown,
+/// the place of each held one, and the bounds of each row.
+struct Doubts { loads: Vec<f64>, places: Vec<f64>, rows: Vec<f64> }
+
+/// What moves each unknown at least, as told by the numbers given to its group: by those
+/// known well (`told`), and by those of which the sign at least is (`signed`).
+struct Scales { told: Vec<f64>, signed: Vec<f64> }
+
+/// `loads` are known to `blurs`, and the bounds of rows and the places to `doubts`.
+priv fn Contact.scales(c: Contact, loads: Vec<f64>, blurs: Vec<f64>, held: Vec<Held>, doubts: Doubts) -> Scales {
+    let stiff = c.stiffness()
+    let given: Vec<(u64, f64, f64)> = []
+    for i in 0..loads.len() {
+        if c.fixed[i] is .Some(f) { given.push((i, f.value.abs(), f.blur)) } else if stiff[i] > 0.0 { given.push((i, loads[i] / stiff[i], blurs[i] / stiff[i])) }
+    }
+    for h in held { for (at, factor) in c.rows[h.row].terms { given.push((at, h.bound.value.abs() / factor.abs(), doubts.rows[h.row] / factor.abs())) } }
+    Scales { told: c.widest(given, SETTLED), signed: c.widest(given, 1.0) }
+}
+
+/// The largest size that each unknown sees among the numbers `(unknown, size, blur)` known
+/// to that `share` of it, those on the unknown itself included: a held one may see no group.
+priv fn Contact.widest(c: Contact, given: Vec<(u64, f64, f64)>, share: f64) -> Vec<f64> {
+    let most: Vec<f64> = Vec.filled(c.sees.len(), 0.0)
+    let out: Vec<f64> = Vec.filled(c.sees.len(), 0.0)
+    for (at, size, blur) in given {
+        if size == 0.0 || !(blur < share * size) { continue }
+        out[at] = std.f64.max(out[at], size)
+        for group in c.sees[at] { most[group] = std.f64.max(most[group], size) }
+    }
+    for i in 0..out.len() { for group in c.sees[i] { out[i] = std.f64.max(out[i], most[group]) } }
+    out
+}
+
+/// The same for motions `u` known to `errors`: slender parts move far more than a load
+/// over the stiffness it meets, and what is nothing there follows.
+priv fn Contact.along(c: Contact, s: Scales, u: Vec<f64>, errors: Vec<f64>) -> Scales {
+    let moved = Vec.from_fn(u.len()) { i => (i, u[i].abs(), errors[i]) }
+    let (told, signed) = (c.widest(moved, SETTLED), c.widest(moved, 1.0))
+    Scales { told: Vec.from_fn(u.len()) { i => if s.told[i] > 0.0 { std.f64.max(s.told[i], told[i]) } else { 0.0 } }, signed: Vec.from_fn(u.len()) { i => if s.signed[i] > 0.0 { std.f64.max(s.signed[i], signed[i]) } else { 0.0 } } }
+}
+
+/// Whether an `error` hides the value `x` at unknown `i`, a motion or `per` as much of a
+/// force. One that only follows a blurred number is no less known than it, and passes;
+/// not one that depends on well known numbers too, nor one that lost its sign when
+/// blurred numbers met.
+priv fn Scales.lose(s: Scales, i: u64, x: f64, error: f64, per: f64) -> bool {
+    let beside = std.f64.max(SETTLED * x.abs(), SETTLED * per * s.told[i])
+    if s.told[i] > 0.0 && error > beside { return true }
+    s.signed[i] > 0.0 && error > MARGIN * x.abs() && error > SETTLED * per * s.signed[i]
+}
+
+/// How far the bound `b` of a relation may be for its factors, for motions `u`.
+priv fn Contact.slack(c: Contact, b: Bound, u: Vec<f64>) -> f64 {
+    let raw = c.raw[b.by].clone()
+    let by = 0.0
+    for k in 0..raw.terms.len() { by += raw.doubts[k] * u[raw.terms[k].0].abs() }
+    by / c.scales[b.by].abs()
+}
+
+/// How far behind the bound that counts on a side of row `r` the other one is, less what
+/// is not known of both: from zero on, the other may count in truth.
+priv fn Contact.nears(c: Contact, r: u64, b: Bound, other: Bound, u: Vec<f64>) -> f64 {
+    b.near + c.slack(b, u) + other.near + c.slack(other, u) - (b.value - other.value).abs()
+}
+
+/// How much further than its own error the bound of row `r` may be on that side, for
+/// all the other relations merged there.
+priv fn Contact.ahead(c: Contact, r: u64, side: Hold, u: Vec<f64>) -> f64 {
+    let b = c.rows[r].bound(side)
+    let most = 0.0
+    for (on, other) in c.givers[r] { if on == side && other.by != b.by { most = std.f64.max(most, c.nears(r, b, other, u)) } }
+    most
+}
+
+/// An error on a factor is one on the bound, for the motion there, and one on the
+/// force that the relation passes to its unknown. Any relation merged in a row may be
+/// the one that passes it when nothing tells their bounds apart.
+priv fn Contact.doubts(c: Contact, done: Trial, blurs: Vec<f64>) -> Doubts {
+    let loads = blurs.clone()
+    let u = done.solved.u.clone()
+    for k in 0..done.held.len() {
+        let h = done.held[k].clone()
+        let side: Hold = if c.rows[h.row].high is .Some(b) && b.by == h.bound.by { .High } else { .Low }
+        let most: Map<u64, f64> = Map.new()
+        for (on, other) in c.givers[h.row] {
+            if on != side || (other.by != h.bound.by && c.nears(h.row, h.bound, other, u) < 0.0) { continue }
+            let raw = c.raw[other.by].clone()
+            let own: Map<u64, f64> = Map.new()
+            for i in 0..raw.terms.len() { own.insert(raw.terms[i].0, (own.lookup(raw.terms[i].0) ?? 0.0) + raw.doubts[i] / c.scales[other.by].abs()) }
+            for at in own.keys_view() { most.insert(at, std.f64.max(most.lookup(at) ?? 0.0, own.lookup(at) ?? 0.0)) }
+        }
+        for at in most.keys_view() { loads[at] += (most.lookup(at) ?? 0.0) * done.solved.ties[k].abs() }
+    }
+    let rows = Vec.from_fn(c.rows.len()) { r =>
+        let most = 0.0
+        for (side, bound) in [(Hold.Low, c.rows[r].low), (Hold.High, c.rows[r].high)] {
+            if bound is .Some(b) { most = std.f64.max(most, b.blur + c.slack(b, u) + c.ahead(r, side, u)) }
+        }
+        most
+    }
+    Doubts { loads, places: c.fixed.map { f => match f { .Some(x) => x.blur, .None => 0.0 } }, rows }
+}
+
+/// What the unknown part of what is given may do to the answer, on each motion, support
+/// and held row. `idle` is what each row may push when stops may open or close, or empty.
+struct Unsure { motions: Vec<f64>, net: Vec<f64>, rows: Vec<f64>, idle: Vec<f64> = [] }
+
+/// Margin for the rounding of the solves that give a bound.
+const MARGIN: f64 = 2.0
+/// Elementary operations granted to one solve per uncertain number.
+const EFFORT: f64 = 3.0e8
+
+/// One uncertain number: a load, a place, or the bound of a held row.
+enum Source { Load(u64), Place(u64), Row(u64) }
+
+/// Bounds of what the answer may move by when each load, place and bound is off by its
+/// own doubt, in any way: nothing is supposed of their signs, and none may cancel
+/// another. It also covers stops that these errors could open or close.
+priv fn Contact.unsure(c: Contact, hold: Vec<Hold>, done: Trial, doubts: Doubts) -> Unsure fails { fault.Fault } {
+    let count = doubts.loads.len()
+    let sources: Vec<Source> = []
+    for i in 0..count {
+        if doubts.loads[i] > 0.0 && c.fixed[i] is .None { sources.push(.Load(i)) }
+        if doubts.places[i] > 0.0 { sources.push(.Place(i)) }
+        if !doubts.loads[i].is_finite() { fail fault.of(.Value, "${c.op} : precision insuffisante, charge inconnue (${c.n.describe(i)})") }
+    }
+    for k in 0..done.held.len() { if doubts.rows[done.held[k].row] > 0.0 { sources.push(.Row(k)) } }
+    let settled = sources.is_empty()
+    for x in doubts.rows { if x > 0.0 { settled = false } }
+    if settled { return Unsure { motions: Vec.filled(count, 0.0), net: Vec.filled(count, 0.0), rows: Vec.filled(done.held.len(), 0.0) } }
+    let broad: Option<Unsure> = .None
+    if done.system.reduced.solver.is_long(sources.len()) { broad = c.bounded(done, doubts, hold) }
+    let (found, reach) = if broad is .Some(all) { (all, c.reached(all.motions, doubts)) } else { c.summed(done, doubts, sources)? }
+    if !c.undecided(hold, done, found, reach) { return found }
+    // Whatever the stops do, the energy of the change is bounded.
+    let exact = Vec.from_fn(hold.len()) { i => if c.rows[i].is_exact() { hold[i] } else { Hold.Free } }
+    let any = c.bounded(done, doubts, exact) ?? fail fault.of(.Value, "${c.op} : precision insuffisante, etat des blocages unilateraux indecis (charges connues a ${format.exponent(largest_of(doubts.loads), 1, 1)} pres)")
+    Unsure { motions: any.motions.clone(), net: any.net.clone(), rows: any.rows.clone(), idle: c.pushes(any.net, doubts) }
+}
+
+/// The answers to each uncertain number alone, added in size, and what each row
+/// moves by.
+priv fn Contact.summed(c: Contact, done: Trial, doubts: Doubts, sources: Vec<Source>) -> (Unsure, Vec<f64>) fails { fault.Fault } {
+    let count = doubts.loads.len()
+    let out = Unsure { motions: Vec.filled(count, 0.0), net: Vec.filled(count, 0.0), rows: Vec.filled(done.held.len(), 0.0) }
+    let reach = doubts.rows.clone()
+    let still: Vec<Option<Fixed>> = c.fixed.map { f => match f { .Some(x) => .Some(Fixed { value: 0.0, constraint: x.constraint }), .None => .None } }
+    let push: Vec<f64> = Vec.filled(count, 0.0)
+    for source in sources {
+        let moved = still.clone()
+        let bounds: Vec<f64> = Vec.filled(done.held.len(), 0.0)
+        push = Vec.filled(count, 0.0)
+        match source {
+            .Load(i) => { push[i] = doubts.loads[i] },
+            .Row(k) => { bounds[k] = doubts.rows[done.held[k].row] },
+            .Place(i) => {
+                moved[i] = .Some(Fixed { value: doubts.places[i], constraint: 0 })
+                // A relation on this unknown leaves that much less to the others.
+                for k in 0..done.held.len() {
+                    let by = done.held[k].bound.by
+                    for (at, factor) in c.raw[by].terms { if at == i { bounds[k] -= factor * doubts.places[i] / c.scales[by] } }
+                }
+            },
+        }
+        let far = done.system.reduced.solve(c.blocks, moved, push, mixed(done.system.ties, done.system.mixes, bounds), algebra.CORRECTION, c.op)?
+        let felt = done.held.map { h => Held { row: h.row, bound: h.bound, force: algebra.Twin.of(0.0) } }
+        let _ = c.share_out(done.system.mixes, far.ties, mut felt)
+        // Supports answer for the relations that pull on them.
+        let net = far.residual.clone()
+        for h in felt { for (at, factor) in c.raw[h.bound.by].terms { if c.fixed[at] is .Some(_) { net[at] += factor * h.force.round() } } }
+        for i in 0..count {
+            out.motions[i] += MARGIN * far.u[i].abs()
+            if c.fixed[i] is .Some(_) { out.net[i] += MARGIN * net[i].abs() }
+        }
+        for k in 0..felt.len() { out.rows[k] += MARGIN * felt[k].force.hi.abs() }
+        for r in 0..reach.len() {
+            let most = 0.0
+            for side in [c.rows[r].low, c.rows[r].high] { if side is .Some(b) { most = std.f64.max(most, (gap(c.raw[b.by].terms, far.u, 0.0) / c.scales[b.by]).abs()) } }
+            reach[r] += MARGIN * most
+        }
+    }
+    (out, reach)
+}
+
+/// What each row moves by at most, for such motions of its unknowns.
+priv fn Contact.reached(c: Contact, motions: Vec<f64>, doubts: Doubts) -> Vec<f64> {
+    let held = c.carried(doubts)
+    Vec.from_fn(c.rows.len()) { r => c.rows[r].size(motions) + held[r] }
+}
+
+/// What errors on held places and on the bounds themselves do to the bounds of the
+/// free unknowns of each row.
+priv fn Contact.carried(c: Contact, doubts: Doubts) -> Vec<f64> {
+    Vec.from_fn(c.rows.len()) { r =>
+        let most = 0.0
+        for side in [c.rows[r].low, c.rows[r].high] {
+            let .Some(b) = side else { continue }
+            let by = 0.0
+            for (at, factor) in c.raw[b.by].terms { if c.fixed[at] is .Some(_) { by += factor.abs() * doubts.places[at] } }
+            most = std.f64.max(most, by / c.scales[b.by].abs())
+        }
+        most + doubts.rows[r]
+    }
+}
+
+/// Whether an error may open a held stop or close a free one.
+priv fn Contact.undecided(c: Contact, hold: Vec<Hold>, done: Trial, by: Unsure, reach: Vec<f64>) -> bool {
+    for k in 0..done.held.len() {
+        let h = done.held[k].row
+        if !c.rows[h].is_exact() && done.pull[h].abs() <= by.rows[k] * c.scales[done.held[k].bound.by].abs() { return true }
+    }
+    for i in 0..hold.len() {
+        if hold[i] != .Free || reach[i] == 0.0 { continue }
+        if c.rows[i].high is .Some(b) && -c.above(b, done.u) <= reach[i] { return true }
+        if c.rows[i].low is .Some(b) && c.above(b, done.u) <= reach[i] { return true }
+    }
+    false
+}
+
+/// The stiffness of the free unknowns, and that of rows of `hold`.
+priv fn Contact.stiffened(c: Contact, hold: Vec<Hold>, free: Vec<u64>, rank: Vec<u64>, stiff: Vec<f64>) -> Vec<algebra.Entry> {
+    let entries: Vec<algebra.Entry> = []
+    for b in c.blocks {
+        let at = c.n.places(c.g, b)
+        for i in 0..at.len() {
+            for j in 0..at.len() {
+                let value = b.k[i * at.len() + j]
+                if value != 0.0 && c.fixed[at[i]] is .None && c.fixed[at[j]] is .None { entries.push(algebra.Entry { row: rank[at[i]], col: rank[at[j]], value }) }
+            }
+        }
+    }
+    for r in 0..hold.len() {
+        if hold[r] == .Free { continue }
+        let size = 0.0
+        for (at, _) in c.rows[r].terms { size = std.f64.max(size, stiff[at]) }
+        if !(size > 0.0) { size = 1.0 }
+        for (i, p) in c.rows[r].terms { for (j, q) in c.rows[r].terms { entries.push(algebra.Entry { row: rank[i], col: rank[j], value: size * p * q }) } }
+    }
+    entries
+}
+
+/// What ties the square of the force that elements pass to an unknown to their energy: its
+/// stiffness, `stiff`, or less for a held one. There it is, over its elements, what the
+/// stiffness of the free unknowns alone gives back, `k_jf K_ff^-1 k_fj`.
+priv fn Contact.grips(c: Contact, stiff: Vec<f64>) -> Vec<f64> {
+    let out = Vec.from_fn(stiff.len()) { i => if c.fixed[i] is .Some(_) { 0.0 } else { stiff[i] } }
+    for b in c.blocks {
+        let at = c.n.places(c.g, b)
+        let size = at.len()
+        let (held, free): (Vec<u64>, Vec<u64>) = ([], [])
+        for i in 0..size { if c.fixed[at[i]] is .Some(_) { held.push(i) } else { free.push(i) } }
+        if held.is_empty() { continue }
+        let entries: Vec<algebra.Entry> = []
+        for i in 0..free.len() { for j in 0..free.len() { entries.push(algebra.Entry { row: i, col: j, value: b.k[free[i] * size + free[j]] }) } }
+        // Few held unknowns let the element float: its whole stiffness counts then.
+        let alone: Option<algebra.Factors> = try { .Some(algebra.Factors.of(free.len(), entries)?) } catch { algebra.Singular { .. } => .None }
+        for h in held {
+            let most = b.k[h * size + h].abs()
+            if alone is .Some(f) && f.error <= algebra.DOUBTFUL {
+                let x = f.solve(free.map { i => b.k[i * size + h] })
+                let back = 0.0
+                for i in 0..free.len() { back += b.k[h * size + free[i]] * x[i] }
+                most = std.f64.min(most, back.abs() + algebra.DOUBTFUL * most)
+            }
+            out[at[h]] += most
+        }
+    }
+    out
+}
+
+/// The same bounds from the energy, for any number of loads at once. With `G` the
+/// inverse of the stiffness, an error `s` changes the energy norm of the answer by
+/// `sqrt(s G s) <= sum |s_i| sqrt(G_ii)` at most, stops or not, and that norm bounds
+/// each motion and each force. Rows of `hold` stiffen the structure. An error on a
+/// place, or on a bound, is a `shift` that meets them all, plus the loads that this
+/// shift puts on the structure. None when it is not held without the other rows, or
+/// when a bound has no unknown of its own to shift.
+priv fn Contact.bounded(c: Contact, done: Trial, doubts: Doubts, hold: Vec<Hold>) -> Option<Unsure> {
+    let count = doubts.loads.len()
+    let users: Vec<u64> = Vec.filled(count, 0)
+    for r in c.rows { for (at, _) in r.terms { users[at] += 1 } }
+    let shift = doubts.places.clone()
+    let bounds = c.carried(doubts)
+    for r in 0..c.rows.len() {
+        if bounds[r] == 0.0 { continue }
+        let own: Option<(u64, f64)> = .None
+        for (at, factor) in c.rows[r].terms { if users[at] == 1 && (own is .None || factor.abs() > (own ?? (at, 0.0)).1) { own = .Some((at, factor.abs())) } }
+        let .Some((at, factor)) = own else { return .None }
+        shift[at] = bounds[r] / factor
+    }
+    let pushed: Vec<f64> = Vec.filled(count, 0.0)
+    c.n.spread(c.g, c.blocks, shift, mut pushed)
+    let blurs = Vec.from_fn(count) { i => doubts.loads[i] + pushed[i] }
+    let rank: Vec<u64> = Vec.filled(count, 0)
+    let free: Vec<u64> = []
+    for i in 0..count {
+        if c.fixed[i] is .Some(_) { continue }
+        rank[i] = free.len()
+        free.push(i)
+    }
+    let stiff = c.stiffness()
+    let loads = free.map { i => blurs[i] }
+    let give: Vec<f64> = []
+    let grips = stiff.clone()
+    let norm = 0.0
+    if done.system.reduced.solver is .Fronts(g) {
+        give = g.inverse_diagonal()
+        grips = c.grips(stiff)
+    } else { give = algebra.inverse_diagonal(free.len(), c.stiffened(hold, free, rank, stiff)) ?? return .None }
+    for k in 0..free.len() { norm += loads[k] * (MARGIN * give[k]).sqrt() }
+    let motions: Vec<f64> = Vec.filled(count, 0.0)
+    for i in 0..count { motions[i] = shift[i] }
+    for k in 0..free.len() { motions[free[k]] += norm * (MARGIN * give[k]).sqrt() }
+    // What elements may pass to each unknown, and so to its support or its rows.
+    let net = Vec.from_fn(count) { i => norm * grips[i].sqrt() + pushed[i] }
+    let pushes = c.pushes(net, doubts)
+    let rows = done.held.map { h => pushes[h.row] / c.scales[h.bound.by].abs() }
+    // A support that relations pull on answers for them too.
+    for k in 0..done.held.len() { for (at, factor) in c.raw[done.held[k].bound.by].terms { if c.fixed[at] is .Some(_) { net[at] += rows[k] * factor.abs() } } }
+    .Some(Unsure { motions, net, rows })
+}
+
+/// The most that the force of each row may change by, for such changes `net` of what
+/// elements pass to each unknown: told by an unknown that no other row pulls.
+priv fn Contact.pushes(c: Contact, net: Vec<f64>, doubts: Doubts) -> Vec<f64> {
+    let users: Vec<u64> = Vec.filled(net.len(), 0)
+    for r in c.rows { for (at, _) in r.terms { users[at] += 1 } }
+    c.rows.map { r =>
+        let least = std.f64.INFINITY
+        for (at, factor) in r.terms { if users[at] == 1 && factor != 0.0 { least = std.f64.min(least, (net[at] + doubts.loads[at]) / factor.abs()) } }
+        least
+    }
+}
+
+/// `f - K u` less the pull of the relations, without rounding; with twice the digits of a
+/// real for a large system, whose many terms would take minutes:
+/// `done` then holds it already.
+priv fn Contact.left(c: Contact, done: Trial, u: Vec<algebra.Exact>, ties: Vec<algebra.Exact>) -> Vec<algebra.Exact> {
+    if done.system.reduced.solver is .Fronts(_) { return done.rest.left.map { x => algebra.Exact.of_twin(x) } }
+    let left = Vec.from_fn(u.len()) { i => c.exact[i].minus(ties[i]) }
+    for b in c.blocks {
+        let at = c.n.places(c.g, b)
+        for i in 0..at.len() {
+            for j in 0..at.len() {
+                let k = b.k[i * at.len() + j]
+                if k != 0.0 { left[at[i]] = left[at[i]].plus(u[at[j]].by(-k)) }
+            }
+        }
+    }
+    left
+}
+
+/// Whether the last correction is nothing beside the smallest numbers of the script.
+priv fn Contact.tells(c: Contact, done: Trial, small: Leasts) -> bool {
+    for i in 0..done.u.len() { if done.change[i].abs() > small.motions[i] || done.last.net[i] > small.forces[i] { return false } }
+    for k in 0..done.held.len() {
+        for (at, factor) in c.raw[done.held[k].bound.by].terms { if done.last.rows[k] * factor.abs() > small.forces[at] { return false } }
+    }
+    true
+}
+
+const MOST_POLISHES: u64 = 12
+/// Share of the forces around that the last correction of an answer may reach.
+const SURE: f64 = 1.0e-26
+
+/// The same for what was solved: a large system stops sooner, and its answer says so.
+priv fn System.sure(s: System) -> f64 { if s.reduced.solver is .Fronts(_) { ENOUGH } else { SURE } }
+
+/// More corrections of the answer `done`, held in numbers that round nothing: what
+/// tells relations apart may hide beyond twice the digits of a real, and huge
+/// multipliers then depend on it. `done` follows, rounded.
+priv fn Contact.polish(c: Contact, mut done: Trial, mut forces: Vec<algebra.Exact>, mut u: Vec<algebra.Exact>, small: Leasts) fails { fault.Fault } {
+    let still: Vec<Option<Fixed>> = c.fixed.map { f => match f { .Some(x) => .Some(Fixed { value: 0.0, constraint: x.constraint }), .None => .None } }
+    let left = c.left(done, u, c.pulls(done.held, forces))
+    let acting = c.acting(done.system.reduced)
+    for _ in 0..MOST_POLISHES {
+        let gaps = done.held.map { h =>
+            let raw = c.raw[h.bound.by].clone()
+            let over = algebra.Exact.of(-raw.value)
+            for (at, factor) in raw.terms { over = over.plus(u[at].by(factor)) }
+            -over.round() / c.scales[h.bound.by] + h.bound.moved
+        }
+        let change = done.system.reduced.solve(c.blocks, still, left.map { x => x.round() }, mixed(done.system.ties, done.system.mixes, gaps), algebra.CORRECTION, c.op)?
+        let more = done.held.map { h => Held { row: h.row, bound: h.bound, force: algebra.Twin.of(0.0) } }
+        let _ = c.share_out(done.system.mixes, change.ties, mut more)
+        for i in 0..u.len() { u[i] = u[i].plus(algebra.Exact.of(change.u[i])) }
+        for k in 0..forces.len() {
+            forces[k] = forces[k].plus(algebra.Exact.of_twin(more[k].force))
+            done.held[k].force = forces[k].twin()
+        }
+        let ties = c.pulls(done.held, forces)
+        let was = done.rest.clone()
+        done.u = u.map { x => x.twin() }
+        done.rest = c.weighed(done.system.reduced, c.blocks, done.held, done.u, acting)
+        // What is given back is what was weighed.
+        if done.system.reduced.solver is .Fronts(_) { u = done.u.map { x => algebra.Exact.of_twin(x) } }
+        left = c.left(done, u, ties)
+        done.rest.left = left.map { x => x.twin() }
+        done.rest.ties = ties.map { x => x.twin() }
+        done.around = c.motion(done.u, done.rest)
+        done.change = change.u.clone()
+        done.last = c.drift(done.rest, was, more.map { h => h.force.hi.abs() })
+        done.solved.u = done.u.map { x => x.round() }
+        if c.calm(done, done.system.sure()) && c.tells(done, small) { break }
+    }
+    c.balanced(done.system.reduced, done.rest, acting)?
+}
+
+/// Refuses an answer that rounding decides. A row left free may sit so near its
+/// bound that nothing tells on which side. That is harmless when it is a
+/// combination of the held rows, or clearly is not. One that nearly is meets them
+/// at a single distant point: its bound is moved in by a few roundings, and the
+/// answer must move about as little.
+priv fn Contact.steady(c: Contact, hold: Vec<Hold>, done: Trial) needs { std.tasks.Tasks } fails { fault.Fault } {
+    if done.close.is_empty() { return }
+    let basis = c.basis(hold, .None)
+    let doubtful: Vec<Close> = []
+    for near in done.close {
+        let m = basis.less(near.row, c.rows[near.row].terms)
+        if m.whole { continue }
+        let scale = 0.0
+        for (at, _) in c.rows[near.row].terms { scale = std.f64.max(scale, done.around[at]) }
+        if near.slack <= PASSED * scale * m.left { basis.add(m) } else { doubtful.push(near) }
+    }
+    if doubtful.is_empty() || c.stays(hold, done, doubtful) { return }
+    fail fault.of(.Value, "${c.op} : precision insuffisante, relations presque redondantes (${c.n.describe(c.rows[doubtful[0].row].terms[0].0)})")
+}
+
+/// Refuses displacements, or net forces of the relations, that the corrections
+/// did not settle. A small gap on every relation is not enough: nearly
+/// proportional ones leave it small far from the answer.
+priv fn Contact.settled(c: Contact, done: Trial) fails { fault.Fault } {
+    let margins = c.margins(done.system.reduced.solver, done.around, SETTLED)
+    for i in 0..done.change.len() {
+        if done.change[i].abs() > margins[i] { fail fault.of(.Value, "${c.op} : precision insuffisante, deplacement connu a ${format.exponent(done.change[i].abs(), 1, 1)} pres (${c.n.describe(i)})") }
+    }
+    let floors = c.floors(done.rest, SETTLED)
+    for i in 0..floors.len() {
+        let by = std.f64.max(done.last.ties[i], done.last.net[i])
+        if by > floors[i] { fail fault.of(.Value, "${c.op} : precision insuffisante, reaction connue a ${format.exponent(by, 1, 1)} pres (${c.n.describe(i)})") }
+    }
+}
+
+/// Whether the answer moves in proportion when the bounds `close` move in.
+priv fn Contact.stays(c: Contact, hold: Vec<Hold>, done: Trial, close: Vec<Close>) -> bool needs { std.tasks.Tasks } {
+    let moved = c.clone()
+    let most = 0.0
+    for near in close {
+        let by = 3.0 * near.slack
+        most = std.f64.max(most, by)
+        let row = moved.rows[near.row].clone()
+        match near.side {
+            .High => { row.high = row.high.map { move b => Bound { value: b.value, size: b.size, by: b.by, moved: -by } } },
+            _ => { row.low = row.low.map { move b => Bound { value: b.value, size: b.size, by: b.by, moved: by } } },
+        }
+        moved.rows[near.row] = row
+    }
+    let (_, there) = moved.search(hold, 0.0) catch { fault.Fault { .. } => return false }
+    for i in 0..there.solved.u.len() {
+        let shift = (there.solved.u[i] - done.solved.u[i]).abs()
+        if shift > AMPLIFIED * most && shift > SETTLED * done.around[i] { return false }
+    }
+    true
+}
+
+/// Largest motion of an answer against that of the bounds it touches.
+const AMPLIFIED: f64 = 1.0e6
+
+/// Checks the relations as they were written, with the displacements as they are
+/// given back, rounded to reals.
+priv fn Contact.verify(c: Contact, relations: Vec<Relation>, done: Trial) fails { fault.Fault } {
+    let u = done.solved.u.clone()
+    for r in 0..relations.len() {
+        let raw = c.raw[r].clone()
+        let size = raw.value.abs()
+        // Where the exact answer is zero, only its surroundings give a scale.
+        for (at, factor) in raw.terms { size += 4.0 * (factor * u[at]).abs() + (factor * done.around[at]).abs() }
+        let over = gap(raw.terms, u, raw.value)
+        let out = match relations[r].sense { .Equal => over.abs(), .AtMost => over, .AtLeast => -over }
+        if out > GIVEN * size { fail fault.of(.Value, "${c.op} : precision insuffisante, relation non verifiee a ${format.exponent(out, 1, 1)} pres (${c.n.describe(raw.terms[0].0)})") }
+    }
+}
+
+/// Largest correction, against the motion around, of a trusted displacement.
+const SETTLED: f64 = 1.0e-6

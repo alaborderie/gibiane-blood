@@ -1,0 +1,489 @@
+/// Graded sweeps (`'DINI'`, `'DFIN'`, negative counts), `FACE` and `SORT 'NAS'`.
+namespace wave6d_tests
+
+/// What a script prints, or its error line. It may write under `out`.
+priv fn run_in(out: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .None, out.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn kind_of(src: str) -> str {
+    let out = play(src)
+    for kind in ["VALEUR", "TYPE", "NON SUPPORTE", "LIMITE", "ENTREE-SORTIE"] {
+        if out.starts_with(kind) { return kind.clone() }
+    }
+    out
+}
+
+/// The numbers a script prints.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let text = play(src).replace("\n", " ")
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        out.push(try { std.num.parse_f64(word)? } catch { _ => std.f64.INFINITY })
+    }
+    out
+}
+
+priv fn agree(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if !((got[i] - want[i]).abs() <= 1.0e-12) { return false }
+    }
+    true
+}
+
+/// Heights of the four layer points of the side of a line swept upwards.
+const SIDE: str = "C = COTE 2 S; MESS (NBEL C) (COOR 2 (C POIN 2)) (COOR 2 (C POIN 3));"
+const LINE: str = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (0. 0.) (1. 0.); "
+
+test "negative counts grade a translation from DINI to DFIN" {
+    // 1, 2, 4: each layer twice the one before, the last four times the first.
+    assert agree(numbers("$LINE S = L TRAN -3 'DINI' 1. 'DFIN' 4. (0. 7.); $SIDE"), [3.0, 1.0, 3.0])
+    assert agree(numbers("$LINE S = L TRAN -3 'DINI' 4. 'DFIN' 1. (0. 7.); $SIDE"), [3.0, 4.0, 6.0])
+    // Only the ratio counts when the number of layers is given.
+    assert agree(numbers("$LINE S = L TRAN -3 'DINI' 100. 'DFIN' 400. (0. 7.); $SIDE"), [3.0, 1.0, 3.0])
+    assert agree(numbers("$LINE S = L TRAN -3 'DINI' 5. 'DFIN' 5. (0. 3.); $SIDE"), [3.0, 1.0, 2.0])
+    // One density alone: the other end has the default one.
+    assert agree(numbers("$LINE DENS 4.; S = L TRAN -3 'DINI' 1. (0. 7.); $SIDE"), [3.0, 1.0, 3.0])
+    assert agree(numbers("$LINE DENS 1.; S = L TRAN -3 'DFIN' 4. (0. 7.); $SIDE"), [3.0, 1.0, 3.0])
+    // ... and without a default, the one written.
+    assert agree(numbers("$LINE S = L TRAN -3 'DFIN' 4. (0. 3.); $SIDE"), [3.0, 1.0, 2.0])
+    // A negative count without densities is that many equal layers.
+    assert agree(numbers("$LINE DENS 9.; S = L TRAN -3 (0. 3.); $SIDE"), [3.0, 1.0, 2.0])
+    // A positive count stays uniform, whatever DINI and DFIN say.
+    assert agree(numbers("$LINE S = L TRAN 3 'DINI' 1. 'DFIN' 4. (0. 3.); $SIDE"), [3.0, 1.0, 2.0])
+    // A single layer is the whole way.
+    assert agree(numbers("$LINE S = L TRAN -1 'DINI' 1. 'DFIN' 4. (0. 7.); C = COTE 2 S; MESS (NBEL C) (COOR 2 (C POIN FINA));"), [1.0, 7.0])
+}
+
+test "the count is found from the densities when none is given" {
+    // Mean thickness (4 - 1) / ln 4 = 2.16, so 7 is three layers.
+    assert agree(numbers("$LINE S = L TRAN 'DINI' 1. 'DFIN' 4. (0. 7.); $SIDE"), [3.0, 1.0, 3.0])
+    assert agree(numbers("$LINE S = L TRAN 'DINI' 2. 'DFIN' 2. (0. 6.); $SIDE"), [3.0, 2.0, 4.0])
+    assert play("$LINE DENS 0.5; S = L TRAN (0. 2.); MESS (NBEL S);") == "4"
+}
+
+const PLATE: str = "OPTI DIME 3 ELEM CUB8; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); "
+
+/// How many points of `V` are at height `z`.
+priv fn at_height(z: str) -> str { "MESS (NBNO ((V COOR 3) POIN 'COMPRIS' ($z - 1.E-9) ($z + 1.E-9)));" }
+
+test "volumes are graded by translation, rotation and between two surfaces" {
+    let levels = "${at_height("1.")} ${at_height("3.")} ${at_height("7.")}"
+    assert play("$PLATE V = S VOLU -3 'DINI' 1. 'DFIN' 4. 'TRAN' (0. 0. 7.); $levels MESS (NBEL V);") == "4\n 4\n 4\n 3"
+    assert play("$PLATE V = S VOLU -3 'DINI' 1. 'DFIN' 4. TRAN (0. 0. 7.); $levels") == "4\n 4\n 4"
+    assert play("$PLATE V = S VOLU -3 'DINI' 1. 'DFIN' 4. (S PLUS (0. 0. 7.)); $levels") == "4\n 4\n 4"
+    assert play("$PLATE V = S TRAN -3 'DINI' 1. 'DFIN' 4. (0. 0. 7.); $levels") == "4\n 4\n 4"
+    // Each pair of points keeps the shares, over its own distance: here 7 and 14.
+    let slope = "T = S PLUS (0. 0. 7.); D = (T COOR 1) * 7. NOMC 'UZ'; DEPL T 'PLUS' D; V = S VOLU -3 'DINI' 1. 'DFIN' 4. T;"
+    assert play("$PLATE $slope ${at_height("1.")} ${at_height("2.")} ${at_height("6.")} ${at_height("14.")}") == "2\n 2\n 2\n 2"
+    // A turn is graded in its angle: 10, 20 and 40 degrees.
+    let turned = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (1. 0.) (2. 0.); S = L ROTA -3 'DINI' 1. 'DFIN' 4. 70. (0. 0.); C = COTE 4 S; P = COTE 2 S; MESS (CHAI FORMAT '(F9.6)' (ATG (COOR 2 (P POIN 2)) (COOR 1 (P POIN 2)))); MESS (CHAI FORMAT '(F9.6)' (ATG (COOR 2 (P POIN 3)) (COOR 1 (P POIN 3))));"
+    assert agree(numbers(turned), [10.0, 30.0])
+}
+
+test "ruled surfaces and quadratic sweeps are graded" {
+    assert agree(numbers("$LINE S = L REGL -3 'DINI' 1. 'DFIN' 4. (L PLUS (0. 7.)); $SIDE"), [3.0, 1.0, 3.0])
+    // Without DINI, the densities of the points of each line.
+    assert agree(numbers("OPTI DIME 2 ELEM QUA4; DENS 1.; L = DROI 1 (0. 0.) (1. 0.); DENS 4.; K = DROI 1 (0. 7.) (1. 7.); S = L REGL -3 K; $SIDE"), [3.0, 1.0, 3.0])
+    // Mid-side nodes are midway between their layers.
+    assert agree(numbers("OPTI DIME 2 ELEM QUA8; L = DROI 1 (0. 0.) (1. 0.); S = L TRAN -3 'DINI' 1. 'DFIN' 4. (0. 7.); C = COTE 2 S; MESS (COOR 2 (C POIN 2)) (COOR 2 (C POIN 3)) (COOR 2 (C POIN 4)) (COOR 2 (C POIN 6));"), [0.5, 1.0, 2.0, 5.0])
+}
+
+test "bad densities, counts and collapsed layers are refused" {
+    for bad in ["'DINI' 0.", "'DINI' -1.", "'DFIN' 0.", "'DFIN' -2.", "'DINI' 1. 'DINI' 2."] {
+        assert kind_of("$LINE S = L TRAN -3 $bad (0. 1.);") != ""
+        assert play("$LINE S = L TRAN -3 $bad (0. 1.); MESS 'fait';") != "fait"
+    }
+    assert kind_of("$LINE S = L TRAN -3 'DINI' (1.E308 * 10.) (0. 1.);") == "VALEUR"
+    assert kind_of("$LINE S = L TRAN -3 'DINI' 'x' (0. 1.);") == "TYPE"
+    assert kind_of("$LINE S = L TRAN 0 (0. 1.);") == "VALEUR"
+    assert kind_of("$LINE S = L TRAN 0 'DINI' 1. (0. 1.);") == "VALEUR"
+    assert kind_of("$LINE S = L TRAN 'DINI' 1.E-300 'DFIN' 1.E-300 (0. 1.);") == "LIMITE"
+    assert kind_of("$LINE S = L TRAN -9000000 (0. 1.);") == "LIMITE"
+    // A ratio no coordinate can hold, away from zero.
+    assert kind_of("OPTI DIME 2 ELEM QUA4; L = DROI 1 (0. 1.) (1. 1.); S = L TRAN -5 'DINI' 1.E-300 'DFIN' 1. (0. 1.);") == "VALEUR"
+    // Far from the origin the layers fall on one another.
+    let far = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (0. 1.E12) (1. 1.E12); "
+    assert kind_of("$far S = L TRAN 3 (0. 1.E-6);") == "VALEUR"
+    assert kind_of("$far S = L TRAN -3 'DINI' 1. 'DFIN' 2. (0. 1.E-6);") == "VALEUR"
+    assert kind_of("$far S = L REGL -3 'DINI' 1. (L PLUS (0. 2.E-4));") == "VALEUR"
+    assert kind_of("$LINE S = L REGL 2 L;") == "VALEUR"
+    // Lines that share an end still make a surface, pinched there.
+    assert play("OPTI DIME 2 ELEM QUA4; A = 0. 0.; S = (DROI 1 A (1. 0.)) REGL 2 (DROI 1 A (1. 1.)); MESS (NBEL S);") == "2"
+    // `DROI` still takes equal elements only.
+    assert kind_of("$LINE K = DROI 3 'DINI' 1. (0. 0.) (1. 0.);") == "NON SUPPORTE"
+}
+
+/// Doubt left on the end of the first of three layers, a seventh of the way up
+/// `7`, the vector being off by `off` and the ratio 4 by `doubt`.
+priv fn first_layer(off: f64, doubt: f64) -> f64 {
+    let g = mesh.Geometry.new()
+    let a = g.add(mesh.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0)
+    let .Some(layers) = mesh.Layers.graded(3, 1.0, 4.0, doubt) else { return -1.0 }
+    let motion = mesh.Motion.Shift { v: mesh.Vec3 { x: 0.0, y: 7.0, z: 0.0 }, gap: mesh.Vec3 { x: 0.0, y: off, z: 0.0 }, from: mesh.Origin.none() }
+    let point = mesh.of_part(.Poi1, [a])
+    try {
+        let lines = mesh.sweep(mut g, point, motion, move layers, mesh.Wanted { triangles: false, quadratic: false })?
+        g.blur(lines.parts[0].conn[1]).y
+    } catch { _ => -1.0 }
+}
+
+test "what is not known of the densities and of the vector moves each layer" {
+    let exact = first_layer(0.0, 0.0)
+    assert exact >= 0.0 && exact < 1.0e-13
+    assert (first_layer(0.7, 0.0) - 0.1).abs() < 1.0e-12
+    // With a doubt of 0.02 on the logarithm of the ratio, about 0.7 * 0.02 / 7.
+    let ratio = first_layer(0.0, 0.02)
+    assert ratio > 0.005 && ratio < 0.02
+}
+
+/// A box of CUB8, two layers high.
+const BOX: str = "OPTI DIME 3 ELEM CUB8; L = DROI 3 (0. 0. 0.) (3. 0. 0.); S = L TRAN 2 (0. 2. 0.); V = S VOLU 2 'TRAN' (0. 0. 2.); "
+const HEIGHTS: str = "MESS (NBEL F1) (MINI (F1 COOR 3)) (MAXI (F1 COOR 3)) (NBEL F2) (MINI (F2 COOR 3)) (NBEL F3);"
+
+test "FACE gives the start, the end and the sides of a swept volume" {
+    let want = "6 0.00000000000000E+00 0.00000000000000E+00 6 2.00000000000000E+00 20"
+    assert play("$BOX F1 F2 F3 = FACE V; $HEIGHTS") == want
+    assert play("$BOX F1 = FACE V 1; F2 = FACE 2 V; F3 = V FACE 3; $HEIGHTS") == want
+    assert play("$BOX MESS (NBEL (FACE V 3)) (NBEL (V FACE 1)) (NBEL (FACE 2 V));") == "20 6 6"
+    // Copies, moved copies and eliminated meshes keep their faces.
+    assert play("$BOX ELIM V 1.E-6; W = V PLUS (0. 0. 5.); MESS (NBEL (FACE W 3)) (MINI ((FACE W 1) COOR 3));") == "20 5.00000000000000E+00"
+    assert play("$BOX W = VOLU S 2 (S PLUS (0. 0. 1.)); MESS (NBEL (FACE W 3));") == "20"
+    // A sweep downwards still has its start as face 1.
+    assert play("$BOX W = S VOLU 2 'TRAN' (0. 0. -2.); MESS (MAXI ((FACE W 1) COOR 3)) (MAXI ((FACE W 2) COOR 3));") == "0.00000000000000E+00 -2.00000000000000E+00"
+}
+
+test "the faces of a union are those still outside it" {
+    let two = "$BOX W = (S PLUS (0. 0. 2.)) VOLU 2 'TRAN' (0. 0. 2.); U = V ET W; ELIM U 1.E-6; "
+    assert play("$two F1 F2 F3 = FACE U; $HEIGHTS") == "6 0.00000000000000E+00 0.00000000000000E+00 6 4.00000000000000E+00 40"
+    // Not yet merged, the two volumes still have both their ends.
+    assert play("$BOX W = (S PLUS (0. 0. 2.)) VOLU 2 'TRAN' (0. 0. 2.); U = V ET W; MESS (NBEL (FACE U 1)) (NBEL (FACE U 3));") == "12 40"
+    assert play("$BOX U = V ET (V ELEM 1); F = FACE U 3;").starts_with("NON SUPPORTE")
+}
+
+test "FACE on quadratic and triangular sweeps" {
+    let quad = "OPTI DIME 3 ELEM CU20; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 2 'TRAN' (0. 0. 1.); "
+    assert play("$quad MESS (NBEL (FACE V 1)) (NBNO (FACE V 2)) (NBEL (FACE V 3)) (NBNO (FACE V 3));") == "1 8 8 32"
+    let wedge = "OPTI DIME 3 ELEM TRI3; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); OPTI ELEM PRI6; V = S VOLU 2 'TRAN' (0. 0. 1.); "
+    assert play("$wedge MESS (NBEL V) (NBEL (FACE V 1)) (NBEL (FACE V 2)) (NBEL (FACE V 3)) (NBEL ((FACE V 3) ELEM 'QUA4'));") == "4 2 2 8 8"
+}
+
+test "FACE refuses what has no such face" {
+    for bad in ["0", "4", "-1"] { assert kind_of("$BOX F = FACE V $bad;") == "VALEUR" }
+    assert kind_of("$BOX F = FACE S 1;") == "TYPE"
+    assert kind_of("$BOX F = FACE L;") == "TYPE"
+    assert kind_of("$BOX F = FACE (V ELEM 1) 3;") == "NON SUPPORTE"
+    assert kind_of("OPTI DIME 3; V = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); F = FACE V;") == "NON SUPPORTE"
+    assert kind_of("$BOX C = COTE 1 V;") == "VALEUR"
+    // A full turn has no ends once its seam is merged.
+    let ring = "OPTI DIME 3 ELEM CUB8; L = DROI 1 (1. 0. 0.) (2. 0. 0.); S = L TRAN 1 (0. 0. 1.); V = S VOLU 8 'ROTA' 360. (0. 0. 0.) (0. 0. 1.); ELIM V 1.E-6; "
+    assert kind_of("$ring F = FACE V 1;") == "VALEUR"
+    assert play("$ring MESS (NBEL (FACE V 3));") == "32"
+}
+
+/// An empty directory of its own for one test.
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave6d/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "(absent)" }
+}
+
+/// Lines of a bulk file that begin with `card`.
+priv fn cards(bulk: str, card: str) -> u64 { bulk.split("\n$card").len() - 1 }
+
+/// The connectivity of the first element of a card, over its lines.
+priv fn fields(bulk: str, card: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let parts = bulk.split("\n$card")
+    if parts.len() < 2 { return out }
+    let lines = parts[1].split("\n")
+    for k in 0..lines.len() {
+        if k > 0 && !lines[k].starts_with("+       ") { break }
+        for word in lines[k].split(" ") {
+            if !word.is_empty() && word != "+" { out.push(try { std.num.parse_u64(word)? } catch { _ => 0 }) }
+        }
+    }
+    // Element and property come first.
+    out.slice(2, out.len())
+}
+
+/// Coordinates of grid `id`.
+priv fn grid(bulk: str, id: u64) -> Vec<f64> {
+    let lines = bulk.split("\n")
+    let out: Vec<f64> = []
+    for k in 0..lines.len() {
+        if !lines[k].starts_with("GRID*   ${id} ") { continue }
+        for (line, from) in [(k, 40u64), (k, 56), (k + 1, 8)] {
+            let row = lines[line].clone()
+            let to = std.num.min(row.len(), from + 16)
+            out.push(try { std.num.parse_f64(row[from..to].clone().trim())? } catch { _ => std.f64.INFINITY })
+        }
+    }
+    out
+}
+
+test "SORT NAS writes points and elements" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("bulk")
+        assert run_in(.Some(out.clone()), "$BOX OPTI SORT 'box.bdf'; SORT 'NAS' V; SORT 'NAS' S 'plate'; SORT 'NAS' L 'line.dat'; MESS 'fin';") == "fin"
+        let box = text("$out/box.bdf")
+        assert box.starts_with("$ gibiane-blood\nBEGIN BULK\n") && box.ends_with("\nENDDATA\n")
+        assert cards(box, "GRID*") == 36 && cards(box, "CHEXA ") == 12
+        assert fields(box, "CHEXA ") == [1u64, 2, 3, 4, 5, 6, 7, 8]
+        assert agree(grid(box, 2), [1.0, 0.0, 0.0])
+        // Names without an extension get one; other extensions are kept.
+        assert cards(text("$out/plate.nas"), "CQUAD4 ") == 6
+        assert cards(text("$out/line.dat"), "CROD ") == 3
+        // Same mesh, same bytes.
+        assert run_in(.Some(out.clone()), "$BOX SORT 'NAS' V 'again.bdf';") == ""
+        assert text("$out/again.bdf") == box
+    }
+}
+
+test "SORT NAS orders the nodes of each card" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("order")
+        // Downwards, so the sweep numbers the hexahedron inside out.
+        let quad = "OPTI DIME 3 ELEM CU20; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. -1.); SORT 'NAS' V 'h.bdf'; SORT 'NAS' S 'q.bdf';"
+        assert run_in(.Some(out.clone()), quad) == ""
+        let wedge = "OPTI DIME 3 ELEM TRI6; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); OPTI ELEM PR15; V = S VOLU 1 'TRAN' (0. 0. 1.); SORT 'NAS' V 'w.bdf'; SORT 'NAS' S 't.bdf';"
+        assert run_in(.Some(out.clone()), wedge) == ""
+        // Each list is padded to one length; `count` edges of it are real.
+        for (file, card, corners, count, edges) in [
+            ("h.bdf", "CHEXA ", 8u64, 12u64, [(0u64, 1u64), (1, 2), (2, 3), (3, 0), (0, 4), (1, 5), (2, 6), (3, 7), (4, 5), (5, 6), (6, 7), (7, 4)]),
+            ("w.bdf", "CPENTA ", 6, 9, [(0, 1), (1, 2), (2, 0), (0, 3), (1, 4), (2, 5), (3, 4), (4, 5), (5, 3), (0, 1), (0, 1), (0, 1)]),
+            ("q.bdf", "CQUAD8 ", 4, 4, [(0, 1), (1, 2), (2, 3), (3, 0), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)]),
+            ("t.bdf", "CTRIA6 ", 3, 3, [(0, 1), (1, 2), (2, 0), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)]),
+        ] {
+            let bulk = text("$out/$file")
+            let ids = fields(bulk, card)
+            assert ids.len() == corners + count
+            // Each mid-side field is midway between the two corners of its edge.
+            for k in 0..count {
+                let (i, j) = edges[k]
+                let (a, b, m) = (grid(bulk, ids[i]), grid(bulk, ids[j]), grid(bulk, ids[corners + k]))
+                for c in 0..3 { assert (m[c] - 0.5 * (a[c] + b[c])).abs() < 1.0e-12 }
+            }
+            if corners >= 6 {
+                // A positive volume: the top is where the base turns towards.
+                let p = Vec.from_fn(4) { k => grid(bulk, ids[[0u64, 1, 2, corners / 2][k]]) }
+                let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]]
+                let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]]
+                let w = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]]
+                assert w[0] * (u[1] * v[2] - u[2] * v[1]) + w[1] * (u[2] * v[0] - u[0] * v[2]) + w[2] * (u[0] * v[1] - u[1] * v[0]) > 0.0
+            }
+        }
+        let tets = "OPTI DIME 3; V = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (0. 0. 1.); SORT 'NAS' V 'tet.bdf';"
+        assert run_in(.Some(out.clone()), tets) == ""
+        assert fields(text("$out/tet.bdf"), "CTETRA ") == [1u64, 2, 3, 4]
+    }
+}
+
+test "SORT NAS stays inside --out-dir and refuses what it cannot write" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("confined")
+        let out = "$root/out"
+        let made = try {
+            std.sys.Fs.make_dir_all("$out/folder.bdf")?
+            std.sys.Fs.write("$root/victim.bdf", b"keep\n")?
+            std.sys.Fs.symlink("../victim.bdf", "$out/link.bdf")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert run_in(.None, "$BOX SORT 'NAS' S 'a.bdf';").starts_with("ENTREE-SORTIE")
+        for name in ["../victim.bdf", "/tmp/a.bdf", "link.bdf", "folder.bdf", "sub/a.bdf", "a/.", "."] {
+            let said = run_in(.Some(out.clone()), "$BOX SORT 'NAS' S '$name'; MESS 'fait';")
+            assert said != "fait" && (said.starts_with("ENTREE-SORTIE") || said.starts_with("VALEUR"))
+        }
+        assert text("$root/victim.bdf") == "keep\n"
+        for bad in ["SORT 'NAS' S;", "SORT 'NAS' 'x';", "SORT 'NAS' S S 'x';", "SORT 'NAS' S 'x' 'y';", "SORT 'NAS' S 'BINA';", "SORT 'NAS' S 3 'x';", "OPTI SORT 'x'; E = S DIFF S; SORT 'NAS' E;", "SORT 'NASTRAN' S 'x';"] {
+            assert run_in(.Some(out.clone()), "$BOX $bad MESS 'fait';") != "fait"
+        }
+        // A word that only starts like an option is a file name, kept as written.
+        assert run_in(.Some(out.clone()), "$BOX SORT 'NAS' S 'formation'; SORT 'NAS' S ' FORM';") == ""
+        assert text("$out/formation.nas") != "(absent)" && text("$out/ FORM.nas") != "(absent)"
+        // Coordinates that are not finite, or too close to write apart.
+        assert run_in(.Some(out.clone()), "OPTI DIME 2; L = DROI 1 (0. 0.) (1.E308 0.); K = L HOMO 10. (0. 0.); SORT 'NAS' K 'inf.bdf';").starts_with("VALEUR")
+        assert run_in(.Some(out.clone()), "OPTI DIME 2; L = DROI 2 (1.E12 0.) (1000000000000.001 0.); SORT 'NAS' L 'near.bdf';").starts_with("VALEUR")
+        assert text("$out/near.bdf") == "(absent)"
+        // `blood` itself refuses a package that holds a link.
+        let removed = try {
+            std.sys.Fs.remove("$out/link.bdf")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert removed
+    }
+}
+
+const ROUNDED: str = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (0. 1.E14) (1. 1.E14); K = DROI 1 (0. (1.E14 + 0.001)) (1. (1.E14 + 1.)); "
+
+test "two points that rounding made one are not a shared point" {
+    assert kind_of("$ROUNDED S = L REGL -2 'DINI' 1. K; MESS 'fait';") == "VALEUR"
+    let volume = "OPTI DIME 3 ELEM CUB8; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); S = S PLUS (0. 0. 1.E14); T = S PLUS (0. 0. 0.001); D = (T COOR 1) NOMC 'UZ'; DEPL T 'PLUS' D; "
+    assert kind_of("$volume V = S VOLU -2 'DINI' 1. T; MESS 'fait';") == "VALEUR"
+    // Two points written at one place, whatever the number of layers.
+    let apart = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (0.1 0.3) (1. 0.); K = DROI 1 (0.1 0.3) (1. 1.); "
+    for n in 1..8 { assert kind_of("$apart S = L REGL $n K; MESS 'fait';") == "VALEUR" }
+    // Lines that run opposite ways cross: the middle layer closes a side.
+    let crossed = "OPTI DIME 2 ELEM QUA4; L = DROI 1 (0. 0.) (1. 0.); K = DROI 1 (1. 1.) (0. 1.); "
+    assert kind_of("$crossed S = L REGL 2 K; MESS 'fait';") == "VALEUR"
+    // The same point on both sides still pinches the surface there.
+    assert play("OPTI DIME 2 ELEM QUA4; A = 0.1 0.3; S = (DROI 1 A (1. 0.)) REGL 3 (DROI 1 A (1. 1.)); MESS (NBEL S);") == "3"
+}
+
+test "SORT NAS refuses flattened elements and writes no file" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("flat")
+        let quad = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; S = (DROI 1 A (1. 0.)) TRAN 1 (0. 1.); "
+        for bad in [
+            "OPTI DIME 2 ELEM QUA4; L = DROI 1 (1. 0.) (2. 0.); ELIM L 2.; SORT 'NAS' L 'x';",
+            "$quad ELIM S 1.5; SORT 'NAS' S 'x';",
+            // Flattened without merging: distinct nodes, no area.
+            "OPTI DIME 2; S = MANU 'TRI3' (0. 0.) (1. 1.) (2. 2.); SORT 'NAS' S 'x';",
+            "OPTI DIME 3; V = MANU 'TET4' (0. 0. 0.) (1. 0. 0.) (0. 1. 0.) (1. 1. 0.); SORT 'NAS' V 'x';",
+            // Distinct nodes at one place.
+            "OPTI DIME 2; L = MANU 'SEG2' (1. 0.) (1. 0.); SORT 'NAS' L 'x';",
+            // A sound element before the flat one: still no file.
+            "OPTI DIME 2; S = (MANU 'TRI3' (0. 0.) (1. 0.) (0. 1.)) ET (MANU 'TRI3' (0. 0.) (1. 1.) (2. 2.)); SORT 'NAS' S 'x';",
+        ] {
+            assert run_in(.Some(out.clone()), "$bad MESS 'fait';").starts_with("VALEUR")
+            assert text("$out/x.nas") == "(absent)"
+        }
+    }
+}
+
+test "SORT NAS never writes a number that reads back as infinite" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("largest")
+        assert run_in(.Some(out.clone()), "OPTI DIME 2; L = DROI 1 (-1.7976931348623157E308 0.) (1.7976931348623157E308 1.); SORT 'NAS' L 'big';") == ""
+        let bulk = text("$out/big.nas")
+        for id in [1u64, 2] {
+            let p = grid(bulk, id)
+            assert p[0].is_finite() && (p[0].abs() / 1.7976931348623157e308 - 1.0).abs() < 1.0e-7
+        }
+        assert grid(bulk, 1)[0] < 0.0 && grid(bulk, 2)[0] > 0.0
+    }
+}
+
+test "SORT NAS marks both ends of a continued card" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("continued")
+        let deck = "OPTI DIME 3 ELEM CU20; L = DROI 1 (0. 0. 0.) (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); SORT 'NAS' V 'h';"
+        assert run_in(.Some(out.clone()), deck) == ""
+        let lines = text("$out/h.nas").split("\n")
+        let marked: u64 = 0
+        for k in 0..lines.len() {
+            if !lines[k].starts_with("+       ") { continue }
+            let above = lines[k - 1].clone()
+            assert above.len() == 73 && above.ends_with("+")
+            marked += 1
+        }
+        assert marked == 2
+        assert fields(text("$out/h.nas"), "CHEXA ").len() == 20
+    }
+}
+
+test "an identifier keeps to eight characters" {
+    assert run.nas_id(99_999_999) is .Some("99999999")
+    assert run.nas_id(100_000_000) is .None
+}
+
+/// Every order of `points`.
+priv fn orders(points: Vec<str>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = [[]]
+    for p in points {
+        let longer: Vec<Vec<str>> = []
+        for before in out {
+            for at in 0..=before.len() {
+                let next = before.clone()
+                try { next.insert(at, p.clone())? } catch { std.NotFound { .. } => next.push(p.clone()) }
+                longer.push(next)
+            }
+        }
+        out = longer
+    }
+    out
+}
+
+/// True when `SORT 'NAS'` of one element gives `want` (or writes) in every order.
+priv fn in_every_order(out: str, dim: u64, shape: str, points: Vec<str>, want: bool) -> bool needs { std.sys.Fs } {
+    for order in orders(points) {
+        let listed = ""
+        for point in order { listed.push(" $point") }
+        let said = run_in(.Some(out.clone()), "OPTI DIME $dim; V = MANU '$shape'$listed; SORT 'NAS' V 'p';")
+        let written = text("$out/p.nas") != "(absent)"
+        if want != (said == "" && written) || (!want && !said.starts_with("VALEUR")) { return false }
+        if written {
+            try { std.sys.Fs.remove("$out/p.nas")? } catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    true
+}
+
+test "SORT NAS judges a flat element the same in every order of its nodes" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("orders")
+        assert in_every_order(out.clone(), 2, "TRI3", ["(0. 0.)", "(1. 5.)", "(5. 25.)"], false)
+        assert in_every_order(out.clone(), 3, "TET4", ["(0. 0. 0.)", "(1. 0. 1.)", "(0. 1. 1.)", "(2. 1. 3.)"], false)
+        assert in_every_order(out.clone(), 2, "QUA4", ["(0. 0.)", "(1. 5.)", "(5. 25.)", "(2. 10.)"], false)
+        assert in_every_order(out.clone(), 2, "SEG2", ["(1. 0.)", "(1. 0.)"], false)
+    }
+}
+
+test "SORT NAS keeps a thin element in every order of its nodes" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("thin")
+        assert in_every_order(out.clone(), 2, "TRI3", ["(0. 0.)", "(1. 0.)", "(0.5 1.E-50)"], true)
+        assert in_every_order(out.clone(), 2, "TRI3", ["(0. 1000000000000.)", "(1. 1000000000001.)", "(2. 1000000000000.)"], true)
+        assert in_every_order(out.clone(), 3, "TET4", ["(0. 0. 0.)", "(1. 0. 0.)", "(0. 1. 0.)", "(1. 1. 1.E-30)"], true)
+        assert in_every_order(out.clone(), 3, "TET4", ["(0. 0. 0.)", "(1.E300 0. 0.)", "(0. 1.E300 0.)", "(0. 0. 1.E-300)"], true)
+    }
+}
+
+test "SORT NAS judges the coordinates as the file holds them" {
+    provide { std.sys.SystemFs } {
+        let out = fresh("written")
+        // Distinct points, a real area in memory, three equal ordinates once written.
+        assert in_every_order(out.clone(), 2, "TRI3", ["(0. 1000000000000.)", "(1. 1000000000000.001)", "(2. 1000000000000.)"], false)
+        assert in_every_order(out.clone(), 3, "TET4", ["(0. 0. 1.E12)", "(1. 0. 1.E12)", "(0. 1. 1.E12)", "(1. 1. 1000000000000.001)"], false)
+        assert in_every_order(out.clone(), 2, "SEG2", ["(1. 1.E12)", "(1. 1000000000000.001)"], false)
+    }
+}
+
+test "a sweep refuses one point matched with two, whatever the order" {
+    let ends = "OPTI DIME 2 ELEM QUA4; A = 1. 0.; L = DROI 1 (0. 0.) A; K = DROI 1 A (2. 0.); U = DROI 1 (0. 1.) A; W = DROI 1 (1. 0.) (2. 1.); "
+    for pair in ["(L ET K) REGL 2 (U ET W)", "(K ET L) REGL 2 (W ET U)"] {
+        assert play("$ends S = $pair; MESS 'fait';").starts_with("VALEUR REGL : les deux maillages ne se correspondent pas")
+    }
+}

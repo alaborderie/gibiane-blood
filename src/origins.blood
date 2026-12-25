@@ -1,0 +1,200 @@
+/// Where the temperatures of a transient come from, number by number: what earlier steps
+/// left tells no more whether numbers met and cancelled, or one only went on.
+namespace fem
+
+/// One number of the script, `value` known to `blur`, or all those of one place that are
+/// known. It puts `value * times[i] * shape` on the unknowns at time `i`: temperatures
+/// if it `imposes` some, else heat flows. An initial field has no `times`. `now` is what
+/// a unit of it alone does to each unknown, whose sign may differ from its own: of two
+/// blurred numbers of one sign, one may cool what the other warms.
+struct Origin { imposes: bool, shape: Vec<(u64, f64)>, times: Vec<f64>, value: f64, blur: f64, now: Vec<f64> = [] }
+
+/// A number that multiplies `base`, known to `blur`.
+struct Share<T> { base: T, value: f64, blur: f64 }
+
+/// The transient of `conduct`, for each origin alone. `late` adds up what is not known
+/// of the time steps, relative to them. `held` counts the reals of `all`.
+struct Origins { g: mesh.Geometry, n: Numbering, supports: Stiffness, loads: Loads, outside: Vec<NodalField>, moments: algebra.Reals, theta: f64, capacity: Vec<Block>, conduction: Vec<Block>, all: Vec<Origin> = [], held: u64 = 0, begun: bool = false, done: u64 = 0, late: f64 = 0.0 }
+
+/// The rounding of a computed number, relative to it, with room for many operations.
+/// Numbers known better than this go together: each of the others may be off alone.
+const TIDY: f64 = 1.0e-12
+
+/// The most values that origins may take over all times: beyond, about half a minute,
+/// following each is not worth it.
+const FOLLOWED: u64 = 40_000_000
+
+/// The most reals that origins may hold at once: 32 MB.
+const HELD: u64 = 4_000_000
+
+/// The reals that one origin holds, for `unknowns`, `times` and the places of its shape:
+/// the last term stands for the record itself.
+priv fn weight(unknowns: u64, times: u64, places: u64) -> u64 { unknowns + times + 2 * places + 16 }
+
+/// Refuses to follow `more` origins of `places` each when they would take too long or too
+/// much memory: to ask before building them.
+priv fn Origins.room(o: Origins, more: u64, places: u64) fails { fault.Fault } {
+    let (unknowns, times) = (o.n.len(), o.moments.len())
+    if (o.all.len() + more) * unknowns * times > FOLLOWED || o.held + more * weight(unknowns, times, places) > HELD { fail fault.of(.Value, "PASAPAS : trop de nombres incertains a suivre") }
+}
+
+/// Follows one more number, that acts on `shape`.
+priv fn Origins.add(mut o: Origins, imposes: bool, shape: Vec<(u64, f64)>, times: Vec<f64>, value: f64, blur: f64) fails { fault.Fault } {
+    o.room(1, shape.len())?
+    o.held += weight(o.n.len(), o.moments.len(), shape.len())
+    o.all.push(Origin { imposes, shape: shape.clone(), times: times.clone(), value, blur })
+}
+
+/// The numbers of a field on the unknowns: those known, by sign, then each other one.
+priv fn Origins.places(o: Origins, values: Vec<f64>, blurs: Vec<f64>) -> Vec<Share<Vec<(u64, f64)>>> fails { fault.Fault } {
+    let (above, below): (Vec<(u64, f64)>, Vec<(u64, f64)>) = ([], [])
+    let out: Vec<Share<Vec<(u64, f64)>>> = []
+    for k in 0..values.len() {
+        let (value, blur) = (values[k], blurs[k])
+        if blur > TIDY * value.abs() {
+            o.room(out.len() + 1, 1)?
+            out.push(Share { base: [(k, 1.0)], value, blur })
+        } else if value > 0.0 { above.push((k, value)) } else if value < 0.0 { below.push((k, value)) }
+    }
+    for known in [above, below] { if !known.is_empty() { out.push(Share { base: known.clone(), value: 1.0, blur: TIDY }) } }
+    out
+}
+
+/// The numbers of the factor of `l` at each time: the known ordinates together, each
+/// other one, and what the abscissae and the times leave unknown at each time. Those that
+/// no time sees are left out.
+priv fn Origins.factors(o: Origins, l: Loading) -> Vec<Share<Vec<f64>>> fails { fault.Fault } {
+    let moments = o.moments
+    let (xs, ys) = (l.history.xs.clone(), l.history.ys.clone())
+    let count = moments.len()
+    let known: Vec<f64> = Vec.filled(ys.len(), 0.0)
+    let sharp = algebra.Reals.new()
+    let alone: Vec<f64> = Vec.filled(ys.len(), 0.0)
+    let out: Vec<Share<Vec<f64>>> = []
+    for j in 0..ys.len() {
+        let y = ys.at(j)
+        sharp.push(algebra.Number.within(y.x, 0.0))
+        if y.gap() <= TIDY * y.x.abs() {
+            known[j] = y.x
+            continue
+        }
+        alone[j] = 1.0
+        let base = moments.values.map { x => curve.interpolate(x, xs.values, alone) }
+        alone[j] = 0.0
+        if !(base.any { x => x != 0.0 }) { continue }
+        o.room(out.len() + 1, 0)?
+        out.push(Share { base, value: y.x, blur: y.gap() })
+    }
+    let base = moments.values.map { x => curve.interpolate(x, xs.values, known) }
+    if base.any({ x => x != 0.0 }) {
+        o.room(out.len() + 1, 0)?
+        out.push(Share { base, value: 1.0, blur: TIDY })
+    }
+    for i in 0..count {
+        let factor = l.factor(moments.at(i))
+        if curve.between(moments.at(i), xs, sharp).gap() <= TIDY * factor.x.abs() { continue }
+        o.room(out.len() + 1, 0)?
+        out.push(Share { base: Vec.from_fn(count) { k => if k == i { 1.0 } else { 0.0 } }, value: 0.0, blur: factor.gap() })
+    }
+    out
+}
+
+/// What a unit factor of loading `item` puts on each unknown, and how far it may be off.
+priv fn Origins.unit(o: Origins, item: u64) -> (Vec<f64>, Vec<f64>) fails { fault.Fault } {
+    let l = o.loads.items[item].clone()
+    l.history.xs = algebra.Reals.new()
+    l.history.ys = algebra.Reals.new()
+    l.history.xs.push(algebra.Number.of(0.0))
+    l.history.ys.push(algebra.Number.of(1.0))
+    let alone = Loads { items: [l.clone()] }
+    if l.kind == "TIMP" {
+        let held = o.n.held(o.g, o.supports, alone.imposed(o.g, "TIMP", o.moments.at(0))?, "PASAPAS")?
+        return (held.map { f => match f { .Some(x) => x.value, .None => 0.0 } }, held.map { f => match f { .Some(x) => x.blur, .None => 0.0 } })
+    }
+    let rank: u64 = 0
+    for k in 0..item { if o.loads.items[k].kind == "TECO" { rank += 1 } }
+    let heat = alone.heat(o.g, o.n, if l.kind == "TECO" { [o.outside[rank].clone()] } else { [] }, o.moments.at(0))?
+    (heat.values.clone(), heat.blurs.clone())
+}
+
+/// The origins at the first time, where the field `t` is known to `off`, zero on supports.
+/// A load that acts nowhere, or at no time, has none, however many blurred numbers it holds.
+priv fn Origins.begin(mut o: Origins, t: Vec<f64>, off: Vec<f64>) fails { fault.Fault } {
+    o.begun = true
+    for s in o.places(t, off)? { o.add(false, s.base, [], s.value, s.blur)? }
+    for item in 0..o.loads.items.len() {
+        let imposes = o.loads.items[item].kind == "TIMP"
+        let (values, blurs) = o.unit(item)?
+        if values.all({ x => x == 0.0 }) && blurs.all({ x => x == 0.0 }) { continue }
+        let factors = o.factors(o.loads.items[item])?
+        if factors.is_empty() { continue }
+        let places = o.places(values, blurs)?
+        for s in places {
+            for f in factors {
+                let blur = s.value.abs() * f.blur + f.value.abs() * s.blur + s.blur * f.blur
+                o.add(imposes, s.base, f.base, s.value * f.value, blur)?
+            }
+        }
+    }
+    for one in mut o.all {
+        let first: f64 = if one.times.is_empty() { 1.0 } else if one.imposes { one.times[0] } else { 0.0 }
+        let now: Vec<f64> = Vec.filled(t.len(), 0.0)
+        for (k, x) in one.shape { now[k] = first * x }
+        one.now = now
+    }
+}
+
+/// Goes on to the time after `done`.
+priv fn Origins.step(mut o: Origins) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let count = o.n.len()
+    o.done += 1
+    let (dt, late) = stride(o.moments, o.done)
+    o.late += 2.0 * late / dt
+    let matrix = scheme(o.capacity, o.conduction, dt, o.theta)
+    let still = o.n.held(o.g, o.supports, Map.new(), "PASAPAS")?
+    let system = o.n.reduced(o.g, matrix, still, [], true, "PASAPAS")?
+    for one in mut o.all {
+        let load: Vec<f64> = Vec.filled(count, 0.0)
+        let fixed: Vec<Option<Fixed>> = still.map { f => match f { .Some(x) => .Some(Fixed { value: 0.0, constraint: x.constraint }), .None => .None } }
+        let acts = largest_of(one.now) > 0.0
+        if !one.times.is_empty() {
+            let (from, to) = (one.times[o.done - 1], one.times[o.done])
+            if from != 0.0 || to != 0.0 { acts = true }
+            for (k, x) in one.shape {
+                if !one.imposes { load[k] = (o.theta * to + (1.0 - o.theta) * from) * x } else if still[k] is .Some(f) { fixed[k] = .Some(Fixed { value: to * x, constraint: f.constraint }) }
+            }
+        }
+        if !acts { continue }
+        o.n.multiply(o.g, o.capacity, 1.0 / dt, one.now, mut load)
+        o.n.multiply(o.g, o.conduction, o.theta - 1.0, one.now, mut load)
+        one.now = system.solve(matrix, fixed, load, [], algebra.RESIDUAL, "PASAPAS")?.u.clone()
+    }
+}
+
+/// Whether the temperature `x` of unknown `k` is as well known as the numbers it comes
+/// from: one alone is followed as printed, and so are several unless what is unknown of
+/// them may turn the sign of their sum. Beside a well known number, nothing is lost;
+/// once the solver took what is lost there for nothing (`passed`), only a sign is asked.
+priv fn Origins.follows(o: Origins, k: u64, x: f64, passed: bool) -> bool {
+    let error = 0.0
+    let met: u64 = 0
+    let told = 0.0
+    for one in o.all {
+        if one.now[k] == 0.0 { continue }
+        met += 1
+        error += (one.blur + o.late * one.value.abs()) * one.now[k].abs()
+        if one.blur < SETTLED * one.value.abs() { told = std.f64.max(told, one.value.abs() * one.now[k].abs()) }
+    }
+    if met == 1 && x != 0.0 { return true }
+    if passed { return error <= std.f64.max(x.abs(), SETTLED * told) }
+    error <= (if told > 0.0 { SETTLED } else { 1.0 }) * x.abs()
+}
+
+/// Whether the temperatures `t` at time `i` follow their numbers at the unknowns `lost`,
+/// that the solver refuses, and `open`, that it passes with a sign it does not tell.
+/// `start` and `off` are those of the first time that no support imposes.
+fn Origins.follow(mut o: Origins, i: u64, start: Vec<f64>, off: Vec<f64>, t: Vec<f64>, lost: Vec<u64>, open: Vec<u64>) -> bool needs { std.tasks.Tasks } fails { fault.Fault } {
+    if !o.begun { o.begin(start, off)? }
+    while o.done < i { o.step()? }
+    lost.all { k => o.follows(k, t[k], false) } && open.all { k => o.follows(k, t[k], true) || lost.contains(k) }
+}

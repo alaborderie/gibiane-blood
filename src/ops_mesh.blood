@@ -1,0 +1,596 @@
+/// Operators that build, transform or compare meshes.
+namespace run
+
+const AXIS_Z: mesh.Vec3 = mesh.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+const RADIANS: f64 = 0.017_453_292_519_943_295
+
+/// `MESU mesh`: the length, area or volume of its elements.
+fn Machine.measure(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    .Real(fem.measure(m.geo, a.mesh()?)?)
+}
+
+/// Sweeps `source` through `layers`, with the shapes `OPTI ELEM` asks for.
+fn Machine.swept(mut m: Machine, a: Args, source: mesh.Mesh, motion: mesh.Motion, move layers: mesh.Layers) -> mesh.Mesh fails { fault.Fault } {
+    let n = layers.count()
+    if n > mesh.MAX_ELEMENTS || source.count() * n > mesh.MAX_ELEMENTS { fail a.error(.Limit, "plus de ${mesh.MAX_ELEMENTS} elements") }
+    let wanted = mesh.Wanted { triangles: m.triangles(), quadratic: m.quadratic() }
+    mesh.sweep(mut m.geo, source, motion, move layers, wanted) catch {
+        mesh.SweepRefusal.NoExtrusion { shape } => fail a.error(.Unsupported, "generation a partir d'elements ${shape.name()}"),
+        mesh.SweepRefusal.Collapsed => fail a.error(.Value, "couches confondues : balayage de longueur nulle ou trop fin pour la precision des coordonnees"),
+        mesh.SweepRefusal.Mismatched => fail a.error(.Value, "les deux maillages ne se correspondent pas : un meme point irait vers deux points differents"),
+    }
+}
+
+/// The unit vector from `from` to `to`.
+priv fn Machine.direction(m: Machine, a: Args, from: u64, to: u64) -> mesh.Vec3 fails { fault.Fault } {
+    let v = m.geo.at(to).minus(m.geo.at(from))
+    if !(length(v) > 0.0) { fail a.error(.Value, "les deux points qui definissent l'axe sont confondus") }
+    unit(v)
+}
+
+/// How far, for a unit length, a line through two points may lean.
+priv fn Machine.tilt(m: Machine, from: u64, to: u64) -> f64 {
+    let off = m.geo.blur(from).plus(m.geo.blur(to))
+    if off.most() > 0.0 { 2.0 * length(off) / length(m.geo.at(to).minus(m.geo.at(from))) } else { 0.0 }
+}
+
+/// Angle, centre and, in space, second point of the axis; then the layers.
+priv fn Machine.turned(mut m: Machine, mut a: Args, source: mesh.Mesh, grading: Grading) -> mesh.Mesh fails { fault.Fault } {
+    let dim = m.dimension()?
+    if dim == 1 { fail a.error(.Value, "pas de rotation en dimension 1") }
+    let count = a.opt_int()
+    let given = a.number()?
+    let angle = given.x
+    if !(angle != 0.0 && angle.abs() <= 360.0) { fail a.error(.Value, "angle non nul d'au plus 360 degres attendu (valeur : $angle)") }
+    let center = a.point()?
+    let axis = AXIS_Z
+    let rate = given.gap() * RADIANS
+    if dim == 3 {
+        let second = a.point()?
+        axis = m.direction(a, center, second)?
+        rate += 2.0 * m.tilt(center, second)
+    }
+    let at = m.geo.at(center)
+    let farthest = 0.0
+    for id in source.nodes(m.geo) {
+        let radius = axis.cross(m.geo.at(id).minus(at)).norm()
+        if !(radius > 0.0) { fail a.error(.Value, "un point du maillage est sur l'axe de rotation") }
+        farthest = std.f64.max(farthest, radius)
+    }
+    if count is .Some(n) { a.items.push(.Int(n)) }
+    let layers = m.layers(mut a, grading, farthest * angle.abs() * RADIANS, (m.settings.density, m.settings.density))?
+    m.swept(a, source, .Turn { center: at, axis, radians: angle * RADIANS, gap: m.geo.blur(center), rate, from: m.geo.origin(center) }, move layers)?
+}
+
+/// Layers between two meshes laid out alike.
+priv fn Machine.linked(mut m: Machine, mut a: Args, from: mesh.Mesh, to: mesh.Mesh, grading: Grading) -> mesh.Mesh fails { fault.Fault } {
+    let alike = from.parts.len() == to.parts.len()
+    for k in 0..from.parts.len() {
+        if alike { alike = from.parts[k].shape == to.parts[k].shape && from.parts[k].count() == to.parts[k].count() }
+    }
+    if !alike { fail a.error(.Value, "les deux maillages n'ont pas les memes elements en meme nombre") }
+    let length = m.geo.at(to.parts[0].conn[0]).minus(m.geo.at(from.parts[0].conn[0])).norm()
+    if grading.given() {
+        // The mean over the pairs: the first one may be a point both sides share.
+        let sum = 0.0
+        let pairs: u64 = 0
+        for k in 0..from.parts.len() {
+            for i in 0..from.parts[k].conn.len() {
+                sum += m.geo.at(to.parts[k].conn[i]).minus(m.geo.at(from.parts[k].conn[i])).norm()
+                pairs += 1
+            }
+        }
+        if pairs > 0 { length = sum / pairs.to_f64() }
+    }
+    // Without `DINI` or `DFIN`, each end has the density of its points.
+    let ends = (m.density_over(from), m.density_over(to))
+    let layers = m.layers(mut a, grading, length, ends)?
+    m.swept(a, from, .Toward(to.clone()), move layers)?
+}
+
+priv fn Args.mesh_of(mut a: Args, dim: u64, what: str) -> mesh.Mesh fails { fault.Fault } {
+    let q = a.mesh()?
+    for p in q.parts {
+        if p.shape.dim() != dim { fail a.error(.Type, "$what attendu, pas des elements ${p.shape.name()}") }
+    }
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    q
+}
+
+/// Angle, in degrees, from which `ARET` keeps an edge when none is given.
+const SHARP: f64 = 20.0
+
+/// A non-empty mesh of volumes, or also of surfaces when `least` is 2; the two
+/// are not mixed.
+priv fn Args.volume_or_surface(mut a: Args, least: u64) -> mesh.Mesh fails { fault.Fault } {
+    let q = a.mesh()?
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    for p in q.parts {
+        if p.shape.dim() < least || p.shape.dim() != q.parts[0].shape.dim() {
+            let what = if least == 3 { "de volume" } else { "de volume ou de surface" }
+            fail a.error(.Unsupported, "maillage $what attendu, pas des elements ${p.shape.name()}")
+        }
+    }
+    q
+}
+
+pub fn Machine.construct(mut m: Machine, op: Operator, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    match op {
+        .Volu => {
+            if m.dimension()? != 3 { fail a.error(.Value, "un volume demande la dimension 3") }
+            let base = a.mesh_of(2, "un maillage de surface")?
+            // Taken first: its words are not options of their own, nor its numbers counts.
+            let grading = a.grading()?
+            if a.flag("TRAN") {
+                let by = a.point()?
+                let shift = m.geo.at(by)
+                if !(shift.norm() > 0.0) { fail a.error(.Value, "vecteur de translation nul") }
+                let layers = m.layers(mut a, grading, shift.norm(), (m.settings.density, m.settings.density))?
+                return m.swept(a, base, .Shift { v: shift, gap: m.geo.blur(by), from: m.geo.origin(by) }, move layers)?
+            }
+            if a.flag("ROTA") { return m.turned(mut a, base, grading)? }
+            if a.opt_word() is .Some(w) { fail a.error(.Unsupported, "option '$w' (disponibles : TRAN, ROTA, ou une seconde surface)") }
+            let .Some(top) = a.opt_mesh() else { fail a.error(.Unsupported, "volume libre dans une enveloppe (disponibles : TRAN, ROTA, ou une seconde surface)") }
+            m.linked(mut a, base, top, grading)?
+        },
+        .Rota => {
+            let source = a.support()?
+            let grading = a.grading()?
+            m.turned(mut a, source, grading)?
+        },
+        .Regl => {
+            let from = a.mesh_of(1, "un maillage de ligne")?
+            let to = a.mesh_of(1, "un maillage de ligne")?
+            let grading = a.grading()?
+            m.linked(mut a, from, to, grading)?
+        },
+        .Surf => {
+            let contour = a.mesh_of(1, "un maillage de ligne")?
+            if a.opt_option() is .Some(word) {
+                if word != "PLAN" { fail a.error(.Unsupported, "surface '$word' (disponible : PLAN)") }
+            }
+            let quads = !m.triangles()
+            surface.fill(mut m.geo, contour, quads) catch {
+                surface.Refusal.NotLines => fail a.error(.Type, "le contour doit etre fait de SEG2 seuls ou de SEG3 seuls"),
+                surface.Refusal.Open => fail a.error(.Value, "contour non ferme"),
+                surface.Refusal.NotFlat => fail a.error(.Value, "contour non plan"),
+                surface.Refusal.Crossed => fail a.error(.Value, "contour qui se recoupe ou degenere"),
+                surface.Refusal.TooBig => fail a.error(.Limit, "surface de plus de 200000 points"),
+            }
+        },
+        .Cont => {
+            let optional = a.flag("NOID")
+            let found = mesh.boundary(m.geo, a.mesh_of(2, "un maillage de surface")?, 2)
+            if found.count() == 0 && !optional { fail a.error(.Value, "cet objet n'a pas de bord") }
+            found
+        },
+        .Enve => {
+            let found = mesh.skin(m.geo, a.volume_or_surface(3)?)
+            if found.count() == 0 { fail a.error(.Value, "cet objet n'a pas de bord") }
+            found
+        },
+        .Aret => {
+            let q = a.volume_or_surface(2)?
+            let degrees = a.opt_real() ?? SHARP
+            if !(degrees >= 0.0 && degrees <= 180.0) { fail a.error(.Value, "angle de 0 a 180 degres attendu (valeur : $degrees)") }
+            let surface = if q.parts[0].shape.dim() == 3 { mesh.skin(m.geo, q) } else { q }
+            mesh.feature_edges(m.geo, surface, degrees) catch {
+                mesh.Flattened { element } => fail a.error(.Value, "face $element d'aire nulle"),
+            }
+        },
+        .Rege => mesh.regenerated(m.geo, a.mesh()?),
+        _ => {
+            let first = a.mesh()?
+            let second = a.mesh()?
+            let optional = op == .Inte && a.flag("NOVE")
+            let found = mesh.compare(m.geo, first, second, op == .Inte)
+            // Two meshes of the same elements differ by nothing, and a script may
+            // go on with that empty mesh; an `INTE` that finds nothing needs `'NOVE'`.
+            if op == .Inte && found.count() == 0 && !optional { fail a.error(.Value, "resultat vide") }
+            found
+        },
+    }
+}
+
+/// The points given, the last `keep` ones apart: those rule the transformation.
+priv fn Args.guides(mut a: Args, keep: u64) -> Vec<u64> fails { fault.Fault } {
+    let points: Vec<u64> = []
+    while a.opt_point() is .Some(p) { points.push(p) }
+    if points.len() < keep { fail a.error(.Type, "$keep POINT(S) attendus pour definir la transformation") }
+    let first = points.len() - keep
+    for i in 0..first { a.items.push(.Point(points[i])) }
+    points.slice(first, points.len())
+}
+
+/// Reads the map a word names; its points are the last ones given.
+priv fn Machine.mapping(m: Machine, kind: str, mut a: Args) -> mesh.Affine fails { fault.Fault } {
+    let dim = m.dimension()?
+    match kind {
+        "PLUS" | "MOIN" => {
+            let by = a.guides(1)?[0]
+            let sign = if kind == "PLUS" { 1.0 } else { -1.0 }
+            mesh.translation(m.geo.at(by).times(sign), m.geo.blur(by)).from(m.geo.weighted([(by, sign)]))
+        },
+        "TOUR" => {
+            if dim == 1 { fail a.error(.Value, "pas de rotation en dimension 1") }
+            let angle = a.number()?
+            let p = a.guides(dim - 1)?
+            let axis = if dim == 3 { m.direction(a, p[0], p[1])? } else { AXIS_Z }
+            let rate = angle.gap() * RADIANS + if dim == 3 { 2.0 * m.tilt(p[0], p[1]) } else { 0.0 }
+            mesh.rotation(m.geo.at(p[0]), axis, sine(angle.x + 90.0), sine(angle.x)).about(m.geo.blur(p[0]), rate).centred(m.geo.origin(p[0]))
+        },
+        "HOMO" => {
+            let k = a.number()?
+            let p = a.guides(1)?[0]
+            mesh.stretching(m.geo.at(p), AXIS_Z, k.x, k.x).about(m.geo.blur(p), k.gap()).centred(m.geo.origin(p))
+        },
+        "AFFI" => {
+            let k = a.number()?
+            let p = a.guides(2)?
+            mesh.stretching(m.geo.at(p[0]), m.direction(a, p[0], p[1])?, k.x, 1.0).about(m.geo.blur(p[0]), k.gap() + 2.0 * (k.x - 1.0).abs() * m.tilt(p[0], p[1])).centred(m.geo.origin(p[0]))
+        },
+        "SYME" => match a.opt_option() ?? "" {
+            "POIN" => {
+                let p = a.guides(1)?[0]
+                mesh.stretching(m.geo.at(p), AXIS_Z, -1.0, -1.0).about(m.geo.blur(p), 0.0).centred(m.geo.origin(p))
+            },
+            "DROI" => {
+                let p = a.guides(2)?
+                mesh.stretching(m.geo.at(p[0]), m.direction(a, p[0], p[1])?, 1.0, -1.0).about(m.geo.blur(p[0]), 4.0 * m.tilt(p[0], p[1])).centred(m.geo.origin(p[0]))
+            },
+            "PLAN" => {
+                let p = a.guides(3)?
+                let (one, two) = (m.geo.at(p[1]).minus(m.geo.at(p[0])), m.geo.at(p[2]).minus(m.geo.at(p[0])))
+                let normal = one.cross(two)
+                if !(normal.norm() > 0.0) { fail a.error(.Value, "les trois points du plan sont alignes") }
+                let gap = m.geo.blur(p[0])
+                let (left, right) = (gap.plus(m.geo.blur(p[1])), gap.plus(m.geo.blur(p[2])))
+                let off = if left.plus(right).most() > 0.0 { one.cross_gap(left, two, right).norm() } else { 0.0 }
+                mesh.stretching(m.geo.at(p[0]), normal.times(1.0 / normal.norm()), -1.0, 1.0).about(m.geo.blur(p[0]), 8.0 * off / normal.norm()).centred(m.geo.origin(p[0]))
+            },
+            _ => fail a.error(.Type, "POINT, DROIT ou PLAN attendu"),
+        },
+        other => fail a.error(.Unsupported, "transformation '$other'"),
+    }
+}
+
+/// `FACE (n) volume`: the faces of a volume made by `VOLU`, `TRAN` or `ROTA`:
+/// 1 is the surface it started from, 2 where that surface ended, 3 the rest of
+/// its boundary. Without `n`, the three of them.
+pub fn Machine.faces(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    let which = a.opt_int()
+    let q = a.mesh()?
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    for p in q.parts {
+        if p.shape.dim() != 3 { fail a.error(.Type, "maillage de volume attendu, pas des elements ${p.shape.name()}") }
+    }
+    if which is .Some(i) && (i < 1 || i > 3) { fail a.error(.Value, "face $i hors limites (1 a 3)") }
+    if q.borders.len() != 2 { fail a.error(.Unsupported, "volume sans faces numerotees (FACE s'applique aux volumes de VOLU, TRAN ou ROTA et a leurs reunions)") }
+    // An end that another part of the volume covers is inside it, not a face.
+    let outside = mesh.skin(m.geo, q)
+    let open: Set<str> = Set.new()
+    for p in outside.parts {
+        for e in 0..p.count() { let _ = open.insert(m.face_key(p, e)) }
+    }
+    let faces: Vec<mesh.Mesh> = []
+    for k in 0..2 {
+        let kept = mesh.empty(q.color)
+        for p in q.borders[k].parts {
+            let size = p.shape.size()
+            let conn: Vec<u64> = []
+            for e in 0..p.count() {
+                if open.remove(m.face_key(p, e)) { conn.append_copy(p.conn.slice(e * size, (e + 1) * size)) }
+            }
+            if !conn.is_empty() { kept = mesh.Mesh.join(move kept, mesh.of_part(p.shape, move conn)) }
+        }
+        faces.push(move kept)
+    }
+    let rest = mesh.empty(q.color)
+    for p in outside.parts {
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        for e in 0..p.count() {
+            if open.contains(m.face_key(p, e)) { conn.append_copy(p.conn.slice(e * size, (e + 1) * size)) }
+        }
+        if !conn.is_empty() { rest = mesh.Mesh.join(move rest, mesh.of_part(p.shape, move conn)) }
+    }
+    faces.push(move rest)
+    for f in mut faces { f.color = q.color.clone() }
+    let .Some(i) = which else { return faces.map { f => Value.Mesh(f.clone()) } }
+    let one = faces[i.to_u64() - 1].clone()
+    if one.count() == 0 { fail a.error(.Value, "la face $i de ce volume est vide") }
+    [Value.Mesh(one)]
+}
+
+/// A face, known by its corners.
+priv fn Machine.face_key(m: Machine, p: mesh.Part, e: u64) -> str {
+    let size = p.shape.size()
+    let corners = Vec.from_fn(p.shape.corners()) { c => p.conn[e * size + p.shape.between(c, c)] }
+    mesh.signature(m.geo, p.shape.linear(), corners)
+}
+
+/// `COTE`, and the operators giving the image of each mesh or point they receive.
+pub fn Machine.transform(mut m: Machine, op: Operator, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    if op == .Cote {
+        let which = a.opt_int()
+        let q = a.mesh()?
+        let solid = q.parts.any { p => p.shape.dim() == 3 }
+        let sides = if solid { [] } else { q.borders }
+        if sides.is_empty() { fail a.error(.Value, "ce maillage n'a pas de cotes numerotes (surfaces de DALL, TRAN, ROTA ou REGL)") }
+        if which is .Some(i) {
+            if i < 1 || i.to_u64() > sides.len() { fail a.error(.Value, "cote $i hors limites (1 a ${sides.len()})") }
+            return [Value.Mesh(sides[i.to_u64() - 1].clone())]
+        }
+        return sides.map { q => Value.Mesh(q.clone()) }
+    }
+    let f = m.mapping(match op { .Tour => "TOUR", .Homo => "HOMO", _ => "SYME" }, mut a)?
+    let out: Vec<Value> = []
+    let meshes: Vec<mesh.Mesh> = []
+    while a.opt_mesh() is .Some(q) { meshes.push(q) }
+    for q in mesh.images(mut m.geo, meshes, f) { out.push(.Mesh(q.clone())) }
+    while a.opt_point() is .Some(p) {
+        out.push(.Point(m.geo.add_image(p, f)))
+    }
+    if out.is_empty() { fail a.error(.Type, "MAILLAGE ou POINT attendu") }
+    out
+}
+
+/// `DEPL`: moves the points themselves.
+pub fn Machine.displace(mut m: Machine, mut a: Args) fails { fault.Fault } {
+    let word = a.opt_option() ?? ""
+    if word is "PLUS" | "MOIN" {
+        if a.opt_nodal() is .Some(u) {
+            for id in a.support()?.nodes(m.geo) {
+                let v: Vec<f64> = []
+                let off: Vec<f64> = []
+                for c in if m.settings.plane == .Axis { ["UR", "UZ", ""] } else { ["UX", "UY", "UZ"] } {
+                    let by = u.number(m.geo, c, id) ?? algebra.Number.of(0.0)
+                    v.push(by.x)
+                    off.push(by.gap())
+                }
+                let move_by = mesh.Vec3 { x: v[0], y: v[1], z: v[2] }.times(if word == "PLUS" { 1.0 } else { -1.0 })
+                let (at, gap) = m.geo.moved(id, move_by, mesh.Vec3 { x: off[0], y: off[1], z: off[2] })
+                m.geo.shift(id, at, gap)
+            }
+            return
+        }
+    }
+    let f = m.mapping(word, mut a)?
+    for id in a.support()?.nodes(m.geo) {
+        let from = m.geo.at(id)
+        m.geo.shift(id, f.at(from), f.gap(from, m.geo.blur(id)))
+        m.geo.set_origin(id, f.tagged(m.geo.origin(id)))
+    }
+}
+
+/// Radii that differ by less, as a fraction, are one circle.
+const SAME_RADIUS: f64 = 1.0e-6
+
+/// Sine under which two directions from a centre are aligned.
+const ALIGNED: f64 = 1.0e-8
+
+/// The norm of `v`, squaring nothing that could leave the range of numbers.
+priv fn length(v: mesh.Vec3) -> f64 {
+    let most = largest(v)
+    if most > 0.0 { most * local(v, ZERO, most).norm() } else { 0.0 }
+}
+
+/// `v` over its norm. A null vector gives NaN, which passes no test below.
+priv fn unit(v: mesh.Vec3) -> mesh.Vec3 { local(v, ZERO, length(v)) }
+
+/// Rounding left, on each axis, in a difference of these coordinates.
+priv fn rounding(points: Vec<mesh.Vec3>) -> mesh.Vec3 {
+    let most = ZERO
+    for p in points { most = each(most, p) { u, v => std.f64.max(u, v.abs()) } }
+    most.times(8.0 * std.f64.EPSILON)
+}
+
+/// How far that rounding can move a length measured along the unit vector `e`:
+/// an axis `e` does not lean on adds nothing, however large its coordinates.
+priv fn doubt(noise: mesh.Vec3, e: mesh.Vec3) -> f64 { absolute(e).dot(noise) }
+
+/// `CERC`: an arc from its centre, through a point, or swept by a point turning
+/// about an axis. A mesh on the left is extended from its last point.
+fn Machine.arc(mut m: Machine, mut a: Args) -> mesh.Mesh fails { fault.Fault } {
+    let dim = m.dimension()?
+    if dim == 1 { fail a.error(.Value, "pas d'arc de cercle en dimension 1") }
+    if a.turn_angle()? is .Some(angle) { return m.turning_arc(mut a, dim, angle)? }
+    let through = a.flag("PASS")
+    if !through { let _ = a.flag("CENT") }
+    let before = a.opt_mesh()
+    let start = a.start(before)?
+    let second = a.point()?
+    let third = a.point()?
+    let end = third
+    let guides: Vec<u64> = [start, second, end]
+    let circle = m.circle(a, through, guides)?
+    let n = m.divisions(mut a, circle.from * circle.radians, 0.5 * (m.geo.size_at(start) + m.geo.size_at(end)))?
+    let nodes = m.arc_nodes(a, circle, m.geo.at(start), m.geo.at(end), n, false)?
+    let gaps = m.arc_gaps(a, circle, through, guides, nodes)
+    let made = mesh.arc(mut m.geo, nodes, gaps, start, end, m.quadratic())
+    match move before { .Some(q) => q.join(made), .None => made }
+}
+
+priv fn Machine.circle(m: Machine, a: Args, through: bool, p: Vec<u64>) -> mesh.Arc fails { fault.Fault } {
+    if through { m.circle_through(a, p[0], p[1], p[2])? } else { m.circle_about(a, p[0], p[1], p[2])? }
+}
+
+/// How far the `nodes` of an arc may be, from what they move by when each coordinate
+/// of the points that give it moves by all that is not known of it, and from the digits
+/// that rounding takes away beside the centre and the radius of `circle`.
+priv fn Machine.arc_gaps(mut m: Machine, a: Args, circle: mesh.Arc, through: bool, guides: Vec<u64>, nodes: Vec<mesh.Vec3>) -> Vec<mesh.Vec3> {
+    let reach = std.f64.max(circle.from, circle.to)
+    let own = absolute(circle.center).plus(absolute(circle.e1).plus(absolute(circle.e2)).times(reach)).times(8.0 * std.f64.EPSILON)
+    let out = Vec.filled(nodes.len(), own)
+    let last = nodes.len() - 1
+    for id in guides {
+        let (from, gap) = (m.geo.at(id), m.geo.blur(id))
+        for i in 0..3 {
+            // Three points that are nearly in line make much of their last digits.
+            let by = std.f64.max(gap.axis(i), if through { std.f64.EPSILON * from.axis(i).abs() } else { 0.0 })
+            if by == 0.0 { continue }
+            for sign in [1.0f64, -1.0] {
+                let step = sign * by
+                m.geo.coords[m.geo.rep(id)] = from.plus(mesh.Vec3 { x: if i == 0 { step } else { 0.0 }, y: if i == 1 { step } else { 0.0 }, z: if i == 2 { step } else { 0.0 } })
+                let there: Option<mesh.Arc> = try { .Some(m.circle(a, through, guides)?) } catch { fault.Fault { .. } => .None }
+                m.geo.coords[m.geo.rep(id)] = from
+                for k in 1..last {
+                    let far = match there {
+                        .Some(c) => absolute(c.at(k.to_f64() / last.to_f64()).minus(nodes[k])),
+                        .None => mesh.Vec3 { x: std.f64.INFINITY, y: std.f64.INFINITY, z: std.f64.INFINITY },
+                    }
+                    out[k] = out[k].plus(far)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The node positions of an arc. It is refused before the first one is added.
+priv fn Machine.arc_nodes(m: Machine, a: Args, c: mesh.Arc, from: mesh.Vec3, to: mesh.Vec3, n: u64, closed: bool) -> Vec<mesh.Vec3> fails { fault.Fault } {
+    match c.nodes(from, to, n, m.quadratic(), closed) {
+        .Some(nodes) => nodes,
+        .None => fail a.error(.Value, "pas d'arc trop fin pour la precision des coordonnees (noeuds confondus)"),
+    }
+}
+
+/// The angle written right after `'ROTA'`, when that word is given.
+priv fn Args.turn_angle(mut a: Args) -> Option<algebra.Number> fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        let hit = match a.items[i] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == "ROTA", _ => false }
+        if !hit { continue }
+        let _ = a.items.try_remove(i)
+        if i < a.items.len() && a.items[i].known() is .Some(x) {
+            let _ = a.items.try_remove(i)
+            return .Some(x)
+        }
+        fail a.error(.Type, "angle attendu apres 'ROTA'")
+    }
+    .None
+}
+
+/// The shorter arc from `start` to `end` about `center`.
+priv fn Machine.circle_about(m: Machine, a: Args, start: u64, center: u64, end: u64) -> mesh.Arc fails { fault.Fault } {
+    let p = m.geo.at(start)
+    let c = m.geo.at(center)
+    let q = m.geo.at(end)
+    let u = p.minus(c)
+    let v = q.minus(c)
+    let r1 = length(u)
+    let r2 = length(v)
+    let noise = rounding([p, c, q])
+    let e1 = unit(u)
+    let doubt1 = doubt(noise, e1)
+    let doubt2 = doubt(noise, unit(v))
+    if !(r1 > doubt1 && r2 > doubt2 && r1.is_finite() && r2.is_finite()) { fail a.error(.Value, "rayon nul ou non fini") }
+    if !((r1 - r2).abs() <= SAME_RADIUS * std.f64.max(r1, r2)) { fail a.error(.Value, "les deux extremites ne sont pas a la meme distance du centre ($r1 et $r2)") }
+    let along = e1.dot(v)
+    let across = v.minus(e1.times(along))
+    let height = length(across)
+    let e2 = unit(across)
+    if !(height > ALIGNED * r2 + doubt(noise, e2)) {
+        if along > 0.0 { fail a.error(.Value, "les deux extremites sont confondues") }
+        fail a.error(.Value, "arc de 180 degres : le centre ne fixe ni le sens ni le plan, utiliser 'PASS' ou 'ROTA'")
+    }
+    mesh.Arc { center: c, e1, e2, from: r1, to: r2, radians: std.f64.atan2(height, along) }
+}
+
+/// The arc from `start` to `end` that goes through `middle`.
+priv fn Machine.circle_through(m: Machine, a: Args, start: u64, middle: u64, end: u64) -> mesh.Arc fails { fault.Fault } {
+    let p = m.geo.at(start)
+    let q = m.geo.at(middle)
+    let s = m.geo.at(end)
+    let noise = rounding([p, q, s])
+    // Seen from `p`, in units of the triangle's size: no product below
+    // overflows or underflows with the scale of the mesh.
+    let scale = std.f64.max(largest(q.minus(p)), largest(s.minus(p)))
+    let one = local(q, p, scale)
+    let two = local(s, p, scale)
+    let sides = [one, two, local(s, q, scale)]
+    let longest = sides[0]
+    let shortest = length(sides[0])
+    for side in sides {
+        if !(length(side) * scale > doubt(noise, unit(side))) { fail a.error(.Value, "deux des trois points sont confondus") }
+        if length(side) > length(longest) { longest = side }
+        shortest = std.f64.min(shortest, length(side))
+    }
+    if !((length(longest) * scale).is_finite()) { fail a.error(.Value, "points trop eloignes") }
+    let normal = one.cross(two)
+    let area = length(normal)
+    let n = unit(normal)
+    // Rounding moves a point off the longest side across it, in the plane.
+    let slack = doubt(noise, unit(n.cross(longest))) / scale
+    if !(area > (ALIGNED * shortest + slack) * length(longest)) { fail a.error(.Value, "les trois points sont alignes") }
+    // The circumcentre of the triangle `0 one two`.
+    let offset = two.times(one.dot(one)).minus(one.times(two.dot(two))).cross(n).times(0.5 / area)
+    let c = p.plus(offset.times(scale))
+    let radius = length(offset) * scale
+    if !(radius > 0.0 && radius.is_finite() && length(c).is_finite()) { fail a.error(.Value, "rayon nul ou non fini") }
+    let e1 = unit(offset).times(-1.0)
+    let e2 = n.cross(e1)
+    let v = two.minus(offset)
+    let angle = std.f64.atan2(v.dot(e2), v.dot(e1))
+    mesh.Arc { center: c, e1, e2, from: radius, to: length(v) * scale, radians: if angle > 0.0 { angle } else { angle + 360.0 * RADIANS } }
+}
+
+/// `CERC (N) 'ROTA' angle start axis (axis2) ('ELIM')`: the path of `start`
+/// turning by `angle` degrees. A full turn closes on `start` itself, with or
+/// without `'ELIM'`, which says nothing more for a partial one.
+priv fn Machine.turning_arc(mut m: Machine, mut a: Args, dim: u64, given: algebra.Number) -> mesh.Mesh fails { fault.Fault } {
+    let angle = given.x
+    let rate = given.gap() * RADIANS
+    if !(angle != 0.0 && angle.abs() <= 360.0) { fail a.error(.Value, "angle non nul d'au plus 360 degres attendu (valeur : $angle)") }
+    let _ = a.flag("ELIM")
+    let before = a.opt_mesh()
+    let start = a.start(before)?
+    let first = a.point()?
+    let p = m.geo.at(start)
+    let base = m.geo.at(first)
+    let axis = AXIS_Z
+    let center = base
+    // What the rounding of the axis points can move the radius, along `e1`.
+    let along = 0.0
+    let axis_noise = ZERO
+    let axis_len = 1.0
+    if dim == 3 {
+        let second = a.point()?
+        axis = m.direction(a, first, second)?
+        rate += 2.0 * m.tilt(first, second)
+        axis_len = length(m.geo.at(second).minus(base))
+        axis_noise = rounding([base, m.geo.at(second)])
+        if !(axis_len > doubt(axis_noise, axis)) { fail a.error(.Value, "les deux points qui definissent l'axe sont confondus") }
+        along = axis.dot(p.minus(base))
+        center = base.plus(axis.times(along))
+    }
+    let u = p.minus(center)
+    let radius = length(u)
+    let e1 = unit(u)
+    // A tilt of the axis shifts the start off it by `along` times that tilt.
+    let slack = doubt(rounding([p, base]), e1) + along.abs() * (doubt(axis_noise, e1) / axis_len)
+    if !(radius > slack && radius.is_finite()) { fail a.error(.Value, "le point de depart est sur l'axe de rotation") }
+    let circle = mesh.Arc { center, e1, e2: axis.cross(e1), from: radius, to: radius, radians: angle * RADIANS }
+    let full = angle.abs() == 360.0
+    let count = a.opt_int()
+    if count is .Some(k) { a.items.push(.Int(k)) }
+    let n = m.divisions(mut a, radius * angle.abs() * RADIANS, m.geo.size_at(start))?
+    if full && n < 2 {
+        if count is .Some(_) { fail a.error(.Value, "un tour complet demande au moins 2 elements") }
+        n = 3
+    }
+    let from = m.geo.at(start)
+    let to = if full { from } else { circle.at(1.0) }
+    let nodes = m.arc_nodes(a, circle, from, to, n, full)?
+    let gaps = Vec.from_fn(nodes.len()) { k =>
+        let turned = circle.radians * k.to_f64() / (nodes.len() - 1).to_f64()
+        mesh.rotation(base, axis, turned.cos(), turned.sin()).about(m.geo.blur(first), rate).gap(from, m.geo.blur(start))
+    }
+    let end = if full { start } else {
+        let made = m.geo.add_blurred(to, m.geo.size_at(start), gaps[gaps.len() - 1])
+        let turn = mesh.rotation(base, axis, circle.radians.cos(), circle.radians.sin()).centred(m.geo.origin(first))
+        m.geo.set_origin(made, turn.tagged(m.geo.origin(start)))
+        made
+    }
+    let made = mesh.arc(mut m.geo, nodes, gaps, start, end, m.quadratic())
+    match move before { .Some(q) => q.join(made), .None => made }
+}

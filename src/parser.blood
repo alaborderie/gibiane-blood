@@ -1,0 +1,390 @@
+/// Recursive-descent parser. Gibiane has no operator precedence: infix
+/// operators bind the two operands around them, left to right.
+namespace syntax
+
+const MAX_NESTING: u64 = 200
+
+struct Parser {
+    tokens: Vec<Lexeme>
+    pos: u64
+    depth: u64
+    /// The blocks around the cursor, outermost first.
+    open: Vec<Opened>
+    procs: Vec<Procedure>
+}
+
+/// What closes the block being parsed.
+enum Closer {
+    Script
+    Branch
+    Loop(str)
+    Proc(str)
+}
+
+/// A `SI`, `REPETER` or `DEBPROC` not closed yet.
+struct Opened { closer: Closer, line: u64 }
+
+fn Opened.describe(o: Opened) -> str {
+    let what: str = match o.closer {
+        .Branch => "le SI",
+        .Loop(label) => "le REPETER $label",
+        .Proc(name) => "le DEBPROC $name",
+        .Script => "le script",
+    }
+    "$what de la ligne ${o.line}"
+}
+
+/// Why `block` stopped.
+enum Stop { Fin, Sino, Finsi, Finproc(Vec<Expr>) }
+
+struct Block { lines: Vec<Line>, stop: Stop }
+
+/// The first four characters: all Gibiane looks at in a built-in word.
+pub fn four(name: str) -> str { if name.len() > 4 { name[0..name.floor_char_boundary(4)].clone() } else { name.clone() } }
+
+pub fn parse(src: str) -> Program fails { fault.Fault } {
+    let p = Parser { tokens: tokenize(src), pos: 0, depth: 0, open: [], procs: [] }
+    let block = p.block(.Script, 1)?
+    Program { main: block.lines.clone(), procs: p.procs.clone() }
+}
+
+priv fn Parser.line(p: Parser) -> u64 {
+    if p.tokens.is_empty() { return 1 }
+    if p.pos < p.tokens.len() { p.tokens[p.pos].line } else { p.tokens[p.tokens.len() - 1].line }
+}
+
+priv fn Parser.error(p: Parser, msg: str) -> fault.Fault { fault.at(.Syntax, p.line(), msg) }
+
+/// Moves past the current token, refusing lexical errors and the end of the script.
+priv fn Parser.token(p: Parser) -> Token fails { fault.Fault } {
+    if p.pos >= p.tokens.len() { fail p.error("fin de fichier inattendue") }
+    if p.tokens[p.pos].token is .Bad(msg) { fail p.error(msg) }
+    p.tokens[p.pos].token.clone()
+}
+
+priv fn Parser.at_semi(p: Parser) -> bool fails { fault.Fault } { p.token()? is .Semi }
+
+priv fn Parser.semi(mut p: Parser) fails { fault.Fault } {
+    if !p.at_semi()? { fail p.error("point-virgule attendu") }
+    p.pos += 1
+}
+
+/// Reads a bare name.
+priv fn Parser.name(mut p: Parser, what: str) -> str fails { fault.Fault } {
+    let found: Option<str> = match p.token()? { .Name(n) => .Some(n.clone()), _ => .None }
+    let .Some(n) = found else { fail p.error("$what attendu") }
+    p.pos += 1
+    n
+}
+
+priv fn Parser.enter(mut p: Parser) fails { fault.Fault } {
+    p.depth += 1
+    if p.depth > MAX_NESTING { fail fault.at(.Limit, p.line(), "imbrication trop profonde (plus de $MAX_NESTING niveaux)") }
+}
+
+/// The infix operator at the cursor. A quoted symbol (`'ET'`, `'/'`) is the
+/// operator too, except as the last operand of a sequence, where it is text.
+priv fn Parser.infix(p: Parser) -> Option<Infix> fails { fault.Fault } {
+    match p.token()? {
+        .Op(o) => .Some(o),
+        .Text(t) => {
+            let last = p.pos + 1 >= p.tokens.len() || p.tokens[p.pos + 1].token is .Close | .Semi
+            if last { .None } else { quoted_infix(t) }
+        },
+        _ => .None,
+    }
+}
+
+/// operand (infix operand)*
+priv fn Parser.operand(mut p: Parser) -> Expr fails { fault.Fault } {
+    let left = p.primary()?
+    loop {
+        let .Some(o) = p.infix()? else { return left }
+        p.pos += 1
+        let right = p.primary()?
+        left = .Binary { op: o, left: Box.new(left), right: Box.new(right) }
+    }
+}
+
+priv fn Parser.primary(mut p: Parser) -> Expr fails { fault.Fault } {
+    p.enter()?
+    let base: Expr = match p.token()? {
+        .Int(v) => { p.pos += 1; .Int(v) },
+        .Real(v) => { p.pos += 1; .Real(v) },
+        .Text(t) => { p.pos += 1; .Text(t) },
+        .Name(n) => { p.pos += 1; .Name(n) },
+        .Op(op) => {
+            if op != .Sub { fail p.error("operande manquant avant '${op.symbol()}'") }
+            p.pos += 1
+            .Negate(Box.new(p.primary()?))
+        },
+        .Open => {
+            p.pos += 1
+            let inner = p.sequence()?
+            if !(p.token()? is .Close) { fail p.error("parenthese fermante attendue") }
+            p.pos += 1
+            inner
+        },
+        .Close => fail p.error("parenthese fermante sans ouvrante"),
+        .Semi => fail p.error("expression incomplete"),
+        .Assign => fail p.error("signe '=' inattendu"),
+        .Dot => fail p.error("point inattendu"),
+        .Bad(msg) => fail p.error(msg),
+    }
+    while p.token()? is .Dot {
+        p.pos += 1
+        let key = p.index_key()?
+        base = .Index { table: Box.new(base), key: Box.new(key) }
+    }
+    p.depth -= 1
+    base
+}
+
+/// A table index is one atom, so `T . 1 . 2` reads `(T . 1) . 2`.
+priv fn Parser.index_key(mut p: Parser) -> Expr fails { fault.Fault } {
+    match p.token()? {
+        .Int(v) => { p.pos += 1; .Int(v) },
+        .Real(v) => { p.pos += 1; .Real(v) },
+        .Text(t) => { p.pos += 1; .Text(t) },
+        .Name(n) => { p.pos += 1; .Name(n) },
+        .Open => {
+            p.pos += 1
+            let inner = p.sequence()?
+            if !(p.token()? is .Close) { fail p.error("parenthese fermante attendue") }
+            p.pos += 1
+            inner
+        },
+        _ => fail p.error("indice de table attendu apres le point"),
+    }
+}
+
+/// Operands up to `)` or `;`.
+priv fn Parser.sequence(mut p: Parser) -> Expr fails { fault.Fault } {
+    let items: Vec<Expr> = []
+    // `EGA A B`: a word operator also works in front of its operands.
+    if p.token()? is .Op(op) && op is .Eq | .Ne | .And | .Or {
+        items.push(.Text(op.symbol()))
+        p.pos += 1
+    }
+    while !(p.token()? is .Close | .Semi) { items.push(p.operand()?) }
+    if items.is_empty() { fail p.error("expression vide") }
+    .Sequence(items)
+}
+
+/// True when an `=` comes before the end of the instruction.
+priv fn Parser.is_assignment(p: Parser) -> bool {
+    let i = p.pos
+    while i < p.tokens.len() {
+        match p.tokens[i].token {
+            .Assign => return true,
+            .Semi | .Bad(_) => return false,
+            _ => {},
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn Parser.assignment(mut p: Parser) -> Stmt fails { fault.Fault } {
+    let targets: Vec<Target> = []
+    while !(p.token()? is .Assign) {
+        match p.primary()? {
+            .Name(n) => targets.push(.Variable(n)),
+            .Index { table, key } => targets.push(.Entry { table: table.get(), key: key.get() }),
+            _ => fail p.error("nom d'objet attendu a gauche de '='"),
+        }
+    }
+    if targets.is_empty() { fail p.error("nom d'objet attendu a gauche de '='") }
+    p.pos += 1
+    let value = p.sequence()?
+    if !p.at_semi()? { fail p.error("parenthese fermante sans ouvrante") }
+    p.pos += 1
+    .Assign { targets, value }
+}
+
+/// `NAME*TYPE NAME/TYPE ... ;`
+priv fn Parser.params(mut p: Parser) -> Vec<Param> fails { fault.Fault } {
+    let out: Vec<Param> = []
+    while !p.at_semi()? {
+        let name = p.name("nom d'argument")?
+        let mark: Option<bool> = match p.token()? {
+            .Op(.Mul) => .Some(false),
+            .Op(.Div) => .Some(true),
+            _ => .None,
+        }
+        let type_name: Option<str> = .None
+        if mark is .Some(_) {
+            p.pos += 1
+            type_name = match p.token()? {
+                .Text(t) => { p.pos += 1; .Some(std.text.ascii_upper_str(t)) },
+                _ => .Some(p.name("type d'argument")?),
+            }
+        }
+        out.push(Param { name, type_name, optional: mark ?? false })
+    }
+    p.pos += 1
+    out
+}
+
+/// The target of `QUITTER` or `ITERER`: an enclosing block.
+priv fn Parser.jump(mut p: Parser, word: str) -> Option<str> fails { fault.Fault } {
+    let line = p.line()
+    let label = p.optional_label()?
+    let known = false
+    for o in p.open {
+        let name: Option<str> = match o.closer { .Loop(n) | .Proc(n) => .Some(n.clone()), _ => .None }
+        if name is .Some(n) && (label is .None || label is .Some(l) && l == n) { known = true }
+    }
+    if !known { fail fault.at(.Syntax, line, "$word ${label ?? ""} en dehors du bloc REPETER vise") }
+    label
+}
+
+priv fn Parser.optional_label(mut p: Parser) -> Option<str> fails { fault.Fault } {
+    let label: Option<str> = if p.at_semi()? { .None } else { .Some(p.name("nom de bloc")?) }
+    p.semi()?
+    label
+}
+
+priv fn Parser.results(mut p: Parser) -> Vec<Expr> fails { fault.Fault } {
+    let out: Vec<Expr> = []
+    while !p.at_semi()? { out.push(p.operand()?) }
+    p.pos += 1
+    out
+}
+
+/// Refuses `word`, which closes a block of the sought kind but not the
+/// innermost one: blocks must nest. Names both blocks when one is open.
+priv fn Parser.crossed(p: Parser, word: str, sought: Closer, line: u64, otherwise: str) -> fault.Fault {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let same = match (p.open[i].closer, sought) {
+            (.Branch, .Branch) => true,
+            (.Loop(a), .Loop(b)) => a == b,
+            (.Proc(_), .Proc(_)) => true,
+            _ => false,
+        }
+        if same && i + 1 < p.open.len() {
+            let inner = p.open[p.open.len() - 1].describe()
+            return fault.at(.Syntax, line, "$word ne peut pas fermer ${p.open[i].describe()} : $inner, ouvert a l'interieur, n'est pas ferme")
+        }
+    }
+    fault.at(.Syntax, line, otherwise)
+}
+
+/// The expression between a control keyword and its `;`.
+priv fn Parser.header(mut p: Parser) -> Expr fails { fault.Fault } {
+    let e = p.sequence()?
+    p.semi()?
+    e
+}
+
+/// Parses instructions until the word that closes the block opened on line `opened`.
+priv fn Parser.block(mut p: Parser, closer: Closer, opened: u64) -> Block fails { fault.Fault } {
+    p.enter()?
+    if !(closer is .Script) { p.open.push(Opened { closer: closer.clone(), line: opened }) }
+    let lines: Vec<Line> = []
+    loop {
+        if p.pos >= p.tokens.len() {
+            let what = match closer {
+                .Script => { p.depth -= 1; return Block { lines, stop: .Fin } },
+                .Branch => "FINSI manquant : le SI",
+                .Loop(label) => "FIN $label manquant : le REPETER",
+                .Proc(_) => "FINPROC manquant : le DEBPROC",
+            }
+            fail fault.at(.Syntax, opened, "$what de la ligne $opened n'est pas ferme")
+        }
+        let line = p.line()
+        if p.at_semi()? {
+            p.pos += 1
+            continue
+        }
+        if p.is_assignment() {
+            let stmt = p.assignment()?
+            lines.push(Line { line, stmt })
+            continue
+        }
+        let word: str = match p.token()? {
+            .Name(n) | .Text(n) => {
+                let folded = std.text.ascii_upper_str(n)
+                if folded == "SI" || folded.len() >= 3 { four(folded) } else { "" }
+            },
+            _ => "",
+        }
+        let start = p.pos
+        p.pos += 1
+        let stmt: Stmt = match word {
+            "SI" => {
+                let cond = p.header()?
+                let then = p.block(.Branch, line)?
+                match then.stop {
+                    .Sino => {
+                        let other = p.block(.Branch, line)?
+                        if other.stop is .Sino { fail fault.at(.Syntax, line, "deux SINON pour le meme SI") }
+                        .If { cond, then: then.lines.clone(), orelse: other.lines.clone() }
+                    },
+                    _ => .If { cond, then: then.lines.clone(), orelse: [] },
+                }
+            },
+            "SINO" | "FINS" => {
+                if !(closer is .Branch) {
+                    let said: str = if word == "SINO" { "SINON" } else { "FINSI" }
+                    fail p.crossed(said, .Branch, line, "$said sans SI correspondant")
+                }
+                p.semi()?
+                p.depth -= 1
+                let _ = p.open.try_pop()
+                return Block { lines, stop: if word == "SINO" { Stop.Sino } else { Stop.Finsi } }
+            },
+            "REPE" => {
+                let label = p.name("nom de bloc apres REPETER")?
+                let count: Option<Expr> = if p.at_semi()? { .None } else { .Some(p.sequence()?) }
+                p.semi()?
+                let body = p.block(.Loop(label.clone()), line)?
+                .Repeat { label, count, body: body.lines.clone() }
+            },
+            "QUIT" => .Quit(p.jump("QUITTER")?),
+            "ITER" => .Iterate(p.jump("ITERER")?),
+            "FIN" => {
+                match p.optional_label()? {
+                    .None => {
+                        if closer is .Script { p.depth -= 1; return Block { lines, stop: .Fin } }
+                        .End
+                    },
+                    .Some(label) => {
+                        let matches = match closer { .Loop(open) => open == label, _ => false }
+                        if !matches { fail p.crossed("FIN $label", .Loop(label.clone()), line, "FIN $label ne ferme aucun bloc REPETER ouvert") }
+                        p.depth -= 1
+                        let _ = p.open.try_pop()
+                        return Block { lines, stop: .Fin }
+                    },
+                }
+            },
+            "DEBP" => {
+                if !(closer is .Script) { fail fault.at(.Syntax, line, "DEBPROC a l'interieur d'un autre bloc") }
+                let name = p.name("nom de procedure apres DEBPROC")?
+                let params = p.params()?
+                let body = p.block(.Proc(name.clone()), line)?
+                let all: Vec<Line> = [Line { line, stmt: .Bind(params) }]
+                for l in body.lines { all.push(l.clone()) }
+                if body.stop is .Finproc(values) { all.push(Line { line: p.tokens[p.pos - 1].line, stmt: .Yield(values.clone()) }) }
+                p.procs.push(Procedure { name, body: all })
+                .Define(p.procs.len() - 1)
+            },
+            "FINP" => {
+                if !(closer is .Proc(_)) { fail p.crossed("FINPROC", .Proc(""), line, "FINPROC sans DEBPROC correspondant") }
+                let values = p.results()?
+                p.depth -= 1
+                let _ = p.open.try_pop()
+                return Block { lines, stop: .Finproc(values) }
+            },
+            "ARGU" => .Bind(p.params()?),
+            "RESP" => .Yield(p.results()?),
+            _ => {
+                p.pos = start
+                .Run(p.header()?)
+            },
+        }
+        lines.push(Line { line, stmt })
+    }
+}

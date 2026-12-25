@@ -1,0 +1,53 @@
+/// Business errors of a Gibiane run: what went wrong and on which source line.
+namespace fault
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Syntax
+    UnknownOperator
+    Type
+    Value
+    DivByZero
+    Singular
+    Unsupported
+    Limit
+    Io
+    User
+}
+
+/// `line` is 0 until the interpreter knows which instruction was running.
+pub struct Fault {
+    pub kind: Kind
+    pub line: u64
+    pub msg: str
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Syntax => "SYNTAXE",
+        .UnknownOperator => "OPERATEUR INCONNU",
+        .Type => "TYPE",
+        .Value => "VALEUR",
+        .DivByZero => "DIVISION PAR ZERO",
+        .Singular => "MATRICE SINGULIERE",
+        .Unsupported => "NON SUPPORTE",
+        .Limit => "LIMITE",
+        .Io => "ENTREE-SORTIE",
+        .User => "ERREUR UTILISATEUR",
+    }
+}
+
+pub fn of(kind: Kind, msg: str) -> Fault { Fault { kind, line: 0, msg: msg.clone() } }
+
+pub fn at(kind: Kind, line: u64, msg: str) -> Fault { Fault { kind, line, msg: msg.clone() } }
+
+/// Attaches `line` to a fault raised by code that did not know it.
+pub fn Fault.located(move f: Fault, line: u64) -> Fault {
+    if f.line == 0 { f.line = line }
+    f
+}
+
+pub fn Fault.render(f: Fault, path: str) -> str {
+    let place = if f.line == 0 { path.clone() } else { "$path:${f.line}" }
+    "***** ERREUR [${f.kind.label()}] $place : ${f.msg}\n"
+}

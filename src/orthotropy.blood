@@ -1,0 +1,80 @@
+/// Elasticity with three planes of symmetry: constants along the material axes,
+/// brought to the axes of the mesh.
+namespace fem
+
+/// Stress for strain in the axes of the mesh (6 x 6; xx, yy, zz, xy, xz, yz,
+/// engineering shears). In plane stress `d` is already condensed, and `through`
+/// gives the strain across the thickness for each in-plane stress.
+struct Orthotropic { d: Vec<f64>, through: Option<Vec<f64>> }
+
+/// Unit material axes, from the components `MATE` stores for `DIRECTION`.
+priv fn material_axes(m: Props) -> Vec<mesh.Vec3> fails { fault.Fault } {
+    if m.find("V1X") is .None { fail fault.of(.Value, "materiau ORTHOTROPE : axes absents, donner 'DIRECTION' dans MATE") }
+    let one = v3(m.need("V1X")?, m.need("V1Y")?, m.need("V1Z")?)
+    let two = v3(m.need("V2X")?, m.need("V2Y")?, m.need("V2Z")?)
+    [one, two, one.cross(two)]
+}
+
+/// Each strain of the material axes from those of the mesh (6 x 6). The
+/// transpose takes stresses the other way.
+priv fn strain_turn(axes: Vec<mesh.Vec3>) -> Vec<f64> {
+    let pairs: Vec<(u64, u64)> = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
+    Vec.from_fn(36) { k =>
+        let (p, q) = pairs[k / 6]
+        let (i, j) = pairs[k % 6]
+        let direct = axes[p].axis(i) * axes[q].axis(j)
+        if p == q { direct } else if i == j { 2.0 * direct } else { direct + axes[p].axis(j) * axes[q].axis(i) }
+    }
+}
+
+priv fn stable(yes: bool) fails { fault.Fault } {
+    if !yes { fail fault.of(.Value, "materiau ORTHOTROPE instable : les coefficients de Poisson sont incompatibles avec YG1, YG2, YG3") }
+}
+
+/// `NU12` is the contraction along 2 under a traction along 1, over `YG1`.
+fn orthotropic(space: Space, m: Props) -> Orthotropic fails { fault.Fault } {
+    let axes = material_axes(m)?
+    let e1 = m.positive("YG1")?
+    let e2 = m.positive("YG2")?
+    let nu12 = m.need("NU12")?
+    let g12 = m.positive("G12")?
+    let thin = space.is_thin()
+    stable(1.0 - nu12 * nu12 * e2 / e1 > 0.0)?
+    // Plane stress does not see the constants across the thickness: neutral
+    // ones condense to the same operator.
+    let complete = m.find("YG3") is .Some(_) && m.find("NU13") is .Some(_) && m.find("NU23") is .Some(_)
+    let across = !thin || complete
+    let e3 = if across { m.positive("YG3")? } else { e2 }
+    let nu13 = if across { m.need("NU13")? } else { 0.0 }
+    let nu23 = if across { m.need("NU23")? } else { 0.0 }
+    let s: Vec<f64> = [1.0 / e1, -nu12 / e1, -nu13 / e1, -nu12 / e1, 1.0 / e2, -nu23 / e2, -nu13 / e1, -nu23 / e2, 1.0 / e3]
+    // Inverse of the symmetric compliance, by cofactors.
+    let inverse: Vec<f64> = Vec.from_fn(9) { k =>
+        let i = k / 3
+        let j = k % 3
+        s[(i + 1) % 3 * 3 + (j + 1) % 3] * s[(i + 2) % 3 * 3 + (j + 2) % 3] - s[(i + 1) % 3 * 3 + (j + 2) % 3] * s[(i + 2) % 3 * 3 + (j + 1) % 3]
+    }
+    let determinant = s[0] * inverse[0] + s[1] * inverse[1] + s[2] * inverse[2]
+    // With the 2 x 2 minor above, a positive determinant means a positive energy.
+    stable(determinant * e1 * e2 * e3 > 1.0e-12)?
+    let local = zeros(6, 6)
+    for i in 0..3 { for j in 0..3 { local[i * 6 + j] = inverse[i * 3 + j] / determinant } }
+    local[21] = g12
+    // Only shears out of the plane need the other two moduli.
+    local[28] = if space.dim == 3 { m.positive("G13")? } else { g12 }
+    local[35] = if space.dim == 3 { m.positive("G23")? } else { g12 }
+    let t = strain_turn(axes)
+    let half = zeros(6, 6)
+    for i in 0..6 { for j in 0..6 { for k in 0..6 { half[i * 6 + j] += local[i * 6 + k] * t[k * 6 + j] } } }
+    let d = zeros(6, 6)
+    for i in 0..6 { for j in 0..6 { for k in 0..6 { d[i * 6 + j] += t[k * 6 + i] * half[k * 6 + j] } } }
+    if !thin { return Orthotropic { d, through: .None } }
+    let flat = Vec.from_fn(36) { k => if k / 6 == 2 || k % 6 == 2 { 0.0 } else { d[k] - d[k / 6 * 6 + 2] * d[12 + k % 6] / d[14] } }
+    if !complete { return Orthotropic { d: flat, through: .None } }
+    let x = axes[0].x
+    let y = axes[0].y
+    let a = -nu13 / e1
+    let b = -nu23 / e2
+    // Stresses along the material axes from those of the mesh.
+    Orthotropic { d: flat, through: .Some([a * x * x + b * y * y, a * y * y + b * x * x, 0.0, 2.0 * (a - b) * x * y]) }
+}

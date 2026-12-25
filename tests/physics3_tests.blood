@@ -1,0 +1,324 @@
+/// Sources, inertia, modes, thermal stresses and `PASAPAS` against closed forms.
+namespace physics3_tests
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+/// The kind of error that stops a script, or nothing.
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+/// Relative agreement; a zero is judged against the largest expected value.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() {
+        let scale = if want[i] == 0.0 { largest } else { want[i].abs() }
+        if !((got[i] - want[i]).abs() <= tol * scale) { return false }
+    }
+    true
+}
+
+/// A box 2 x 1 x 0.5, or its base in the plane, meshed with one shape.
+priv fn block(shape: str) -> str {
+    let space = if shape is "CUB8" | "CU20" | "PRI6" | "PR15" | "TET4" | "TE10" { 3u64 } else { 2 }
+    let flat = match shape { "CUB8" => "QUA4", "CU20" => "QUA8", "PRI6" => "TRI3", "PR15" => "TRI6", _ => shape.clone() }
+    if space == 2 { return "OPTI DIME 2 ELEM $flat MODE PLAN CONT; A = 0. 0.; B = 2. 0.; D0 = 0. 1.; S = (DROI 2 A B) TRAN 2 D0; V = S; " }
+    let base = "OPTI DIME 3 ELEM $flat; A = 0. 0. 0.; B = 2. 0. 0.; D0 = 0. 1. 0.; H = 0. 0. 0.5; "
+    if shape is "TET4" | "TE10" {
+        // Five tetrahedra fill the box.
+        let quadratic = if shape == "TE10" { "V = CHAN QUADRATIQUE V;" } else { "" }
+        return "$base OPTI ELEM SEG2; C = 2. 1. 0.; A2 = 0. 0. 0.5; B2 = 2. 0. 0.5; C2 = 2. 1. 0.5; D2 = 0. 1. 0.5; V = (MANU TET4 A B D0 A2) ET (MANU TET4 C D0 B C2) ET (MANU TET4 B2 A2 C2 B) ET (MANU TET4 D2 C2 A2 D0) ET (MANU TET4 B D0 A2 C2); $quadratic "
+    }
+    "$base S = (DROI 2 A B) TRAN 2 D0; V = S TRAN 1 H; "
+}
+
+const SHAPES: [str; 10] = ["TRI3", "QUA4", "TRI6", "QUA8", "TET4", "TE10", "PRI6", "PR15", "CUB8", "CU20"]
+
+priv fn thickness(shape: str) -> f64 { if shape is "TRI3" | "QUA4" | "TRI6" | "QUA8" { 1.0 } else { 0.5 } }
+
+test "a property given twice is refused" {
+    let model = "${block("QUA4")} M = MODE V MECANIQUE ELASTIQUE;"
+    assert failure("$model C = MATE M YOUN 1. NU 0.3;") == ""
+    for list in ["YOUN 1. YOUN 2.", "YOUN 1. NU 0.3 'YOUN' 1."] { assert failure("$model C = MATE M $list;") == "VALEUR" }
+}
+
+test "sources: totals and first moments on every shape" {
+    for shape in SHAPES {
+        let area = 2.0 * thickness(shape)
+        let got = numbers("${block(shape)} M = MODE V THERMIQUE; X = COOR 1 V; XX = PSCA X X (MOTS SCAL) (MOTS SCAL); MESS (MAXI (RESU (SOUR M 3. V))) (MAXI (RESU (SOUR M X))) (MAXI (RESU (SOUR M XX V))) (XTY (SOUR M X) X (MOTS Q) (MOTS SCAL));")
+        // Integrals of 3, x, x interpolated from x^2, and x^2.
+        assert got.len() == 4 && agree([got[0], got[1], got[3]], [3.0 * area, area, 4.0 / 3.0 * area], 1.0e-11)
+        if shape is "TRI6" | "QUA8" | "TE10" | "PR15" | "CU20" { assert agree([got[2]], [4.0 / 3.0 * area], 1.0e-11) }
+    }
+}
+
+test "sources and fluxes reach only the elements of the model" {
+    let model = "${block("QUA4")} M = MODE V THERMIQUE; E1 = V ELEM 1;"
+    assert agree(numbers("$model MESS (MAXI (RESU (SOUR M 3. E1)));"), [1.5], 1.0e-12)
+    assert failure("$model W = V PLUS (5. 0.); F = SOUR M 3. W;") == "VALEUR"
+    assert failure("$model F = SOUR (MODE V MECANIQUE) 3. V;") == "TYPE"
+    assert failure("$model F = FLUX M 3. (E1 CONT);") == "VALEUR"
+    assert failure("$model F = FLUX M 3. V;") == "VALEUR"
+    for shape in ["QUA4", "QUA8", "TRI6"] {
+        // 3 per unit length along y = 0, then x per unit length.
+        let got = numbers("${block(shape)} M = MODE V THERMIQUE; L = COTE 1 S; MESS (MAXI (RESU (FLUX M 3. L))) (MAXI (RESU (FLUX M (COOR 1 L) L)));")
+        assert agree(got, [6.0, 2.0], 1.0e-12)
+    }
+    for shape in ["CUB8", "CU20", "PRI6", "PR15"] {
+        assert agree(numbers("${block(shape)} M = MODE V THERMIQUE; MESS (MAXI (RESU (FLUX M 3. S))) (MAXI (RESU (FLUX M (COOR 1 S) S)));"), [6.0, 2.0], 1.0e-12)
+    }
+}
+
+test "conduction in 1D: a flux at one end, a wall exchange at the other" {
+    // T(1) = 20 + 6 / 2, then a slope of 6 / 10.
+    let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 4 A B; M = MODE L THERMIQUE; W = MODE (MANU POI1 B) THERMIQUE CONVECTION; C = (MATE M K 10.) ET (MATE W H 2.); T = RESO (COND (M ET W) C) ((FLUX M 6. A) ET (CONV (M ET W) C T 20.)); MESS (EXTR T 'T' B) (EXTR T 'T' A);")
+    assert agree(got, [23.0, 23.6], 1.0e-12)
+}
+
+test "convection takes a field, and refuses gaps and bad coefficients" {
+    let model = "${block("QUA8")} M = MODE V THERMIQUE; L = COTE 1 S; W = MODE L THERMIQUE CONVECTION; C = MATE W H 5.; "
+    // Integral of 5 (1 + x) over 0..2.
+    assert agree(numbers("$model E = (NOMC T (COOR 1 L)) + (MANU CHPO L 1 T 1.); F = CONV W C T E; MESS (MAXI (RESU F));"), [20.0], 1.0e-12)
+    assert failure("$model F = CONV W C T (MANU CHPO A 1 T 1.);") == "VALEUR"
+    for h in ["0.", "-1."] { assert failure("$model K = COND W (MATE W H $h);") == "VALEUR" }
+    assert failure("$model F = CONV M (MATE M K 1.) T 1.;") == "TYPE"
+    assert failure("$model G = GRAD W (MANU CHPO V 1 T 1.);") == "TYPE"
+    assert failure("$model W2 = MODE V THERMIQUE CONVECTION;") == "TYPE"
+    assert failure("$model W2 = MODE L MECANIQUE CONVECTION;") == "TYPE"
+}
+
+/// An object left by a script.
+priv fn object(src: str, name: str) -> Option<run.Value> {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        try {
+            let m = run.Machine.new()
+            m.run(syntax.parse(src)?)?
+            m.frames[0].vars.lookup(name)
+        } catch { _ => .None }
+    }
+}
+
+/// `x^T M x` where `x` is a power of the first coordinate, for each unknown.
+priv fn moment(src: str, power: f64) -> f64 {
+    let .Some(.Stiffness(k)) = object(src, "MS") else { return -1.0 }
+    let .Some(.Nodal(x)) = object(src, "X") else { return -1.0 }
+    let sum = 0.0
+    for b in k.blocks {
+        let n = b.nodes.len() * b.dofs.len()
+        let at: Map<u64, f64> = Map.new()
+        for i in 0..x.parts[0].nodes.len() { at.insert(x.parts[0].nodes[i], x.parts[0].values[i]) }
+        let v = Vec.from_fn(n) { i => (at.lookup(b.nodes[i / b.dofs.len()]) ?? 0.0).pow(power) }
+        for i in 0..n { for j in 0..n { if i % b.dofs.len() == j % b.dofs.len() { sum += v[i] * b.k[i * n + j] * v[j] } } }
+    }
+    sum
+}
+
+test "consistent masses and capacities on every shape" {
+    for shape in SHAPES {
+        let area = 2.0 * thickness(shape)
+        let dim = if thickness(shape) == 1.0 { 2.0 } else { 3.0 }
+        let mass = "${block(shape)} M = MODE V MECANIQUE ELASTIQUE; MS = MASS M (MATE M RHO 7.); X = COOR 1 V;"
+        assert agree([moment(mass, 0.0), moment(mass, 1.0)], [7.0 * dim * area, 7.0 * dim * area * 4.0 / 3.0], 1.0e-11)
+        // The mean of x^4 is 16 / 5; only quadratic shapes hold x^2.
+        if shape is "TRI6" | "QUA8" | "TE10" | "PR15" | "CU20" { assert agree([moment(mass, 2.0)], [7.0 * dim * area * 16.0 / 5.0], 1.0e-11) }
+        let heat = "${block(shape)} M = MODE V THERMIQUE; MS = CAPA M (MATE M RHO 7. 'C' 3.); X = COOR 1 V;"
+        assert agree([moment(heat, 1.0)], [21.0 * area * 4.0 / 3.0], 1.0e-11)
+    }
+}
+
+test "masses need a mechanical model and a positive density" {
+    let model = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2. 0.; L = DROI 4 A B; M = MODE L MECANIQUE "
+    for law in ["BARR", "POUT"] {
+        for rho in ["RHO 0.", "RHO -1.", ""] { assert failure("$model $law; X = MASS M (MATE M YOUN 1. SECT 1. INRZ 1. $rho);") == "VALEUR" }
+    }
+    assert failure("${block("QUA4")} M = MODE V THERMIQUE; X = MASS M (MATE M RHO 1.);") == "TYPE"
+    assert failure("${block("QUA4")} M = MODE V MECANIQUE; X = CAPA M (MATE M RHO 1. C 1.);") == "TYPE"
+    for c in ["RHO 1. C 0.", "RHO -1. C 1.", "RHO 1."] { assert failure("${block("QUA4")} M = MODE V THERMIQUE; X = CAPA M (MATE M $c);") == "VALEUR" }
+}
+
+const TWO_PI: f64 = 6.283_185_307_179_586
+
+test "one bar element: the discrete frequency is exact" {
+    // w^2 = 3 E / (rho L^2)
+    let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 1 A B; M = MODE L MECANIQUE BARR; C = MATE M YOUN 8. RHO 2. SECT 3.; T = VIBR SIMU 0. 1 ((RIGI M C) ET (BLOQ UX A)) (MASS M C); Z = T . MODES . 1; MESS (Z . FREQUENCE) (Z . MASSE_GENERALISEE) (Z . NUMERO_MODE) (EXTR (Z . DEFORMEE_MODALE) UX B) (EXTR (Z . DEFORMEE_MODALE) UX A);")
+    assert agree(got, [std.f64.sqrt(3.0) / TWO_PI, 4.0, 1.0, 1.0, 0.0], 1.0e-12)
+}
+
+test "torsion of a shaft" {
+    // G = 4, J = 3 and Ix = 2 + 1: w^2 = 3 G J / (rho Ix L^2)
+    let got = numbers("OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 0. 0. 2.; L = DROI 1 A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 10. NU 0.25 RHO 2. SECT 3. INRY 2. INRZ 1. TORS 3.; K = (RIGI M C) ET (BLOQ DEPL ROTA A) ET (BLOQ DEPL 'RX' 'RY' B); T = VIBR PROCHE (PROG 0.) (LECT 1) K (MASS M C) TBAS; MESS (T . MODES . 1 . FREQUENCE) (EXTR (T . MODES . 1 . DEFORMEE_MODALE) RZ B);")
+    assert agree(got, [std.f64.sqrt(1.5) / TWO_PI, 1.0], 1.0e-12)
+}
+
+const FREE_BEAM: str = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 3. 4.; L = DROI 20 A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 2.E11 NU 0.3 RHO 7800. SECT 1.E-2 INRZ 1.E-8; K = RIGI M C; MS = MASS M C; "
+
+test "a free skew beam: three rigid modes, then bending" {
+    let unit = std.f64.sqrt(2.0e11 * 1.0e-8 / (7800.0 * 1.0e-2)) / (TWO_PI * 25.0)
+    let first = 4.730_040_744_862_704
+    let second = 7.853_204_624_095_838
+    for shift in ["0.", "1."] {
+        let got = numbers("$FREE_BEAM T = VIBR PROCHE (PROG $shift) (LECT 5) K MS TBAS; Z = T . MODES; MESS (Z . 1 . FREQUENCE) (Z . 2 . FREQUENCE) (Z . 3 . FREQUENCE) (Z . 4 . FREQUENCE) (Z . 5 . FREQUENCE);")
+        assert got.len() == 5
+        for i in 0..3 { assert got[i] >= 0.0 && got[i] < 1.0e-3 }
+        assert agree(got.slice(3, 5), [first * first * unit, second * second * unit], 1.0e-3)
+    }
+}
+
+const SQUARE_CANTILEVER: str = "OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 2. 0. 0.; L = DROI 12 A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 2.E11 NU 0.3 RHO 7800. SECT 1.E-2 INRY 8.E-6 INRZ 8.E-6 TORS 1.E-5; K = (RIGI M C) ET (BLOQ DEPL ROTA A); MS = MASS M C; "
+
+test "repeated bending modes are all found, whatever the search" {
+    let want = numbers("$SQUARE_CANTILEVER T = VIBR PROCHE (PROG 0.) (LECT 8) K MS TBAS; REPE X 8; MESS (T . MODES . &X . FREQUENCE); FIN X;")
+    assert want.len() == 8 && agree([want[1], want[3]], [want[0], want[2]], 1.0e-8)
+    assert agree([want[0]], [3.516_015_269 / (TWO_PI * 4.0) * std.f64.sqrt(2.0e11 * 8.0e-6 / 78.0)], 1.0e-3)
+    // Both modes of the second pair are the closest to a frequency just above.
+    let near = numbers("$SQUARE_CANTILEVER T = VIBR SIMULTANE 130. 2 K MS; MESS (T . MODES . 1 . FREQUENCE) (T . MODES . 2 . FREQUENCE) (T . MODES . 1 . NUMERO_MODE) (T . MODES . 2 . NUMERO_MODE);")
+    assert agree(near, [want[2], want[3], 3.0, 4.0], 1.0e-8)
+    let between = numbers("$SQUARE_CANTILEVER T = VIBR INTERVALLE 100. 400. K MS; N = (DIME (T . MODES)) - 2; MESS N; REPE X N; MESS (T . MODES . &X . FREQUENCE); FIN X;")
+    let list = want.slice(2, 7)
+    assert between.len() == 6 && between[0] == 5.0 && agree(between.slice(1, 6), list, 1.0e-8)
+    assert numbers("$SQUARE_CANTILEVER T = VIBR INTERVALLE 30. 40. K MS; MESS (DIME (T . MODES));") == [2.0]
+    // Two searches that meet list each mode once.
+    assert numbers("$SQUARE_CANTILEVER T = VIBR PROCHE (PROG 0. 130.) (LECT 4 2) K MS TBAS; MESS (DIME (T . MODES));") == [6.0]
+}
+
+test "all the modes of a small problem" {
+    let small = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 3.; L = DROI 3 A B; M = MODE L MECANIQUE BARR; C = MATE M YOUN 1. RHO 1. SECT 1.; K = (RIGI M C) ET (BLOQ UX A); MS = MASS M C;"
+    // w^2 = 6 (1 - c) / (2 + c), c = cos((2 k - 1) pi / 6)
+    let want: Vec<f64> = []
+    for c in [std.f64.sqrt(3.0) / 2.0, 0.0, -std.f64.sqrt(3.0) / 2.0] { want.push((6.0 * (1.0 - c) / (2.0 + c)).sqrt() / TWO_PI) }
+    assert agree(numbers("$small T = VIBR PROCHE (PROG 0.) (LECT 3) K MS TBAS; Z = T . MODES; MESS (Z . 1 . FREQUENCE) (Z . 2 . FREQUENCE) (Z . 3 . FREQUENCE);"), want, 1.0e-12)
+    assert agree(numbers("$small T = VIBR PROCHE (PROG 1.) (LECT 1) K MS TBAS; MESS (T . MODES . 1 . FREQUENCE) (T . MODES . 1 . NUMERO_MODE);"), [want[2], 3.0], 1.0e-12)
+    assert failure("$small T = VIBR PROCHE (PROG 0.) (LECT 4) K MS TBAS;") == "VALEUR"
+}
+
+test "a fine mesh gives a frequency or an error, never a false rigid mode" {
+    for n in [100u64, 1000, 5000] {
+        let beam = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 4. 0.; L = DROI $n A B; M = MODE L MECANIQUE POUT; C = MATE M YOUN 2.1E11 RHO 7.8E3 SECT 1.E-2 INRZ 8.3333333333E-6; T = VIBR PROCHE (PROG 1.) (LECT 1) ((RIGI M C) ET (BLOQ UX UY A) ET (BLOQ UY B)) (MASS M C); MESS (T . MODES . 1 . FREQUENCE);"
+        let got = numbers(beam)
+        assert agree(got, [14.7052], 1.0e-3) || (n > 1000 && failure(beam) == "MATRICE SINGULIERE")
+    }
+}
+
+test "impossible modal problems are errors, never frequencies" {
+    let bar = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 3.; L = DROI 3 A B; M = MODE L MECANIQUE BARR; C = MATE M YOUN 1. RHO 1. SECT 1.; R = RIGI M C; K = R ET (BLOQ UX A); MS = MASS M C;"
+    for args in ["(PROG 0.) (LECT 0) K MS", "(PROG 0.) (LECT -1) K MS", "(PROG -1.) (LECT 1) K MS", "(PROG 0. 1.) (LECT 1) K MS", "(PROG) (LECT) K MS", "(PROG 0.) (LECT 1) K (-1. * MS)", "(PROG 0.) (LECT 1) (-1. * K) MS", "(PROG 0.) (LECT 1) K (0. * MS)", "(PROG 0.) (LECT 1) (R ET (BLOQ UX L)) MS"] {
+        assert failure("$bar T = VIBR PROCHE $args TBAS;") == "VALEUR"
+    }
+    assert failure("$bar T = VIBR PROCHE (PROG 0.) (LECT 1) K (BLOQ UX B) TBAS;") == "TYPE"
+    assert failure("$bar T = VIBR INTERVALLE 3. 2. K MS;") == "VALEUR"
+    assert failure("$bar T = VIBR BASSE 3 K MS;") == "NON SUPPORTE"
+    // Sideways, a plane bar has a mass and no stiffness: it drifts at 0 Hz.
+    let drift = numbers("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 3. 0.; L = DROI 3 A B; M = MODE L MECANIQUE BARR; C = MATE M YOUN 1. RHO 1. SECT 1.; T = VIBR PROCHE (PROG 0.) (LECT 1) ((RIGI M C) ET (BLOQ UX A)) (MASS M C) TBAS; MESS (T . MODES . 1 . FREQUENCE);")
+    assert drift.len() == 1 && drift[0].abs() < 1.0e-5
+}
+
+test "solids vibrate like the bar they fill" {
+    // nu = 0, so that a brick stretched along x is a bar.
+    let bar = std.f64.sqrt(2.0) / 2.0 / 8.0
+    for shape in ["QUA8", "CU20", "TRI6"] {
+        let held = if thickness(shape) == 1.0 { "UY" } else { "UY UZ" }
+        let from = if thickness(shape) == 1.0 { "V POIN DROI A D0" } else { "V POIN PLAN A D0 H" }
+        let modes = numbers("${block(shape)} M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 1. NU 0. RHO 2.; K = (RIGI M C) ET (BLOQ UX ($from)) ET (BLOQ $held V); T = VIBR PROCHE (PROG 0.) (LECT 1) K (MASS M C) TBAS; MESS (T . MODES . 1 . FREQUENCE);")
+        assert agree(modes, [bar], 1.0e-3)
+    }
+}
+
+test "heated solids: free expansion and full restraint" {
+    for shape in SHAPES {
+        let space = thickness(shape) != 1.0
+        for mode in ["CONT", "DEFO"] {
+            if space && mode == "DEFO" { continue }
+            let load = "${block(shape)} ${if space { "" } else { "OPTI MODE PLAN $mode;" }} M = MODE V MECANIQUE ELASTIQUE; C = MATE M YOUN 1000. NU 0.25 ALPH 1.E-3 TREF 20.; Q = THET M C (MANU CHPO V 1 T 70.); F = BSIG M C Q; "
+            let hold = if space { "(BLOQ DEPL A) ET (BLOQ UY UZ B) ET (BLOQ UZ (V POIN PROC D0))" } else { "(BLOQ DEPL A) ET (BLOQ UY B)" }
+            // Plane strain adds nu alpha dT in the plane.
+            let grown = if mode == "DEFO" { 0.05 * 1.25 } else { 0.05 }
+            let got = numbers("$load U = RESO ((RIGI M C) ET $hold) F; E = (SIGM M C U) - Q; MESS (EXTR U UX B) (EXTR U UY (V POIN PROC D0)) (MAXI E ABS AVEC (MOTS SMXX SMYY SMXY));")
+            assert got.len() == 3 && agree(got.slice(0, 2), [2.0 * grown, grown], 1.0e-9) && got[2] < 1.0e-9
+            let full = if space || mode == "DEFO" { 1000.0 * 0.05 / 0.5 } else { 1000.0 * 0.05 / 0.75 }
+            let across = if space || mode == "DEFO" { full } else { 0.0 }
+            assert agree(numbers("$load MESS (MINI (EXCO Q SMXX)) (MAXI (EXCO Q SMYY)) (MAXI (EXCO Q SMZZ)) (MAXI (EXCO Q SMXY) ABS);"), [full, full, across, 0.0], 1.0e-12)
+        }
+    }
+}
+
+test "BSIG of SIGM gives the loads back" {
+    for law in ["BARR", "POUT"] {
+        let got = numbers("OPTI DIME 3 ELEM SEG2; A = 0. 0. 0.; B = 1. 2. 2.; L = DROI 3 A B; M = MODE L MECANIQUE $law; C = MATE M YOUN 1.E6 NU 0.25 SECT 1. INRY 2. INRZ 3. TORS 4.; K = (RIGI M C) ET (BLOQ DEPL A) ET ${if law == "BARR" { "(BLOQ UY UZ L)" } else { "(BLOQ ROTA A)" }}; U = RESO K (FORC FX 9. B); F = BSIG M C (SIGM M C U); MESS (EXTR F FX B) (EXTR F FX A) (EXTR F FX (L POIN 2));")
+        assert agree(got, [9.0, -9.0, 0.0], 1.0e-8)
+    }
+    for shape in ["CU20", "PR15", "QUA8", "TRI3"] {
+        let fix = if thickness(shape) == 1.0 { "V POIN DROI A D0" } else { "V POIN PLAN A D0 H" }
+        let got = numbers("${block(shape)} M = MODE V MECANIQUE; C = MATE M YOUN 1000. NU 0.3; U = RESO ((RIGI M C) ET (BLOQ DEPL ($fix))) (FORC FY 9. B); F = BSIG M C (SIGM M C U); MESS (EXTR F FY B) (MAXI (RESU F) ABS AVEC (MOTS FX));")
+        assert got.len() == 2 && agree([got[0]], [9.0], 1.0e-9) && got[1] < 1.0e-9
+    }
+}
+
+test "thermal stresses: missing data" {
+    let model = "${block("QUA4")} M = MODE V MECANIQUE; C = MATE M YOUN 1. NU 0.3 ALPH 1.; "
+    assert failure("$model Q = THET M (MATE M YOUN 1. NU 0.3) (MANU CHPO V 1 T 1.);") == "VALEUR"
+    assert failure("$model Q = THET M C (MANU CHPO A 1 T 1.);") == "VALEUR"
+    assert failure("$model Q = THET M C (MANU CHPO V 1 UX 1.);") == "TYPE"
+    assert failure("$model F = BSIG M C;") == "TYPE"
+    assert failure("$model Q = THET M C (MANU CHPO V 1 T 1.); F = BSIG M C (EXCO Q SMXX);") == "TYPE"
+    assert failure("$model Q = THET M C (MANU CHPO V 1 T 1.); F = BSIG M C (CHAN NOEUD M Q);") == "TYPE"
+}
+
+test "models and fields join in any order" {
+    let two = "${block("QUA4")} V2 = V PLUS (5. 0.); M1 = MODE V MECANIQUE; M2 = MODE V2 MECANIQUE; C = (MATE M2 YOUN 2. NU 0.) ET (MATE M1 YOUN 1. NU 0.); E1 = EPSI (M1 ET M2) C (COOR 1 V);"
+    assert failure(two) == "VALEUR"
+    let got = numbers("${block("QUA4")} V2 = V PLUS (5. 0.); M1 = MODE V MECANIQUE; M2 = MODE V2 MECANIQUE; C1 = MATE M1 YOUN 1.; C2 = MATE M2 YOUN 2.; D = (C1 ET C2) - (C2 ET C1); S = (C1 ET C2) + (C2 ET C1); MESS (MAXI D ABS) (MAXI S) (MINI S);")
+    assert agree(got, [0.0, 4.0, 2.0], 0.0)
+    assert failure("${block("QUA4")} M1 = MODE V MECANIQUE; X = (MATE M1 YOUN 1.) + (MATE M1 NU 0.);") == "TYPE"
+    assert numbers("${block("QUA4")} F = CHAR MECA (FORC FX 1. A) (EVOL MANU T (PROG 0. 1.) F (PROG 0. 1.)); SI ((TYPE (F ET F)) EGA 'CHARGEME'); MESS 1; FINSI;") == [1.0]
+}
+
+test "an interval that ends on a frequency never traps" {
+    // One element held at one end: a single mode, w^2 = 3.
+    let one = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; M = MODE L MECANIQUE BARR; E = MATE M YOUN 1. RHO 1. SECT 1.; K = (RIGI M E) ET (BLOQ UX A); "
+    let count = "MESS ((DIME (T . MODES)) - 2);"
+    // The bound is 7.5e-10 below the frequency: the mode is outside or on the edge.
+    let reported = numbers("$one T = VIBR 'INTERVALLE' 0. 0.2756644475041477 K (MASS M E); $count")
+    assert reported.len() == 1 && (reported[0] == 0.0 || reported[0] == 1.0)
+    let f = std.f64.sqrt(3.0) / TWO_PI
+    for gap in [1.0e-6f64, 1.0e-8, 2.0e-9, 1.0e-9, 7.5e-10, 5.0e-10, 2.0e-10, 1.0e-12, 0.0] {
+        for side in [1.0f64, -1.0] {
+            let edge = f * (1.0 + side * gap)
+            let below = numbers("$one T = VIBR INTERVALLE 0. $edge K (MASS M E); $count")
+            let above = numbers("$one T = VIBR INTERVALLE $edge 1. K (MASS M E); $count")
+            assert below.len() == 1 && above.len() == 1
+            if gap >= 2.0e-9 { assert below[0] == (if side > 0.0 { 1.0 } else { 0.0 }) && above[0] == 1.0 - below[0] }
+        }
+    }
+    // Rank and value of a mode taken by its edge, between others.
+    let three = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 3.; L = DROI 3 A B; M = MODE L MECANIQUE BARR; E = MATE M YOUN 1. RHO 1. SECT 1.; K = (RIGI M E) ET (BLOQ UX A);"
+    assert agree(numbers("$three T = VIBR INTERVALLE 0.2 ${f * (1.0 + 1.0e-8)} K (MASS M E); $count MESS (T . MODES . 1 . FREQUENCE) (T . MODES . 1 . NUMERO_MODE);"), [1.0, f, 2.0], 1.0e-9)
+}
+
+test "a flux refuses folded parents and nodes inside a line" {
+    let line = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 4 A B; M = MODE L THERMIQUE; N = L POIN PROC (POIN 0.5);"
+    assert agree(numbers("$line MESS (MAXI (FLUX M 3. (A ET B)));"), [3.0], 1.0e-12)
+    assert failure("$line F = FLUX M 3. N;") == "VALEUR"
+    assert failure("$line F = FLUX M 3. L;") != ""
+    let folded = "OPTI DIME 2 ELEM QUA4 MODE PLAN; A = 0. 0.; B = 1. 0.; C = 0. 1.; D0 = 1. 1.; S = MANU QUA4 A B C D0; M = MODE S THERMIQUE;"
+    assert failure("$folded F = FLUX M 3. (MANU SEG2 A B);") == "VALEUR"
+    assert failure("${folded.replace("A B C D0", "A B D0 C")} F = FLUX M 3. (MANU SEG2 A B);") == ""
+}

@@ -1,0 +1,31 @@
+* COQ4 square plate twisted by one corner force.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'QUA4';
+P1 = 0. 0. 0.;
+P2 = 5.E-1 0. 0.;
+P3 = 5.E-1 5.E-1 0.;
+P4 = 0. 5.E-1 0.;
+BAS = DROI 8 P1 P2;
+DRT = DROI 8 P2 P3;
+HAU = DROI 8 P3 P4;
+GAU = DROI 8 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'COQ4';
+MA1 = MATE MO1 'YOUN' 7.E10 'NU' 3.3E-1 'EPAI' 5.E-3;
+RI1 = RIGI MO1 MA1;
+* Three corners held, load on the fourth: uniform twisting moment
+CL1 = BLOQ P1 'UX' 'UY' 'UZ';
+CL2 = BLOQ P2 'UY' 'UZ';
+CL3 = BLOQ P4 'UZ';
+F1 = FORC 'FZ' 5. P3;
+U1 = RESO (RI1 ET CL1 ET CL2 ET CL3) F1;
+PC = POIN SU 'PROC' (2.5E-1 2.5E-1 0.);
+W3 = EXTR U1 'UZ' P3;
+WC = EXTR U1 'UZ' PC;
+RX = EXTR U1 'RX' P3;
+RY = EXTR U1 'RY' P3;
+MESS 'RESULT_UZ_CORNER' W3;
+MESS 'RESULT_UZ_CENTRE' WC;
+MESS 'RESULT_RX_CORNER' RX;
+MESS 'RESULT_RY_CORNER' RY;
+FIN;

@@ -1,0 +1,30 @@
+* Solid cylinder through the axis, uniaxial tension.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'AXIS';
+P1 = 0. 0.;
+P2 = 4.E-2 0.;
+P3 = 4.E-2 1.E-1;
+P4 = 0. 1.E-1;
+BAS = DROI 4 P1 P2;
+DRT = DROI 5 P2 P3;
+HAU = DROI 4 P3 P4;
+GAU = DROI 5 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE';
+MA1 = MATE MO1 'YOUN' 7.E10 'NU' 3.3E-1;
+RI1 = RIGI MO1 MA1;
+CLZ = BLOQ 'UZ' BAS;
+CLR = BLOQ 'UR' GAU;
+* Negative pressure pulls on the top face
+FT = PRES 'MASS' MO1 -8.E7 HAU;
+U1 = RESO (RI1 ET CLZ ET CLR) FT;
+UR = EXTR U1 'UR' P3;
+UZ = EXTR U1 'UZ' P3;
+UA = EXTR U1 'UR' P4;
+RE = REAC CLZ U1;
+FZ = MAXI (RESU RE) 'AVEC' (MOTS 'FZ');
+MESS 'RESULT_UR_OUTER' UR;
+MESS 'RESULT_UZ_TOP' UZ;
+MESS 'RESULT_UR_AXIS' UA;
+MESS 'RESULT_REAC_Z' FZ;
+FIN;

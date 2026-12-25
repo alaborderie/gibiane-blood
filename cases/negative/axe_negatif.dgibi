@@ -1,0 +1,7 @@
+* Un element qui traverse l'axe de revolution est refuse.
+* ERREUR VALEUR 6
+OPTI DIME 2 ELEM QUA4 MODE AXIS ;
+S = (DROI 2 (-1. 0.) (1. 0.)) TRAN 1 (0. 1.) ;
+MO = MODE S MECANIQUE ELASTIQUE ;
+K = RIGI MO (MATE MO YOUN 1. NU 0.) ;
+FIN ;

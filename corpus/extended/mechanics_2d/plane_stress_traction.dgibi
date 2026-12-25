@@ -1,0 +1,46 @@
+* Plane stress uniaxial tension, QUA4.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'CONT';
+P1 = 0. 0.;
+P2 = 2. 0.;
+P3 = 2. 1.;
+P4 = 0. 1.;
+BAS = DROI 4 P1 P2;
+DRT = DROI 2 P2 P3;
+HAU = DROI 4 P3 P4;
+GAU = DROI 2 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE';
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 3.E-1;
+RI1 = RIGI MO1 MA1;
+CLX = BLOQ 'UX' GAU;
+CLY = BLOQ 'UY' BAS;
+* Consistent nodal forces of a uniform end traction, one FORC per
+* node so that the resultant does not depend on how FORC treats a mesh
+PF = POIN DRT 'PROC' (2. 5.E-1);
+F1 = FORC 'FX' 2.5E6 P2;
+F2 = FORC 'FX' 5.E6 PF;
+F3 = FORC 'FX' 2.5E6 P3;
+FT = F1 ET F2 ET F3;
+U1 = RESO (RI1 ET CLX ET CLY) FT;
+UXL = EXTR U1 'UX' P3;
+UYH = EXTR U1 'UY' P3;
+SG = SIGM MO1 MA1 U1;
+SXX = MAXI (EXCO SG 'SMXX');
+SXN = MINI (EXCO SG 'SMXX');
+SZZ = MAXI (EXCO SG 'SMZZ');
+VM = MAXI (VMIS MO1 SG MA1);
+RE1 = REAC CLX U1;
+PG = POIN GAU 'PROC' (0. 5.E-1);
+R1 = EXTR RE1 'FX' P1;
+R2 = EXTR RE1 'FX' PG;
+R3 = EXTR RE1 'FX' P4;
+RX = R1 + R2 + R3;
+MESS 'RESULT_UX_END' UXL;
+MESS 'RESULT_UY_TOP' UYH;
+MESS 'RESULT_SMXX_MAX' SXX;
+MESS 'RESULT_SMXX_MIN' SXN;
+MESS 'RESULT_SMZZ' SZZ;
+MESS 'RESULT_VMIS' VM;
+MESS 'RESULT_REAC_X' RX;
+FIN;

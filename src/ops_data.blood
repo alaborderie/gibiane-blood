@@ -1,0 +1,821 @@
+/// Directives, numbers, lists, tables, strings and field extraction.
+namespace run
+
+fn write(text: str) needs { std.sys.Stdio } fails { fault.Fault } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail fault.of(.Io, "ecriture impossible sur la sortie standard") }
+}
+
+/// Short form used by `MESS`, `CHAI` and error messages.
+pub fn Value.brief(v: Value) -> str {
+    match v {
+        .Int(n) => "$n",
+        .Real(x) => format.real(x.x),
+        .Word(w) => w.clone(),
+        .Bool(b) => if b { "VRAI" } else { "FAUX" },
+        .Point(p) => "POINT ${p + 1}",
+        _ => v.type_name(),
+    }
+}
+
+pub fn Machine.directive(mut m: Machine, op: Operator, mut a: Args) needs { std.sys.Stdio, std.sys.Fs } fails { fault.Fault } {
+    match op {
+        .Opti => m.options(mut a)?,
+        .Dens => {
+            let d = a.real()?
+            if !(d > 0.0) { fail a.error(.Value, "densite strictement positive attendue (valeur : $d)") }
+            m.settings.density = d
+        },
+        .Titr => {
+            m.title = joined_text(a.items)
+            a.items.clear()
+        },
+        .Mess => {
+            write(" ${joined_text(a.items)}\n")?
+            a.items.clear()
+        },
+        .List => {
+            // `'RESU'` before an object summarises what follows.
+            let summary = a.items.len() > 1 && match a.items[0] {
+                .Word(w) => std.text.ascii_upper_str(w).trim() is "RESU" | "RESUME",
+                _ => false,
+            }
+            if summary { let _ = a.items.try_remove(0) }
+            while !a.items.is_empty() {
+                let v = a.any()?
+                write(if summary { m.summary(v) } else { m.listing(v) })?
+            }
+        },
+        .Erre => {
+            // Test scripts end with `ERRE 0;` when all went well.
+            if a.items.len() == 1 && a.items[0] is .Int(0) {
+                a.items.clear()
+                return
+            }
+            let numbered = !a.items.is_empty() && a.items[0] is .Int(_)
+            let msg = joined_text(a.items)
+            fail fault.of(.User, if msg.is_empty() { "erreur declenchee par ERRE" } else if numbered { "erreur $msg" } else { msg })
+        },
+        .Graphic => {
+            if !m.svg {
+                std.sys.Stdio.eprintln("note : ${a.op} ignore, pas de sortie graphique sans OPTI 'TRAC' 'SVG'")
+                a.items.clear()
+            } else if a.op == "DESS" {
+                m.draw_curves(mut a)?
+            } else {
+                m.draw_mesh(mut a)?
+            }
+        },
+        // TEMP and SAUT only time or paginate the listing.
+        _ => a.items.clear(),
+    }
+}
+
+priv fn joined_text(items: Vec<Value>) -> str {
+    let words: Vec<str> = []
+    for v in items { words.push(v.brief()) }
+    std.text.join(words, " ")
+}
+
+priv fn Machine.options(mut m: Machine, mut a: Args) fails { fault.Fault } {
+    let turning = false
+    while a.opt_option() is .Some(word) {
+        match word {
+            "DIME" => {
+                let d = a.int()?
+                if d < 1 || d > 3 { fail a.error(.Value, "DIME doit valoir 1, 2 ou 3 (valeur : $d)") }
+                m.settings.dim = d.to_u64()
+                // A revolution lives in the plane only.
+                if d != 2 && m.settings.plane == .Axis { m.settings.plane = .Strain }
+            },
+            "ELEM" => {
+                let name = a.word()?
+                let .Some(shape) = mesh.Shape.parse(syntax.four(std.text.ascii_upper_str(name))) else { fail a.error(.Unsupported, "type d'element '$name'") }
+                m.settings.shape = .Some(shape)
+            },
+            "MODE" => {
+                match a.opt_option() ?? "" {
+                    "PLAN" => {
+                        m.settings.plane = .Strain
+                        if a.flag("CONT") { m.settings.plane = .Stress } else if a.flag("GENE") {
+                            fail a.error(.Unsupported, "deformations planes generalisees (MODE PLAN GENE)")
+                        } else {
+                            let _ = a.flag("DEFO")
+                        }
+                    },
+                    "AXIS" => {
+                        turning = true
+                        m.settings.plane = .Axis
+                    },
+                    "TRID" | "UNID" => if m.settings.plane == .Axis { m.settings.plane = .Strain },
+                    other => fail a.error(.Unsupported, "mode de calcul '$other'"),
+                }
+            },
+            "DENS" => m.settings.density = a.real()?,
+            "ERRE" => match a.opt_option() ?? "" {
+                "FATA" | "NORM" | "CONT" => m.settings.keep_going = false,
+                "IGNO" => m.settings.keep_going = true,
+                other => fail a.error(.Value, "mode d'erreur '$other' (attendus : FATAL, NORMAL, CONTROLE, IGNORE)"),
+            },
+            // The listing never echoes the input, whatever the level.
+            "ECHO" => {
+                let _ = a.int()?
+            },
+            // `'SVG'` writes drawings under `--out-dir`; `'PSC'`, `'X'`,
+            // `'OPEN'` and `'NONE'` draw nothing.
+            "TRAC" => m.svg = match a.any()? { .Word(w) => std.text.ascii_upper_str(w) == "SVG", _ => false },
+            "SORT" => m.out_name = a.word()?,
+            "SAUV" => m.sauv_file = persisted_name(mut a)?,
+            "REST" => m.rest_file = persisted_name(mut a)?,
+            // Graphics settings have one value and no effect here.
+            "ISOV" | "EPTR" | "FTRA" | "POTR" | "LANG" => {
+                let _ = a.any()?
+            },
+            other => fail a.error(.Unsupported, "option '$other'"),
+        }
+    }
+    if turning && m.settings.dim != 2 { fail a.error(.Value, "MODE AXIS demande DIME 2 (dimension courante : ${m.settings.dim})") }
+}
+
+/// The file of `OPTI 'SAUV'` or `OPTI 'REST'`, with `'FORM'` before or after it.
+priv fn persisted_name(mut a: Args) -> str fails { fault.Fault } {
+    let name = a.word()?
+    let asked = format_word(name)?
+    if asked { name = a.word()? }
+    let again = match a.items.get_view(0) { .Some(.Word(w)) => format_word(w)?, _ => false }
+    if again { let _ = a.items.try_remove(0) }
+    name
+}
+
+const LINE: u64 = 5
+
+priv fn columns(values: Vec<str>) -> str {
+    let out = ""
+    for i in 0..values.len() {
+        if i % LINE == 0 { out.push(if i == 0 { "  " } else { "\n  " }) }
+        out.push(values[i])
+        out.push("  ")
+    }
+    "$out\n"
+}
+
+priv fn Machine.listing(m: Machine, v: Value) -> str {
+    let out = " ${v.type_name()}"
+    match v {
+        .Int(_) | .Real(_) | .Word(_) | .Bool(_) => out.push(" : ${v.brief()}\n"),
+        .Point(p) => {
+            let at = m.geo.at(p)
+            out.push(" ${m.geo.rep(p) + 1} : ${format.real(at.x)} ${format.real(at.y)} ${format.real(at.z)}\n")
+        },
+        .Reals(xs) => out.push(" de ${xs.len()} valeurs\n${columns(xs.values.map { x => format.real(x) })}"),
+        .Ints(xs) => out.push(" de ${xs.len()} valeurs\n${columns(xs.map { x => "$x" })}"),
+        .Words(xs) => out.push(" de ${xs.len()} mots\n${columns(xs)}"),
+        .Mesh(q) => {
+            out.push(" : ${q.count()} elements, ${q.nodes(m.geo).len()} noeuds\n")
+            for p in q.parts {
+                let size = p.shape.size()
+                for e in 0..p.count() {
+                    out.push("  ${p.shape.name()} ${e + 1} :")
+                    for k in 0..size { out.push(" ${m.geo.rep(p.conn[e * size + k]) + 1}") }
+                    out.push("\n")
+                }
+            }
+        },
+        .Nodal(f) => {
+            out.push("\n")
+            for p in f.parts {
+                for i in 0..p.nodes.len() { out.push("  ${p.comp} noeud ${m.geo.rep(p.nodes[i]) + 1} : ${format.real(p.values[i])}\n") }
+            }
+        },
+        .Element(f) => {
+            out.push("\n")
+            for z in f.zones {
+                for e in 0..z.part.count() {
+                    for p in 0..z.points {
+                        out.push("  ${z.part.shape.name()} ${e + 1} point ${p + 1} :")
+                        for c in 0..z.comps.len() { out.push(" ${z.comps[c]}=${format.real(z.value(e, p, c))}") }
+                        out.push("\n")
+                    }
+                }
+            }
+        },
+        .Model(q) => out.push(" de ${q.zones.len()} zones\n"),
+        .Evolution(e) => {
+            out.push(" de ${e.curves.len()} courbe(s)\n")
+            for c in e.curves {
+                for i in 0..c.xs.len() { out.push("  ${c.x_name} ${format.real(c.xs.values[i])}  ${c.y_name} ${format.real(c.ys.values[i])}\n") }
+            }
+        },
+        .Loads(c) => {
+            out.push(" de ${c.items.len()} chargement(s)\n")
+            for l in c.items { out.push("  ${l.kind} sur ${l.history.xs.len()} instants\n") }
+        },
+        .Deformed(layers) => out.push(" de ${layers.len()} maillage(s)\n"),
+        .Vectors(sets) => for s in sets { out.push(" ${std.text.join(s.comps, " ")} : ${s.nodes.len()} vecteurs, echelle ${format.real(s.scale)}, couleur ${s.color}\n") },
+        .Stiffness(k) => out.push(" : ${k.blocks.len()} matrices elementaires, ${k.constraints.len()} blocages, ${k.relations.len()} relations\n"),
+        .Table(t) => {
+            out.push(" de ${m.tables[t].len()} indices\n")
+            for k in m.tables[t].keys_view() {
+                let shown = match m.tables[t].get_view(k) { .Some(x) => x.brief(), .None => "" }
+                out.push("  . ${k.value().brief()} = $shown\n")
+            }
+        },
+    }
+    out
+}
+
+/// Count and range of one list of values.
+priv fn spread(values: Vec<f64>) -> str {
+    if values.is_empty() { return "0 valeurs" }
+    let low = values[0]
+    let high = low
+    for v in values {
+        low = low.min(v)
+        high = high.max(v)
+    }
+    "${values.len()} valeurs, min ${format.real(low)}, max ${format.real(high)}"
+}
+
+/// `LIST 'RESU'`: the type of an object and what it counts, never its rows.
+priv fn Machine.summary(m: Machine, v: Value) -> str {
+    let out = " ${v.type_name()}"
+    match v {
+        .Mesh(q) => {
+            out.push(" : ${q.count()} elements, ${q.nodes(m.geo).len()} noeuds\n")
+            for p in q.parts { out.push("  ${p.shape.name()} : ${p.count()} elements\n") }
+        },
+        .Nodal(f) => {
+            out.push(" : ${f.parts.len()} composante(s)\n")
+            for p in f.parts { out.push("  ${p.comp} : ${spread(p.values)}\n") }
+        },
+        .Element(f) => {
+            out.push(" : ${f.zones.len()} zone(s)\n")
+            for z in f.zones {
+                let width = z.comps.len()
+                for c in 0..width {
+                    let values = Vec.from_fn(z.data.len() / width) { i => z.data[i * width + c] }
+                    out.push("  ${z.part.shape.name()} ${z.comps[c]} : ${spread(values)}\n")
+                }
+            }
+        },
+        .Reals(xs) => out.push(" : ${spread(xs.values)}\n"),
+        .Ints(xs) => out.push(" : ${spread(xs.map { x => x.to_f64() })}\n"),
+        .Words(xs) => out.push(" : ${xs.len()} mots\n"),
+        .Table(t) => out.push(" : ${m.tables[t].len()} indices\n"),
+        .Evolution(e) => out.push(" : ${e.curves.len()} courbe(s)\n"),
+        // These are listed in one line or so already.
+        _ => return m.listing(v),
+    }
+    out
+}
+
+pub fn Key.value(k: Key) -> Value {
+    match k {
+        .Int(n) => .Int(n),
+        .Real(bits) => .Real(algebra.Number.computed(std.f64.from_bits(bits))),
+        .Word(w) => .Word(w.clone()),
+        .Bool(b) => .Bool(b),
+        .Point(p) => .Point(p),
+    }
+}
+
+/// Applies `f` to a number, a LISTREEL or a CHPOINT.
+priv fn function(op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    let v = a.any()?
+    match op {
+        .Non => {
+            let .Bool(b) = v else { fail a.error(.Type, "LOGIQUE attendu, pas ${v.type_name()}") }
+            return .Bool(!b)
+        },
+        .Enti => {
+            if v is .Int(_) { return v }
+            let .Real(n) = v else { fail a.error(.Type, "nombre attendu, pas ${v.type_name()}") }
+            let x = n.x
+            if x.abs() >= 9.0e18 { fail a.error(.Value, "$x depasse la capacite entiere") }
+            return .Int((if a.flag("PROC") { x.round() } else { x.trunc() }).to_i64())
+        },
+        .Abs => if v is .Int(n) { return .Int(magnitude(n, a)?) },
+        .Atg => if a.opt_number() is .Some(x) {
+            let .Some(y) = v.known() else { fail a.error(.Type, "nombre attendu, pas ${v.type_name()}") }
+            // The angle turns by what is unknown over the distance to the origin.
+            let (off, far) = (x.gap() + y.gap(), std.f64.max(x.x.abs(), y.x.abs()))
+            return .Real(algebra.Number.within(y.x.atan2(x.x) * DEGREES, 1.0e-13 + if off == 0.0 { 0.0 } else if off < 0.5 * far { 2.0 * DEGREES * off / far } else { 360.0 }))
+        },
+        _ => {},
+    }
+    match v {
+        .Int(_) | .Real(_) => {
+            let .Some(x) = v.known() else { fail a.error(.Type, "nombre attendu") }
+            .Real(image(op, x, a)?)
+        },
+        .Reals(xs) => {
+            let out = algebra.Reals.new()
+            for i in 0..xs.len() { out.push(image(op, xs.at(i), a)?) }
+            .Reals(out)
+        },
+        .Nodal(f) => {
+            let out = f.clone()
+            for p in mut out.parts {
+                if op == .Abs {
+                    p.unsign()?
+                    continue
+                }
+                for x in p.values { let _ = scalar(op, x, a)? }
+                p.map(0.0, { _ => 0.0 }, { x =>
+                    let y = scalar(op, x, a) catch { fault.Fault { .. } => return .None }
+                    .Some(y)
+                })
+            }
+            .Nodal(out)
+        },
+        _ => fail a.error(.Type, "nombre, LISTREEL ou CHPOINT attendu, pas ${v.type_name()}"),
+    }
+}
+
+/// Gibiane angles are in degrees.
+const DEGREES: f64 = 57.295_779_513_082_32
+
+/// Sine of an angle in degrees, exact at multiples of 90.
+fn sine(degrees: f64) -> f64 {
+    let d = degrees.rem_euclid(360.0)
+    if d == 0.0 || d == 180.0 { 0.0 } else if d == 90.0 { 1.0 } else if d == 270.0 { -1.0 } else { (d / DEGREES).sin() }
+}
+
+priv fn scalar(op: Operator, x: f64, a: Args) -> f64 fails { fault.Fault } {
+    let y = match op {
+        .Abs => x.abs(),
+        .Sin => sine(x),
+        .Cos => sine(x + 90.0),
+        .Tan => {
+            if sine(x + 90.0) == 0.0 { fail a.error(.Value, "tangente infinie pour $x degres") }
+            sine(x) / sine(x + 90.0)
+        },
+        .Atg => x.atan() * DEGREES,
+        .Exp => x.exp(),
+        .Log => {
+            if !(x > 0.0) { fail a.error(.Value, "logarithme d'un nombre negatif ou nul ($x)") }
+            x.ln()
+        },
+        _ => x,
+    }
+    if !y.is_finite() { fail a.error(.Value, "resultat non fini pour l'argument $x") }
+    y
+}
+
+/// `scalar` on a number of the script, with the error of the result.
+priv fn image(op: Operator, n: algebra.Number, a: Args) -> algebra.Number fails { fault.Fault } {
+    let y = scalar(op, n.x, a)?
+    if op == .Abs { return algebra.Number { x: y, error: n.error, written: n.written } }
+    // Angles are turned into radians, and a cosine may leave nothing but that.
+    let size = if op is .Sin | .Cos | .Tan { std.f64.max(1.0, n.x.abs() / DEGREES) * std.f64.max(1.0, y * y) } else { y.abs() }
+    let doubt = 8.0 * std.f64.EPSILON * size
+    let near = n.gap()
+    if near > 0.0 {
+        let most = 0.0
+        for z in [n.x - near, n.x + near] {
+            let there = scalar(op, z, a) catch { fault.Fault { .. } => return algebra.Number.within(y, std.f64.INFINITY) }
+            most = std.f64.max(most, (there - y).abs())
+        }
+        doubt += 2.0 * most
+    }
+    algebra.Number.within(y, doubt)
+}
+
+/// `x1 x2 PAS dx x3 ...`, with an optional `NPAS n` after the step.
+priv fn progression(mut a: Args) -> algebra.Reals fails { fault.Fault } {
+    let out = algebra.Reals.new()
+    while !a.items.is_empty() {
+        let v = a.any()?
+        if v.known() is .Some(x) {
+            check_room(out.len(), 1)?
+            out.push(x)
+            continue
+        }
+        if v is .Reals(xs) {
+            check_room(out.len(), xs.len())?
+            out.append(xs)
+            continue
+        }
+        let step_word = match v { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == "PAS", _ => false }
+        if !step_word { fail a.error(.Type, "nombre attendu, pas ${v.type_name()} ${v.brief()}") }
+        if out.len() == 0 { fail a.error(.Value, "valeur de depart attendue avant PAS") }
+        let by = a.number()?
+        let from = out.at(out.len() - 1)
+        let (step, start) = (by.x, from.x)
+        let count: f64 = if a.next_flag("NPAS") { a.positive()?.to_f64() } else {
+            let stop = a.real()?
+            if step == 0.0 || (stop - start) / step < 0.0 { fail a.error(.Value, "PAS $step ne mene pas de $start a $stop") }
+            // The tolerance keeps a last value that rounding left just short.
+            ((stop - start) / step + 1.0e-9).floor()
+        }
+        if out.len().to_f64() + count > MAX_LIST.to_f64() { fail a.error(.Limit, "liste de plus de $MAX_LIST valeurs") }
+        if out.count_on(by, count.to_u64()) { continue }
+        for i in 1..=count.to_u64() {
+            let far = by.times(algebra.Number.of(i.to_f64()), step * i.to_f64())
+            out.push(from.plus(far, start + far.x))
+        }
+    }
+    out
+}
+
+/// `|a - b|`, which always fits in a `u64`.
+priv fn distance(a: i64, b: i64) -> u64 {
+    if a > b { a.to_u64().wrapping_sub(b.to_u64()) } else { b.to_u64().wrapping_sub(a.to_u64()) }
+}
+
+/// Absolute value; the smallest integer has none.
+priv fn magnitude(n: i64, a: Args) -> i64 fails { fault.Fault } {
+    if n == std.i64.MIN { fail a.error(.Value, "depassement de capacite entiere : valeur absolue de $n") }
+    n.abs()
+}
+
+/// `progression` on integers, which a passage through reals would round.
+priv fn integer_progression(mut a: Args) -> Vec<i64> fails { fault.Fault, std.Overflow } {
+    let out: Vec<i64> = []
+    while !a.items.is_empty() {
+        let v = a.any()?
+        if v is .Int(n) {
+            check_room(out.len(), 1)?
+            out.push(n)
+            continue
+        }
+        if v is .Ints(xs) {
+            check_room(out.len(), xs.len())?
+            out.append_copy(xs)
+            continue
+        }
+        let step_word = match v { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == "PAS", _ => false }
+        if !step_word { fail a.error(.Type, "ENTIER attendu, pas ${v.type_name()} ${v.brief()}") }
+        if out.is_empty() { fail a.error(.Value, "valeur de depart attendue avant PAS") }
+        let step = a.int()?
+        let last = out[out.len() - 1]
+        let count: u64 = if a.next_flag("NPAS") { a.positive()? } else {
+            let stop = a.int()?
+            if step == 0 || (stop < last) == (step > 0) && stop != last { fail a.error(.Value, "PAS $step ne mene pas de $last a $stop") }
+            distance(stop, last) / distance(step, 0)
+        }
+        check_room(out.len(), count)?
+        let room = if step > 0 { distance(std.i64.MAX, last) } else { distance(last, std.i64.MIN) }
+        // One step too many overflows.
+        let safe: u64 = if step == 0 { count } else { std.num.min(count, room / distance(step, 0)) }
+        for _ in 0..safe {
+            last += step
+            out.push(last)
+        }
+        if safe < count { let _ = last.checked_add(step)? }
+    }
+    out
+}
+
+pub fn Machine.data(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    match op {
+        .Prog => .Reals(progression(mut a)?),
+        .Lect => {
+            let out = integer_progression(mut a) catch {
+                std.Overflow { .. } => fail a.error(.Value, "depassement de capacite entiere"),
+                _ => ?,
+            }
+            .Ints(out)
+        },
+        .Mots => {
+            let out: Vec<str> = []
+            check_room(0, a.items.len())?
+            while !a.items.is_empty() { out.push(a.word()?) }
+            .Words(out)
+        },
+        .Tabl => {
+            let content: Map<Key, Value> = Map.new()
+            if a.opt_word() is .Some(kind) { content.insert(.Word("SOUSTYPE"), .Word(kind)) }
+            m.tables.push(content)
+            .Table(m.tables.len() - 1)
+        },
+        .Extr => m.extract(mut a)?,
+        .Exco => extracted(mut a)?,
+        .Maxi | .Mini => extremum(op == .Maxi, mut a)?,
+        .Somm => {
+            let .Reals(xs) = a.any()? else { fail a.error(.Type, "LISTREEL attendu") }
+            .Real(summed(xs))
+        },
+        .Dime => {
+            let v = a.any()?
+            let n: u64 = match v {
+                .Reals(xs) => xs.len(),
+                .Ints(xs) => xs.len(),
+                .Words(xs) => xs.len(),
+                .Table(t) => m.tables[t].len(),
+                _ => fail a.error(.Type, "liste ou TABLE attendue, pas ${v.type_name()}"),
+            }
+            .Int(n.to_i64())
+        },
+        .Type => .Word(a.any()?.type_name()),
+        .Exis => .Bool(m.exists(mut a)?),
+        .Inde => {
+            let t = a.table()?
+            let out: Map<Key, Value> = Map.new()
+            let rank: i64 = 0
+            for k in m.tables[t].keys_view() {
+                rank += 1
+                out.insert(.Int(rank), k.value())
+            }
+            m.tables.push(out)
+            .Table(m.tables.len() - 1)
+        },
+        .Chai => .Word(chain(mut a)?),
+        _ => match a.opt_option() ?? "" {
+            "DIME" => .Int(m.settings.dim.to_i64()),
+            "ELEM" => .Word(match m.settings.shape { .Some(s) => s.name(), .None => "" }),
+            "DENS" => .Real(algebra.Number.computed(m.settings.density)),
+            other => fail a.error(.Unsupported, "option '$other'"),
+        },
+    }
+}
+
+/// A component name as `EXCO` compares it: `'ux '` is `UX`.
+priv fn key(name: str) -> str { std.text.ascii_upper_str(name).trim().clone() }
+
+/// `'NATU' word`, taken as a pair. The last such pair, so a component may be
+/// called `NATU`; with no word after it, `NATU` is a name. The nature of a field
+/// is not kept.
+priv fn Args.nature(mut a: Args) fails { fault.Fault } {
+    let count = a.items.len()
+    for back in 1..count {
+        let i = count - 1 - back
+        let here = match a.items[i] { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == "NATU", _ => false }
+        if !here || !(a.items[i + 1] is .Word(_)) { continue }
+        let _ = a.items.try_remove(i)
+        let given: str = match a.items.try_remove(i) { .Some(.Word(w)) => std.text.ascii_upper_str(w).trim().clone(), _ => "" }
+        if !(syntax.four(given) is "DIFF" | "DISC" | "INDE") { fail a.error(.Value, "NATU attend DIFFUS, DISCRET ou INDETER") }
+        return
+    }
+}
+
+priv fn Args.field(mut a: Args) -> Value fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        if a.items[i] is .Nodal(_) | .Element(_) {
+            if a.items.try_remove(i) is .Some(v) { return v }
+        }
+    }
+    fail a.error(.Type, "CHPOINT ou MCHAML attendu")
+}
+
+/// `EXCO comp field (newname)` or `EXCO listmots field (newnames)`, with
+/// `'NOID'` to skip absent components and `'NATU' word`.
+priv fn extracted(mut a: Args) -> Value fails { fault.Fault } {
+    // The selector is read before the options: a component may be called
+    // `NATU` or `NOID`.
+    let list = a.opt_words()
+    let comp: str = if list is .None { a.word()? } else { "" }
+    a.nature()?
+    let lenient = a.flag("NOID")
+    let wanted: Vec<str> = []
+    let names: Vec<str> = []
+    match list {
+        .Some(list) => {
+            let new = a.opt_words() ?? list.clone()
+            if new.len() != list.len() { fail a.error(.Value, "listes de noms de longueurs differentes (${list.len()} et ${new.len()})") }
+            wanted = list
+            names = new.map { n => n.trim().clone() }
+        },
+        .None => {
+            names = [(a.opt_word() ?? comp.clone()).trim().clone()]
+            wanted = [comp]
+        },
+    }
+    a.distinct(names.map { n => key(n) })?
+    let found: Vec<bool> = Vec.filled(wanted.len(), false)
+    let source = a.field()?
+    let out: Value = match source {
+        .Nodal(f) => {
+            let kept = fem.NodalField { parts: [] }
+            for i in 0..wanted.len() {
+                for p in f.parts {
+                    if key(p.comp) != key(wanted[i]) { continue }
+                    found[i] = true
+                    kept.parts.push(fem.NodalPart { comp: names[i].clone(), nodes: p.nodes.clone(), values: p.values.clone(), fine: p.fine.clone(), slips: p.slips.clone() })
+                }
+            }
+            .Nodal(kept)
+        },
+        .Element(f) => {
+            let zones: Vec<fem.FieldZone> = []
+            for z in f.zones {
+                let columns: Vec<u64> = []
+                let comps: Vec<str> = []
+                for i in 0..wanted.len() {
+                    for c in 0..z.comps.len() {
+                        if key(z.comps[c]) != key(wanted[i]) { continue }
+                        found[i] = true
+                        columns.push(c)
+                        comps.push(names[i].clone())
+                    }
+                }
+                if columns.is_empty() { continue }
+                let data: Vec<f64> = []
+                for k in 0..(z.part.count() * z.points) {
+                    for c in columns { data.push(z.data[k * z.comps.len() + c]) }
+                }
+                zones.push(fem.FieldZone { part: z.part.clone(), comps, points: z.points, place: z.place, data, offs: columns.map { c => z.off(c) } })
+            }
+            .Element(fem.ElementField { zones })
+        },
+        v => fail a.error(.Type, "CHPOINT ou MCHAML attendu, pas ${v.type_name()}"),
+    }
+    for i in 0..wanted.len() {
+        if !found[i] && !lenient { fail a.error(.Value, "composante '${wanted[i]}' absente du ${source.type_name()}") }
+    }
+    out
+}
+
+/// Whether an object holds an item. Unknown names never get here: `values`
+/// answers FAUX for them.
+priv fn Machine.exists(m: Machine, mut a: Args) -> bool fails { fault.Fault } {
+    let owner = a.any()?
+    if a.items.is_empty() { return true }
+    match owner {
+        .Table(t) => m.tables[t].contains(key_of(a.any()?)?),
+        .Words(have) => {
+            if a.opt_words() is .Some(wanted) {
+                let all = a.flag("ET")
+                if !all && !a.flag("OU") { fail a.error(.Unsupported, "deux LISTMOTS sans 'ET' ni 'OU'") }
+                let found: u64 = 0
+                for w in wanted { if have.contains(w) { found += 1 } }
+                return if all { found == wanted.len() } else { found > 0 }
+            }
+            have.contains(a.word()?)
+        },
+        .Ints(have) => have.contains(a.int()?),
+        .Reals(have) => {
+            let x = a.real()?
+            let tol = a.opt_real() ?? 0.0
+            for v in have.values { if (v - x).abs() <= tol { return true } }
+            false
+        },
+        .Nodal(f) => {
+            let comp = a.word()?
+            for p in f.parts { if p.comp == comp { return true } }
+            false
+        },
+        .Element(f) => !f.component(a.word()?).zones.is_empty(),
+        _ => fail a.error(.Type, "un ${owner.type_name()} ne contient pas d'element a chercher"),
+    }
+}
+
+/// Concatenates texts and numbers; `FORMAT '(E23.15)'` rules the numbers after it.
+priv fn chain(mut a: Args) -> str fails { fault.Fault } {
+    let out = ""
+    let edit: Option<format.Edit> = .None
+    while !a.items.is_empty() {
+        let v = a.any()?
+        let is_format = match v { .Word(w) => syntax.four(std.text.ascii_upper_str(w)) == "FORM", _ => false }
+        if is_format && !a.items.is_empty() {
+            let spec = a.any()?.brief()
+            edit = format.Edit.parse(spec)
+            if edit is .None { fail a.error(.Unsupported, "format '$spec' (attendus : Ew.d, 1PEw.d, Fw.d, Iw)") }
+            continue
+        }
+        let shown: Option<str> = match (v.clone(), edit) {
+            (.Real(x), .Some(e)) => e.real(x.x),
+            (.Int(n), .Some(e)) => e.integer(n),
+            _ => .None,
+        }
+        out.push(shown ?? v.brief())
+    }
+    out
+}
+
+pub fn summed(xs: algebra.Reals) -> algebra.Number {
+    let sum = algebra.Number.of(0.0)
+    for i in 0..xs.len() { sum = sum.plus(xs.at(i), sum.x + xs.values[i]) }
+    sum
+}
+
+/// Largest or smallest value; `ABS` compares absolute values, `AVEC`/`SANS`
+/// select components. Multipliers are left out unless asked for.
+priv fn extremum(largest: bool, mut a: Args) -> Value fails { fault.Fault } {
+    let absolute = a.flag("ABS")
+    let only = a.flag("AVEC")
+    let without = a.flag("SANS")
+    let chosen: Vec<str> = []
+    if only || without {
+        chosen = a.opt_words() ?? []
+        while a.opt_word() is .Some(w) { chosen.push(w) }
+        if chosen.is_empty() { fail a.error(.Type, "noms de composantes attendus apres AVEC ou SANS") }
+    }
+    let values = algebra.Reals.new()
+    let source = a.any()?
+    match source {
+        .Reals(xs) => values.append(xs),
+        .Ints(xs) => {
+            if xs.is_empty() { fail a.error(.Value, "liste vide") }
+            let best = if absolute { magnitude(xs[0], a)? } else { xs[0] }
+            for x in xs {
+                let y = if absolute { magnitude(x, a)? } else { x }
+                if (largest && y > best) || (!largest && y < best) { best = y }
+            }
+            return .Int(best)
+        },
+        .Nodal(f) => {
+            for p in f.parts {
+                let named = chosen.contains(p.comp)
+                if if only { named } else { !named && p.comp != fem.MULTIPLIER } { for i in 0..p.values.len() { values.push(p.number(i)) } }
+            }
+        },
+        .Element(f) => {
+            for z in f.zones {
+                for i in 0..z.data.len() {
+                    let named = chosen.contains(z.comps[i % z.comps.len()])
+                    if named == only { values.push(z.number(i / z.comps.len(), i % z.comps.len())) }
+                }
+            }
+        },
+        _ => fail a.error(.Type, "liste, CHPOINT ou MCHAML attendu, pas ${source.type_name()}"),
+    }
+    if values.len() == 0 { fail a.error(.Value, "aucune valeur a comparer") }
+    let best: Option<algebra.Number> = .None
+    // Another value may be the right one, as far as they are known.
+    let doubt = 0.0
+    for i in 0..values.len() {
+        let v = values.at(i)
+        let x = if absolute && v.x < 0.0 { v.opposite() } else { v }
+        doubt = std.f64.max(doubt, x.error)
+        let so_far = best ?? x
+        best = .Some(if if largest { x.x > so_far.x } else { x.x < so_far.x } { x } else { so_far })
+    }
+    let .Some(one) = best else { fail a.error(.Value, "aucune valeur a comparer") }
+    .Real(if doubt == 0.0 { one } else { algebra.Number.within(one.x, one.gap() + doubt) })
+}
+
+priv fn Args.index(mut a: Args, count: u64) -> u64 fails { fault.Fault } {
+    let i = a.positive()?
+    if i > count { fail a.error(.Value, "indice $i hors limites (1 a $count)") }
+    i - 1
+}
+
+priv fn Machine.extract(m: Machine, mut a: Args) -> Value fails { fault.Fault } {
+    for i in 0..a.items.len() {
+        // The object to read may stand after the component name.
+        if a.items[i] is .Reals(_) | .Ints(_) | .Words(_) | .Nodal(_) | .Element(_) | .Evolution(_) {
+            let .Some(source) = a.items.try_remove(i) else { break }
+            return m.extract_from(source, mut a)?
+        }
+    }
+    fail a.error(.Type, "LISTREEL, LISTENTI, LISTMOTS, CHPOINT, MCHAML ou EVOLUTIO attendu")
+}
+
+priv fn Machine.extract_from(m: Machine, source: Value, mut a: Args) -> Value fails { fault.Fault } {
+    match source {
+        .Reals(xs) => .Real(xs.at(a.index(xs.len())?)),
+        .Ints(xs) => .Int(xs[a.index(xs.len())?]),
+        .Words(xs) => .Word(xs[a.index(xs.len())?].clone()),
+        .Nodal(f) => {
+            let comp = a.word()?
+            // `'VALE' comp` is the list form; a lone `'VALE'` names a component.
+            let listed = syntax.four(std.text.ascii_upper_str(comp)) == "VALE" && a.items.any { v => v is .Word(_) }
+            if listed { return m.field_values(f, mut a)? }
+            if a.opt_point() is .Some(p) {
+                let .Some(v) = f.number(m.geo, comp, p) else { fail a.error(.Value, "composante '$comp' absente du CHPOINT au noeud ${m.geo.rep(p) + 1}") }
+                return .Real(v)
+            }
+            match comp {
+                "COMP" => {
+                    let names: Vec<str> = []
+                    for p in f.parts { names.push(p.comp.clone()) }
+                    .Words(names)
+                },
+                "MAIL" => {
+                    let conn: Vec<u64> = []
+                    for p in f.parts { conn.append_copy(p.nodes) }
+                    let all = mesh.of_part(.Poi1, move conn)
+                    .Mesh(mesh.of_part(.Poi1, all.nodes(m.geo)))
+                },
+                _ => fail a.error(.Type, "POINT attendu pour lire '$comp' dans un CHPOINT"),
+            }
+        },
+        .Element(f) => {
+            let comp = a.word()?
+            let zone = a.index(f.zones.len())?
+            let z = f.zones[zone].clone()
+            let element = a.index(z.part.count())?
+            let point = a.index(z.points)?
+            for c in 0..z.comps.len() {
+                if z.comps[c] == comp { return .Real(z.number(element * z.points + point, c)) }
+            }
+            fail a.error(.Value, "composante '$comp' absente du MCHAML (presentes : ${std.text.join(z.comps, ", ")})")
+        },
+        .Evolution(e) => {
+            // ABSC or ORDO, or the name of a list; then the number of the curve.
+            let word = a.word()?
+            let kind = syntax.four(std.text.ascii_upper_str(word))
+            if kind == "COUR" { return .Evolution(curve.Evolution { curves: [e.curves[a.index(e.curves.len())?].clone()] }) }
+            if kind is "ABSC" | "ORDO" {
+                let c = e.curves[if a.items.is_empty() { 0 } else { a.index(e.curves.len())? }].clone()
+                return .Reals(if kind == "ABSC" { c.xs } else { c.ys })
+            }
+            for c in e.curves {
+                if c.x_name == word { return .Reals(c.xs.clone()) }
+                if c.y_name == word { return .Reals(c.ys.clone()) }
+            }
+            fail a.error(.Value, "aucune liste '$word' dans l'EVOLUTIO")
+        },
+        _ => fail a.error(.Type, "extraction impossible dans un ${source.type_name()}"),
+    }
+}

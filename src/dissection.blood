@@ -1,0 +1,205 @@
+/// The order in which `algebra.Fronts` eliminates unknowns, and what each step fills. The
+/// structure is cut in two by a layer of points, each half in the same way, and so on. The
+/// layers are eliminated after what they cut apart, each as one dense front.
+namespace algebra
+
+/// The links between teams, both ways: those of team `t` are `starts[t]..starts[t + 1]` of
+/// `team` and of `square`, twice the rank of the square in `values`, plus one from its columns.
+struct Links { starts: Vec<u64>, team: Vec<u32>, square: Vec<u64> }
+
+fn Links.of(m: Sparse) -> Links {
+    let count = m.inside.len()
+    let owner: Vec<u64> = Vec.filled(m.scale.len(), 0)
+    for t in 0..count { owner[m.teams[t]] = t }
+    let starts: Vec<u64> = Vec.filled(count + 1, 0)
+    for t in 0..count {
+        starts[t + 1] += m.starts[t + 1] - m.starts[t]
+        for k in m.starts[t]..m.starts[t + 1] { starts[owner[m.cols[k].to_u64()] + 1] += 1 }
+    }
+    for t in 0..count { starts[t + 1] += starts[t] }
+    let next = starts.clone()
+    let team: Vec<u32> = Vec.filled(2 * m.cols.len(), 0)
+    let square: Vec<u64> = Vec.filled(2 * m.cols.len(), 0)
+    for t in 0..count {
+        for k in m.starts[t]..m.starts[t + 1] {
+            let other = owner[m.cols[k].to_u64()]
+            team[next[t]] = other.to_u32()
+            square[next[t]] = 2 * k
+            next[t] += 1
+            team[next[other]] = t.to_u32()
+            square[next[other]] = 2 * k + 1
+            next[other] += 1
+        }
+    }
+    Links { starts, team, square }
+}
+
+/// Teams eliminated together, `from..to` of the order. Its `kids`, if any, come before it,
+/// the second one right before.
+struct Layer { from: u64, to: u64, kids: Option<(u64, u64)> }
+
+/// `mark` tells the teams of the piece at hand, by its number `stamp`.
+struct Dissection { order: Vec<u64>, layers: Vec<Layer>, mark: Vec<u64>, stamp: u64 }
+
+/// Pieces of so few teams are not cut any more.
+const PIECE: u64 = 16
+/// Where cuts are tried, by share of the teams on one side.
+const CUTS: [f64; 5] = [0.5, 0.45, 0.55, 0.4, 0.6]
+/// Most of a piece that may stay on one side.
+const LOPSIDED: f64 = 0.75
+
+/// A plane across the axis `along`; what stands on it is on the low side when `closed`.
+@derive(Copy)
+struct Cut { along: u64, height: f64, closed: bool }
+
+@inline
+priv fn Cut.is_low(c: Cut, at: [f64; 3]) -> bool { if c.closed { at[c.along] <= c.height } else { at[c.along] < c.height } }
+
+/// 0 and 1 for the sides of a cut, 2 for the layer: the teams of the low side that touch the
+/// other when the plane is open, of the high side when it is closed.
+@inline
+priv fn Dissection.side(d: Dissection, links: Links, spots: Vec<[f64; 3]>, c: Cut, t: u64) -> u64 {
+    let low = c.is_low(spots[t])
+    if low != c.closed { for k in links.starts[t]..links.starts[t + 1] {
+        let other = links.team[k].to_u64()
+        if d.mark[other] == d.stamp && c.is_low(spots[other]) != low { return 2 }
+    } }
+    if low { 0 } else { 1 }
+}
+
+/// Adds the layers of these teams, and gives the rank of the last one.
+priv fn Dissection.cut(mut d: Dissection, links: Links, spots: Vec<[f64; 3]>, move teams: Vec<u64>) -> u64 {
+    d.stamp += 1
+    for t in teams { d.mark[t] = d.stamp }
+    let best: Option<Cut> = .None
+    let least = std.f64.INFINITY
+    let count = teams.len()
+    if count > PIECE {
+        for along in 0..3u64 {
+            let heights = teams.map { t => spots[t][along] }
+            heights.sort_by { a, b => a.cmp(b) }
+            let last = std.f64.NAN
+            for share in CUTS {
+                let height = heights[(share * count.to_f64()).to_u64()]
+                if height == last { continue }
+                last = height
+                for closed in [false, true] {
+                    let c = Cut { along, height, closed }
+                    let sizes: [u64; 3] = [0, 0, 0]
+                    for t in teams { sizes[d.side(links, spots, c, t)] += 1 }
+                    let most = std.num.max(sizes[0], sizes[1]).to_f64() / count.to_f64()
+                    if sizes[0] == 0 || sizes[1] == 0 || most > LOPSIDED { continue }
+                    let price = sizes[2].to_f64() * (1.0 + 2.0 * std.f64.max(0.0, most - 0.5))
+                    if price < least {
+                        least = price
+                        best = .Some(c)
+                    }
+                }
+            }
+        }
+    }
+    let kids: Option<(u64, u64)> = .None
+    if best is .Some(c) {
+        let sides: [Vec<u64>; 3] = [[], [], []]
+        for t in teams { sides[d.side(links, spots, c, t)].push(t) }
+        let first = d.cut(links, spots, sides[0].clone())
+        let second = d.cut(links, spots, sides[1].clone())
+        kids = .Some((first, second))
+        teams = sides[2].clone()
+    }
+    let from = d.order.len()
+    d.order.append_copy(teams)
+    d.layers.push(Layer { from, to: d.order.len(), kids })
+    d.layers.len() - 1
+}
+
+/// Unknowns eliminated together: `wide` of them from step `first` on. They fill the later
+/// steps `rows`, in order. `begin` is the first front of its branch, itself the last.
+struct Front { first: u64, wide: u64, rows: Vec<u64>, kids: Option<(u64, u64)>, begin: u64 }
+
+/// `step[t]` is that of the first row of team `t`, `teams[k]` the team at rank `k`. `tops` are
+/// the last fronts of the branches done as one task each, `inside` tells which fronts those are.
+struct Plan { fronts: Vec<Front>, teams: Vec<u64>, layers: Vec<Layer>, step: Vec<u64>, tops: Vec<u64>, inside: Vec<bool> }
+
+fn Plan.of(m: Sparse, links: Links, spots: Vec<[f64; 3]>) -> Plan {
+    let count = m.inside.len()
+    let d = Dissection { order: [], layers: [], mark: Vec.filled(count, 0), stamp: 0 }
+    let _ = d.cut(links, spots, Vec.from_fn(count) { t => t })
+    let step: Vec<u64> = Vec.filled(count, 0)
+    let rank: Vec<u64> = Vec.filled(count, 0)
+    let next: u64 = 0
+    for k in 0..count {
+        let t = d.order[k]
+        rank[t] = k
+        step[t] = next
+        next += m.teams[t + 1] - m.teams[t]
+    }
+    // The teams that each layer fills, by their rank.
+    let filled: Vec<Vec<u64>> = []
+    let fronts: Vec<Front> = []
+    let mark: Vec<u64> = Vec.filled(count, 0)
+    for at in 0..d.layers.len() {
+        let layer = d.layers[at]
+        let own: Vec<u64> = []
+        for k in layer.from..layer.to {
+            let t = d.order[k]
+            for link in links.starts[t]..links.starts[t + 1] {
+                let other = rank[links.team[link].to_u64()]
+                if other >= layer.to && mark[other] != at + 1 {
+                    mark[other] = at + 1
+                    own.push(other)
+                }
+            }
+        }
+        let begin = at
+        if layer.kids is .Some((one, two)) {
+            begin = fronts[one].begin
+            for kid in [one, two] { for other in filled[kid] { if other >= layer.to && mark[other] != at + 1 {
+                mark[other] = at + 1
+                own.push(other)
+            } } }
+        }
+        own.sort()
+        let rows: Vec<u64> = []
+        for k in own {
+            let t = d.order[k]
+            for i in 0..(m.teams[t + 1] - m.teams[t]) { rows.push(step[t] + i) }
+        }
+        let first = if layer.from < count { step[d.order[layer.from]] } else { next }
+        let end = if layer.to < count { step[d.order[layer.to]] } else { next }
+        fronts.push(Front { first, wide: end - first, rows, kids: layer.kids, begin })
+        filled.push(own)
+    }
+    let (tops, inside) = branches(fronts)
+    let Dissection { order, layers, .. } = move d
+    Plan { fronts, teams: order, layers, step, tops, inside }
+}
+
+/// The branches of the tree, each as large as allowed, by their last fronts, and for each
+/// front whether it is in one. The others join them.
+fn branches(fronts: Vec<Front>) -> (Vec<u64>, Vec<bool>) {
+    let count = fronts.len()
+    let works = fronts.map { f => f.work() }
+    for at in 0..count { if fronts[at].kids is .Some((one, two)) { works[at] += works[one] + works[two] } }
+    let tops: Vec<u64> = []
+    let inside: Vec<bool> = Vec.filled(count, false)
+    let at = count
+    while at > 0 {
+        at -= 1
+        if fronts[at].kids is .None || works[at] <= BRANCH * works[count - 1] {
+            tops.push(at)
+            for k in fronts[at].begin..=at { inside[k] = true }
+            at = fronts[at].begin
+        }
+    }
+    tops.reverse()
+    (tops, inside)
+}
+
+/// Numbers that a front keeps, and the operations of its elimination.
+fn Front.terms(f: Front) -> f64 { f.wide.to_f64() * (f.wide + f.rows.len()).to_f64() }
+
+fn Front.work(f: Front) -> f64 {
+    let (low, high) = (f.rows.len().to_f64(), (f.wide + f.rows.len()).to_f64())
+    (high * high * high - low * low * low) / 3.0
+}

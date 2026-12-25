@@ -1,0 +1,165 @@
+/// Names, curves, lists, errors and files.
+namespace language2_tests
+
+/// What a script prints, or `KIND line` when it stops on an error.
+priv fn play(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, line, .. } => "${kind.label()} $line",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+test "EXIS tells whether a name, an index or an item exists" {
+    assert play("X = 1; MESS (EXIS X) (EXIS Y) (EXIS (Y)) (NON (EXIS Y));") == "VRAI FAUX FAUX VRAI"
+    // An unknown name stays unknown even when it reads like an operator.
+    assert play("MESS (EXIS EVOL);") == "FAUX"
+    assert play("T = TABL; T . 1 = 2; T . 'A' = 3; MESS (EXIS T) (EXIS T 1) (EXIS T 2) (EXIS T A) (EXIS (T) 'B') (T EXIS 1) (U EXIS 1);") == "VRAI VRAI FAUX VRAI FAUX VRAI FAUX"
+    assert play("L = MOTS 'A' 'B'; MESS (EXIS L 'B') (EXIS L 'C') (EXIS L (MOTS 'A' 'C') 'ET') (EXIS L (MOTS 'A' 'C') 'OU'); MESS (EXIS (LECT 1 3) 3) (EXIS (PROG 1. 3.) 2.9) (EXIS (PROG 1. 3.) 2.9 0.2);") == "VRAI FAUX FAUX VRAI\n VRAI FAUX VRAI"
+}
+
+test "an optional argument not given does not exist, whatever the caller holds" {
+    let f = "DEBP F X*FLOTTANT FAC/FLOTTANT; SI (NON (EXIS FAC)); FAC = 2.; FINSI; FINP (ENTI (X * FAC)); "
+    assert play("$f FAC = 50.; MESS (F 3.) (F 3. 4.) (ENTI FAC);") == "6 12 50"
+    assert play("DEBP G E*EVOLUTION; FINP (INTG E); MESS (ENTI (G (EVOL MANU (PROG 0. 2.) (PROG 3. 3.))));") == "6"
+}
+
+test "OUBL forgets a name here only, or a table entry" {
+    assert play("X = 1; OUBL X; MESS (EXIS X); X = 2; MESS X;") == "FAUX\n 2"
+    assert play("X = 1; DEBP P; OUBL X; FINP (EXIS X); MESS (P) X;") == "FAUX 1"
+    assert play("T = TABL; T . 1 = 5; T . 2 = 6; OUBL T 1; MESS (EXIS T 1) (DIME T);") == "FAUX 1"
+    assert play("OUBL X;") == "VALEUR 1"
+}
+
+test "word operators in front of their operands" {
+    assert play("I = 1; SI (EGA I 1); MESS 'un'; FINSI; MESS (NEG I 1) ('EGA' 'a' 'a') (ET VRAI FAUX) (OU VRAI FAUX);") == "un\n FAUX VRAI FAUX VRAI"
+    assert play("MESS (EGA 1. 1.05 0.1) (EGA 1. 1.05 0.01) (NEG 1. 1.05 0.1);") == "VRAI FAUX FAUX"
+    assert play("OPTI DIME 2; A = 0. 0.; B = 0. 1.E-3; MESS (EGA A B 1.E-2) (EGA A B 1.E-4);") == "VRAI FAUX"
+}
+
+test "curves: lists back, interpolation and integral" {
+    let c = "X = PROG 0. 1. 3.; Y = PROG 0. 2. 2.; E = EVOL 'ROUG' 'MANU' 'TEMPS' X 'FORCE' Y; "
+    let one = "'FORMAT' '(F6.3)'"
+    assert play("$c MESS (CHAI $one (INTG E) (IPOL 0.25 X Y) (IPOL 2. E) (IPOL -5. E) (IPOL 9 E));") == "5.000 0.500 2.000 0.000 2.000"
+    assert play("$c MESS (TYPE E) (DIME (EXTR E 'ABSC')) (SOMM (EXTR E 'ORDO' 1)) (EXTR (EXTR E 'TEMPS') 3);") == "EVOLUTIO 3 4.00000000000000E+00 3.00000000000000E+00"
+    // Decreasing abscissae, a list of points, two curves.
+    assert play("$c Z = IPOL (PROG 0.5 2.) (PROG 3. 1. 0.) (PROG 9. 5. 0.); MESS (CHAI $one (EXTR Z 1) (EXTR Z 2)); I = INTG (E ET (EVOL MANU X X)); MESS (CHAI $one (EXTR I 1) (EXTR I 2)); F = EXTR (E ET E) 'COUR' 2; MESS (CHAI $one (INTG F));") == "2.500 7.000\n  5.000 4.500\n  5.000"
+    assert play("E = EVOL MANU (PROG 1. 2.) (PROG 1.);") == "VALEUR 1"
+    assert play("Y = IPOL 1. (PROG 0. 2. 1.) (PROG 1. 2. 3.);") == "VALEUR 1"
+    assert play("Y = IPOL 1. (PROG) (PROG);") == "VALEUR 1"
+    assert play("E = EVOL 'CHPO' (PROG 1.);") == "NON SUPPORTE 1"
+}
+
+test "INSE and ENLE count from 1" {
+    assert play("L = INSE (LECT 1 3) 2 2; MESS (EXTR L 2) (DIME L) (DIME (INSE L 4 9)) (DIME (ENLE L 1)) (EXTR (ENLE L 1) 1);") == "2 3 4 2 2"
+    assert play("L = INSE (PROG 1. 3.) 3 5; MESS (EXTR L 3); M = ENLE (MOTS 'A' 'B') 2; MESS (EXTR M 1);") == "5.00000000000000E+00\n A"
+    for bad in ["INSE (LECT 1) 3 5", "INSE (LECT 1) 0 5", "ENLE (LECT 1) 2", "ENLE (PROG) 1"] { assert play("L = $bad;") == "VALEUR 1" }
+}
+
+test "ERRE 0 is success, anything else stops" {
+    assert play("ERRE 0; MESS 'suite';") == "suite"
+    assert play("SI VRAI; ERRE 0; SINON; ERRE 5; FINSI;") == ""
+    assert play("MESS 1;\nERRE 5;") == "ERREUR UTILISATEUR 2"
+    assert play("OPTI 'ERRE' 'FATAL'; ERRE 'stop';") == "ERREUR UTILISATEUR 1"
+    assert play("OPTI ERRE NORMAL; OPTI ERRE CONTROLE; ERRE 1;") == "ERREUR UTILISATEUR 1"
+    assert play("OPTI ERRE PEUT;") == "VALEUR 1"
+}
+
+test "OPTI ERRE IGNORE prints the error and goes on" {
+    assert play("OPTI ERRE IGNORE; A = 1 / 0; MESS 'suite'; OPTI ERRE NORMAL; B = 1 / 0;") == "DIVISION PAR ZERO 1"
+    let shown = play("OPTI ERRE IGNORE;\nDEBP P; FIN; FINP;\nP;\nX = 3;\nMESS X;")
+    assert shown.starts_with("***** ERREUR [NON SUPPORTE] ligne:3") && shown.ends_with("\n 3")
+}
+
+test "a list holds exactly ten million values" {
+    assert play("L = LECT 1 PAS 1 10000000; MESS (DIME L);") == "10000000"
+    for bad in ["LECT 1 PAS 1 10000001", "LECT 1 PAS 1 NPAS 10000000", "PROG 0. PAS 1. NPAS 10000000"] { assert play("L = $bad;") == "LIMITE 1" }
+    assert play("L = LECT 1 -1*2;") == "VALEUR 1"
+}
+
+test "no way of growing a list passes ten million values" {
+    let full = "L = LECT 1 PAS 1 10000000; X = PROG 0. PAS 1. NPAS 9999999;"
+    assert play("$full MESS (DIME L) (DIME X) (DIME (L ET (LECT))) (DIME (INSE (ENLE L 1) 1 9));") == "10000000 10000000 10000000 10000000"
+    for grown in ["INSE L 1 9", "INSE X 10000001 9.", "LECT L 1", "LECT 1 L", "LECT L L", "LECT L PAS 1 NPAS 1", "PROG X 1.", "PROG 1. X", "PROG X X", "PROG X PAS 1. NPAS 1", "L ET (LECT 1)", "(PROG 1.) ET X", "LECT 1 10000000*2", "PROG 10000001*2."] {
+        assert play("$full G = $grown;") == "LIMITE 1"
+    }
+    // 2 ** 23 words fit, 2 ** 24 do not.
+    assert play("M = MOTS 'A'; REPE B 23; M = M ET M; FIN B; MESS (DIME M);\nM = M ET M;") == "LIMITE 2"
+}
+
+priv fn bytes_of(parts: Vec<str>, between: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        out.append_copy(std.bytes.of_str(parts[i]))
+        if i + 1 < parts.len() { out.append_copy(between) }
+    }
+    out
+}
+
+test "Latin-1 files read, in comments and in texts" {
+    // 0xE9 is an e acute, 0x81 is undefined in Windows-1252.
+    let latin = bytes_of(["* Num", "ro du mode\nMESS 'fr", "quence';\n"], [0xE9])
+    assert play(app.decode(latin)) == "fréquence"
+    assert play(app.decode(bytes_of(["* x", "\nMESS 1;"], [0x81, 0xFF]))) == "1"
+    assert play(app.decode(std.bytes.of_str("MESS 'é';"))) == "é"
+}
+
+test "tabs separate words" {
+    assert play("\tA\t=\t3\t;\n\tMESS\tA\t'b'\t;\t\n* fin\n") == "3 b"
+}
+
+/// Exit status and output of the command on a file holding `source`.
+priv fn command(source: str, options: Vec<str>) -> str {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            std.sys.write_text("/essai.dgibi", source)?
+            let args = options.clone()
+            args.push("/essai.dgibi")
+            let status = app.command(move args)
+            "$status ${std.sys.Stdio.Capture.stdout_text()?.trim()}"
+        } catch { _ => "echec du test" }
+    }
+}
+
+test "--parse-only checks the syntax and runs nothing" {
+    assert command("MESS 'x'; A = INCONNU 3;", ["--parse-only"]) == "0 "
+    assert command("MESS 'x';", []) == "0 x"
+    assert command("SI VRAI;\nMESS 'x';", ["--parse-only"]).starts_with("1 ***** ERREUR [SYNTAXE] /essai.dgibi:1")
+    assert command("A = (1;", ["--parse-only"]).starts_with("1 ***** ERREUR [SYNTAXE]")
+}
+
+/// The message of the error a script stops on.
+priv fn why(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { msg, .. } => msg.clone() }
+    }
+}
+
+test "a refused operation names the operands that were never assigned" {
+    assert why("A = Mk / ASEC;") == "operation '/' impossible entre MOT et MOT (nom(s) sans objet affecte, lu(s) comme MOT : MK, ASEC)"
+    assert why("A = 2.; B = A * L;") == "operation '*' impossible entre FLOTTANT et MOT (nom(s) sans objet affecte, lu(s) comme MOT : L)"
+    // A quoted word, or a name that holds a word, was written on purpose.
+    assert why("X = 'a'; B = X / 'b';") == "operation '/' impossible entre MOT et MOT"
+}
+
+test "NON reads the operand next to it, the rest of the line comes after" {
+    // (NON a) ET b, never NON (a ET b): there is no precedence.
+    assert play("A = FAUX; B = FAUX; MESS (NON A ET B) (NON (A ET B)) (NON A OU B) (NON B OU A) (NON A ET A OU A);") == "FAUX VRAI VRAI VRAI FAUX"
+    // The interior columns of 1 to 3, as the guard of a finite difference.
+    assert play("REPETER b 3; I = &b; SI (NON (EGA I 3) ET (NON (EGA I 1))); MESS I; FINSI; FIN b;") == "2"
+    assert play("X = NON FAUX ET FAUX; MESS X ('NON' FAUX ET FAUX) (NON VRAI);") == "FAUX FAUX FAUX"
+    assert play("MESS (NON VRAI ET 1);") == "TYPE 1"
+    assert play("MESS (NON 1 ET VRAI);") == "TYPE 1"
+    // Without ET or OU, NON negates the whole comparison, as it always did.
+    assert play("MESS (NON 1 < 2) (NON 2 < 1) (NON 1 EGA 1) (NON VRAI EGA FAUX) (NON 1 + 1 > 3);") == "FAUX VRAI FAUX VRAI VRAI"
+    assert play("MESS (NON 2 < 1 ET FAUX) (NON 1 < 2 OU VRAI) (NON 1 < 2 ET VRAI) (NON VRAI ET FAUX EGA FAUX);") == "FAUX VRAI FAUX VRAI"
+    // A variable of that name stays a variable.
+    assert play("NON = 3; MESS (NON + 1);") == "4"
+}

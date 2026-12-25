@@ -1,0 +1,7 @@
+Upstream: https://zenodo.org/records/16934400
+Title: Modelagem em elementos finitos de uma laje no Cast3M: fundamentos e aplicação didática
+Creators: Rodrigues, Philipe Queiroz, Pereira, Eduardo, Leitão, Fabio Fleming, Andrade, Rodrigo Bezerra, Oliveira, Hugo Luiz, Siqueira, Gustavo Henrique
+Publication date: 2025-08-28
+Version: 1.0
+DOI: 10.5281/zenodo.16934400
+License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/legalcode.txt)

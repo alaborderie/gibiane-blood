@@ -1,0 +1,14 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'CONT';
+P1 = 0. 0.;
+P2 = 1. 0.;
+P3 = 1. 1.;
+P4 = 0. 1.;
+BAS = DROI 1 P1 P2;
+DRT = DROI 1 P2 P3;
+HAU = DROI 1 P3 P4;
+GAU = DROI 1 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'POUT';
+FIN;

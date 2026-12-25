@@ -1,0 +1,32 @@
+[
+  {
+    "name": "poutre1",
+    "url": "https://www-cast3m.cea.fr/index.php?exemple=poutre1&page=exemples",
+    "file": null,
+    "sha256": null,
+    "retrieved": "2026-12-24",
+    "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+    "http_status": 403,
+    "state": "blocked"
+  },
+  {
+    "name": "traction",
+    "url": "https://www-cast3m.cea.fr/index.php?exemple=traction&page=exemples",
+    "file": null,
+    "sha256": null,
+    "retrieved": "2026-12-24",
+    "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+    "http_status": 403,
+    "state": "blocked"
+  },
+  {
+    "name": "waam1",
+    "url": "https://www-cast3m.cea.fr/index.php?exemple=waam1&page=exemples",
+    "file": null,
+    "sha256": null,
+    "retrieved": "2026-12-24",
+    "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+    "http_status": 403,
+    "state": "blocked"
+  }
+]

@@ -1,0 +1,505 @@
+/// The dense work of a front of `algebra.Fronts`: `L D L^T` of its first columns, taken off
+/// the others. Columns stand one after the other, and only what is on or under the diagonal
+/// counts. Blocks of `DEEP` columns are packed in strips of `TALL` rows, so that `tile` finds
+/// all it reads side by side.
+namespace algebra
+
+const TALL: u64 = 12
+const WIDE: u64 = 4
+const DEEP: u64 = 96
+/// Columns that one task updates, a multiple of `TALL` and `WIDE`.
+const SHARE: u64 = 48
+/// Strips that a task goes through before it takes the next ones.
+const STRIPS: u64 = 24
+/// Rows from which the columns of a front are worth sharing out between tasks.
+const SHARED: u64 = 400
+
+/// A pivot that does not leave the matrix positive definite, and its column.
+@derive(Copy)
+struct Refused { column: u64, pivot: f64 }
+
+/// How many groups of `by` hold `n` things.
+@inline
+priv fn parts(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+
+/// `depth` products of `TALL` rows by `WIDE` columns, `sum a[row, k] b[column, k]`.
+@inline(always)
+priv fn tile(depth: u64, a: [f64], b: [f64]) -> [[simd<f64, 4>; 3]; 4] {
+    let a = a[0..(depth * TALL)]
+    let b = b[0..(depth * WIDE)]
+    let zero = std.simd.f64x4.splat(0.0)
+    let (p0, p1, p2, q0, q1, q2) = (zero, zero, zero, zero, zero, zero)
+    let (r0, r1, r2, s0, s1, s2) = (zero, zero, zero, zero, zero, zero)
+    for k in 0..depth {
+        let x = std.simd.f64x4.load_slice(a, k * TALL)
+        let y = std.simd.f64x4.load_slice(a, k * TALL + 4)
+        let z = std.simd.f64x4.load_slice(a, k * TALL + 8)
+        let p = std.simd.f64x4.splat(b[k * WIDE])
+        p0 = std.simd.f64x4.fma(x, p, p0)
+        p1 = std.simd.f64x4.fma(y, p, p1)
+        p2 = std.simd.f64x4.fma(z, p, p2)
+        let q = std.simd.f64x4.splat(b[k * WIDE + 1])
+        q0 = std.simd.f64x4.fma(x, q, q0)
+        q1 = std.simd.f64x4.fma(y, q, q1)
+        q2 = std.simd.f64x4.fma(z, q, q2)
+        let r = std.simd.f64x4.splat(b[k * WIDE + 2])
+        r0 = std.simd.f64x4.fma(x, r, r0)
+        r1 = std.simd.f64x4.fma(y, r, r1)
+        r2 = std.simd.f64x4.fma(z, r, r2)
+        let s = std.simd.f64x4.splat(b[k * WIDE + 3])
+        s0 = std.simd.f64x4.fma(x, s, s0)
+        s1 = std.simd.f64x4.fma(y, s, s1)
+        s2 = std.simd.f64x4.fma(z, s, s2)
+    }
+    [[p0, p1, p2], [q0, q1, q2], [r0, r1, r2], [s0, s1, s2]]
+}
+
+/// Rows of a block of columns under its triangle: `strips` holds `L D` by `TALL` rows,
+/// `quads` holds `L` by `WIDE` rows, both with zeros past the last row.
+struct Packed { rows: u64, depth: u64, strips: Vec<f64>, quads: Vec<f64> }
+
+/// Takes the products of `p` off the columns `c` of `lead` numbers, whose rows start at `top`
+/// with the first of `p`. They are the rows `first` and on of `by`. With `lower`, both are the
+/// same rows, and what is above the diagonal does not matter.
+priv fn Packed.off(p: Packed, by: Packed, first: u64, lower: bool, mut c: [f64], lead: u64, top: u64) {
+    let columns = c.len() / lead
+    let depth = p.depth
+    let count = parts(p.rows, TALL)
+    let next = if lower { first / TALL } else { 0 }
+    // Few enough strips to stay near while all columns meet them, each read downwards.
+    while next < count {
+        let until = std.num.min(count, next + STRIPS)
+        for quad in 0..parts(columns, WIDE) {
+            let column = quad * WIDE
+            let from = (first + column) * depth
+            let b: [f64] = by.quads[from..(from + WIDE * depth)]
+            for strip in std.num.max(next, if lower { (first + column) / TALL } else { 0 })..until {
+                let row = strip * TALL
+                let rows = std.num.min(TALL, p.rows - row)
+                let sums = tile(depth, p.strips[(row * depth)..((row + TALL) * depth)], b)
+                for j in 0..std.num.min(WIDE, columns - column) {
+                    let at = (column + j) * lead + top + row
+                    less(mut c[at..(at + rows)], sums[j])
+                }
+            }
+        }
+        next = until
+    }
+}
+
+/// `to -= sums`, on as many rows as `to` has.
+@inline(always)
+priv fn less(mut to: [f64], sums: [simd<f64, 4>; 3]) {
+    if to.len() == TALL {
+        std.simd.f64x4.store_slice(std.simd.f64x4.sub(std.simd.f64x4.load_slice(to, 0), sums[0]), mut to, 0)
+        std.simd.f64x4.store_slice(std.simd.f64x4.sub(std.simd.f64x4.load_slice(to, 4), sums[1]), mut to, 4)
+        std.simd.f64x4.store_slice(std.simd.f64x4.sub(std.simd.f64x4.load_slice(to, 8), sums[2]), mut to, 8)
+    } else {
+        for i in 0..to.len() { to[i] -= std.simd.f64x4.to_array(sums[i / 4])[i % 4] }
+    }
+}
+
+/// `L D L^T` of a square of `n` columns, in place, whose pivots must all be above `floor`.
+priv fn triangle(mut a: [f64], n: u64, floor: f64) -> Vec<f64> fails { Refused } {
+    let pivots: Vec<f64> = []
+    for k in 0..n {
+        let pivot = a[k * n + k]
+        if !(pivot > floor) || !pivot.is_finite() { fail Refused { column: k, pivot } }
+        for j in (k + 1)..n {
+            let factor = a[k * n + j] / pivot
+            for i in j..n { a[j * n + i] -= factor * a[k * n + i] }
+        }
+        for i in (k + 1)..n { a[k * n + i] /= pivot }
+        pivots.push(pivot)
+    }
+    pivots
+}
+
+/// Solves for the `rows` rows `from` and on of the `pivots.len()` columns `at` and on of
+/// `panel`, whose triangle is `square`, and packs them.
+priv fn Packed.of(panel: Vec<f64>, high: u64, at: u64, square: Vec<f64>, pivots: Vec<f64>, from: u64, rows: u64, shared: bool) -> Packed needs { std.tasks.Tasks } {
+    let depth = pivots.len()
+    if rows == 0 { return Packed { rows, depth, strips: [], quads: [] } }
+    let strips: Vec<f64> = Vec.filled(parts(rows, TALL) * TALL * depth, 0.0)
+    std.tasks.par_for_chunks_mut(mut strips, TALL * depth * if shared { 8 } else { rows }) { part, mut some =>
+        let first = part * 8 * TALL
+        for strip in 0..(some.len() / (TALL * depth)) {
+            let row = first + strip * TALL
+            let count = std.num.min(TALL, rows - row)
+            let start = strip * TALL * depth
+            for k in 0..depth { for i in 0..count { some[start + k * TALL + i] = panel[(at + k) * high + from + row + i] } }
+            behind(square, depth, mut some[start..(start + TALL * depth)])
+        }
+    }
+    let quads: Vec<f64> = Vec.filled(parts(rows, WIDE) * WIDE * depth, 0.0)
+    std.tasks.par_for_chunks_mut(mut quads, WIDE * depth * if shared { 24 } else { rows }) { part, mut some =>
+        let first = part * 24 * WIDE
+        for quad in 0..(some.len() / (WIDE * depth)) {
+            let row = first + quad * WIDE
+            let (strip, lane) = (row / TALL * TALL * depth, row % TALL)
+            for k in 0..depth { for i in 0..WIDE { some[(quad * depth + k) * WIDE + i] = strips[strip + k * TALL + lane + i] / pivots[k] } }
+        }
+    }
+    Packed { rows, depth, strips, quads }
+}
+
+/// `x = a L^-T` for `TALL` rows, column by column.
+priv fn behind(square: Vec<f64>, depth: u64, mut a: [f64]) {
+    for k in 0..depth {
+        let x = std.simd.f64x4.load_slice(a, k * TALL)
+        let y = std.simd.f64x4.load_slice(a, k * TALL + 4)
+        let z = std.simd.f64x4.load_slice(a, k * TALL + 8)
+        for j in 0..k {
+            let factor = std.simd.f64x4.splat(-square[j * depth + k])
+            x = std.simd.f64x4.fma(std.simd.f64x4.load_slice(a, j * TALL), factor, x)
+            y = std.simd.f64x4.fma(std.simd.f64x4.load_slice(a, j * TALL + 4), factor, y)
+            z = std.simd.f64x4.fma(std.simd.f64x4.load_slice(a, j * TALL + 8), factor, z)
+        }
+        std.simd.f64x4.store_slice(x, mut a, k * TALL)
+        std.simd.f64x4.store_slice(y, mut a, k * TALL + 4)
+        std.simd.f64x4.store_slice(z, mut a, k * TALL + 8)
+    }
+}
+
+/// Puts `L` back in the columns `some` of `lead` numbers, the first being column `k` of `p`,
+/// from row `top` on.
+priv fn Packed.back(p: Packed, k: u64, mut some: [f64], lead: u64, top: u64) {
+    for j in 0..(some.len() / lead) { for i in 0..p.rows { some[j * lead + top + i] = p.quads[(i / WIDE * p.depth + k + j) * WIDE + i % WIDE] } }
+}
+
+/// Eliminates the first `wide` of `high` unknowns. `panel` holds their columns, and `L` after;
+/// `rest` holds the others, `high - wide` rows and columns. Gives the pivots. Tasks share the
+/// work of a large front, each with columns of its own: the answer is the same for any number.
+fn eliminate_front(mut panel: Vec<f64>, mut rest: Vec<f64>, high: u64, wide: u64, floor: f64) -> Vec<f64> needs { std.tasks.Tasks } fails { Refused } {
+    let out: Vec<f64> = []
+    let shared = high >= SHARED
+    let beyond = high - wide
+    let at: u64 = 0
+    while at < wide {
+        let depth = std.num.min(DEEP, wide - at)
+        let square: Vec<f64> = Vec.filled(depth * depth, 0.0)
+        for k in 0..depth { for i in k..depth { square[k * depth + i] = panel[(at + k) * high + at + i] } }
+        let pivots = triangle(mut square, depth, floor) catch { Refused { column, pivot } => fail Refused { column: at + column, pivot } }
+        for k in 0..depth { for i in k..depth { panel[(at + k) * high + at + i] = square[k * depth + i] } }
+        let next = at + depth
+        let near = Packed.of(panel, high, at, square, pivots, next, wide - next, shared)
+        let far = Packed.of(panel, high, at, square, pivots, wide, beyond, shared)
+        std.tasks.par_for_chunks_mut(mut panel[(at * high)..(next * high)], high * if shared { 8 } else { DEEP }) { part, mut some =>
+            near.back(part * 8, mut some, high, next)
+            far.back(part * 8, mut some, high, wide)
+        }
+        std.tasks.par_for_chunks_mut(mut panel[(next * high)..(wide * high)], high * if shared { SHARE } else { wide }) { part, mut some =>
+            near.off(near, part * SHARE, true, mut some, high, next)
+            far.off(near, part * SHARE, false, mut some, high, wide)
+        }
+        if beyond > 0 { std.tasks.par_for_chunks_mut(mut rest, beyond * if shared { SHARE } else { beyond }) { part, mut some => far.off(far, part * SHARE, true, mut some, beyond, 0) } }
+        out.append_move(move pivots)
+        at = next
+    }
+    out
+}
+
+/// Columns of the known part of an inverse that one strip of its rows holds.
+const SPAN: u64 = 192
+
+/// `WIDE` by `WIDE` products over `count` rows: those of `w`, side by side, by the columns of
+/// `image`, whose strips of `TALL` rows are `lead` numbers apart.
+@inline(always)
+priv fn square_tile(count: u64, w: [f64], image: [f64], lead: u64) -> [simd<f64, 4>; 4] {
+    let zero = std.simd.f64x4.splat(0.0)
+    let (p, q, r, s) = (zero, zero, zero, zero)
+    let from: u64 = 0
+    while from < count {
+        let rows = std.num.min(TALL, count - from)
+        let strip: [f64] = image[(from / TALL * lead)..(from / TALL * lead + WIDE * TALL)]
+        let own: [f64] = w[(from * WIDE)..((from + rows) * WIDE)]
+        for i in 0..rows {
+            let x = std.simd.f64x4.load_slice(own, i * WIDE)
+            p = std.simd.f64x4.fma(x, std.simd.f64x4.splat(strip[i]), p)
+            q = std.simd.f64x4.fma(x, std.simd.f64x4.splat(strip[TALL + i]), q)
+            r = std.simd.f64x4.fma(x, std.simd.f64x4.splat(strip[2 * TALL + i]), r)
+            s = std.simd.f64x4.fma(x, std.simd.f64x4.splat(strip[3 * TALL + i]), s)
+        }
+        from += rows
+    }
+    [p, q, r, s]
+}
+
+/// How well an inverse is known on the unknowns of a front. The computed one differs from `Z`
+/// by a matrix between `-loss Z` and `loss Z`, as quadratic forms, and by another whose term
+/// `(i, j)` is at most `slip[i] slip[j]`. The terms of the diagonal of `Z` are at most `give`.
+/// `stiffest` is above the largest eigenvalue of the matrix, `trace` is the sum of the terms
+/// computed for the unknowns of the front.
+struct Known { give: Vec<f64>, slip: Vec<f64>, loss: f64, stiffest: f64, trace: f64 }
+
+/// The most that `loss` takes: `give` is then twice what was computed. `slip` takes the rest.
+const SPARE: f64 = 0.5
+
+/// The inverse of the eliminated matrix on the unknowns of a front, both triangles of `z`,
+/// whose corner beyond the first `wide` columns is known. From the last block back, with `W =
+/// L_below L_own^-1`: `Z_below,own = -Z_below W` and `Z_own = (L_own D L_own^T)^-1 + W^T
+/// Z_below W` (Takahashi). The terms of `W^T Z_below W` may cancel, near a singular matrix by
+/// all their digits: `known` follows what that may cost.
+fn invert_front(panel: Vec<f64>, pivots: [f64], high: u64, wide: u64, mut z: [f64], mut known: Known) needs { std.tasks.Tasks } {
+    let shared = high >= SHARED
+    let end = wide
+    while end > 0 {
+        let at = (end - 1) / DEEP * DEEP
+        let depth = end - at
+        let below = high - end
+        // `L_own^-1`, column by column.
+        let undo: Vec<f64> = Vec.filled(depth * depth, 0.0)
+        for k in 0..depth {
+            undo[k * depth + k] = 1.0
+            for j in k..depth {
+                let x = undo[k * depth + j]
+                if x != 0.0 { add_scaled(panel[((at + j) * high + at + j + 1)..((at + j) * high + end)], -x, mut undo[(k * depth + j + 1)..((k + 1) * depth)]) }
+            }
+        }
+        // `W` by `WIDE` columns, each with all its rows.
+        let groups = parts(depth, WIDE)
+        let w: Vec<f64> = Vec.filled(groups * WIDE * below, 0.0)
+        if below > 0 { std.tasks.par_for_chunks_mut(mut w, WIDE * below * if shared { 1 } else { groups }) { part, mut some =>
+            let sums: Vec<f64> = Vec.filled(below, 0.0)
+            for group in 0..(some.len() / (WIDE * below)) { for a in 0..WIDE {
+                let k = (part + group) * WIDE + a
+                if k >= depth { continue }
+                for i in 0..below { sums[i] = 0.0 }
+                for j in k..depth { add_scaled(panel[((at + j) * high + end)..((at + j) * high + high)], undo[k * depth + j], mut sums) }
+                for i in 0..below { some[(group * below + i) * WIDE + a] = sums[i] }
+            } }
+        } }
+        // `Z_below W`, by `TALL` rows.
+        let strips = parts(below, TALL)
+        let image: Vec<f64> = Vec.filled(strips * TALL * groups * WIDE, 0.0)
+        if below > 0 { std.tasks.par_for_chunks_mut(mut image, TALL * groups * WIDE * if shared { 4 } else { strips }) { part, mut some =>
+            let near: Vec<f64> = Vec.filled(TALL * std.num.min(SPAN, below), 0.0)
+            for strip in 0..(some.len() / (TALL * groups * WIDE)) {
+                let row = (part * 4 + strip) * TALL
+                let rows = std.num.min(TALL, below - row)
+                if rows < TALL { for i in 0..near.len() { near[i] = 0.0 } }
+                let from: u64 = 0
+                while from < below {
+                    let span = std.num.min(SPAN, below - from)
+                    // The rows of `Z` are its columns, which stand in one piece.
+                    for i in 0..rows {
+                        let column: [f64] = z[((end + row + i) * high + end + from)..((end + row + i) * high + end + from + span)]
+                        for j in 0..span { near[j * TALL + i] = column[j] }
+                    }
+                    for group in 0..groups {
+                        let sums = tile(span, near, w[((group * below + from) * WIDE)..((group * below + from + span) * WIDE)])
+                        for a in 0..WIDE {
+                            let start = (strip * groups * WIDE + group * WIDE + a) * TALL
+                            for k in 0..3u64 { std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(some, start + 4 * k), sums[a][k]), mut some, start + 4 * k) }
+                        }
+                    }
+                    from += span
+                }
+            }
+        } }
+        // `Z_own`, then what links it to the rows below.
+        let own: Vec<f64> = Vec.filled(depth * depth, 0.0)
+        std.tasks.par_for_chunks_mut(mut own, depth * if shared { 4 } else { depth }) { part, mut some =>
+            let columns = some.len() / depth
+            for quad in 0..parts(columns, WIDE) {
+                let first = part * 4 + quad * WIDE
+                for group in 0..=(first / WIDE) {
+                    let all = [[0.0f64, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+                    let from: u64 = 0
+                    while from < below {
+                        // Short sums, then their sum: fewer roundings for each term.
+                        let until = std.num.min(below, from + SPAN)
+                        let sums = square_tile(until - from, w[((group * below + from) * WIDE)..((group * below + until) * WIDE)], image[((from / TALL * groups * WIDE + first) * TALL)..image.len()], groups * WIDE * TALL)
+                        for a in 0..WIDE {
+                            let four = std.simd.f64x4.to_array(sums[a])
+                            for i in 0..WIDE { all[a][i] += four[i] }
+                        }
+                        from = until
+                    }
+                    for a in 0..std.num.min(WIDE, columns - quad * WIDE) {
+                        let k = first + a
+                        for i in (group * WIDE)..std.num.min(group * WIDE + WIDE, k + 1) {
+                            let sum = all[a][i % WIDE]
+                            for j in k..depth { sum += undo[i * depth + j] * undo[k * depth + j] / pivots[at + j] }
+                            some[(quad * WIDE + a) * depth + i] = sum
+                        }
+                    }
+                }
+            }
+        }
+        known.follow(panel, pivots, high, at, undo, w)
+        for k in 0..depth {
+            known.trace += own[k * depth + k]
+            known.give[at + k] = (own[k * depth + k] + known.slip[at + k] * known.slip[at + k]) / (1.0 - known.loss)
+            for i in 0..=k {
+                z[(at + k) * high + at + i] = own[k * depth + i]
+                z[(at + i) * high + at + k] = own[k * depth + i]
+            }
+        }
+        if below > 0 {
+            std.tasks.par_for_chunks_mut(mut z[(at * high)..(end * high)], high * if shared { 8 } else { depth }) { part, mut some =>
+                for column in 0..(some.len() / high) { for r in 0..below { some[column * high + end + r] = -image[(r / TALL * groups * WIDE + part * 8 + column) * TALL + r % TALL] } }
+            }
+            std.tasks.par_for_chunks_mut(mut z[(end * high)..(high * high)], high * if shared { SHARE } else { below }) { part, mut some =>
+                for column in 0..(some.len() / high) {
+                    let r = part * SHARE + column
+                    for k in 0..depth { some[column * high + at + k] = -image[(r / TALL * groups * WIDE + k) * TALL + r % TALL] }
+                }
+            }
+        }
+        end = at
+    }
+}
+
+/// What is left of `L_own undo - 1`, column by column, summed with twice the digits of a real:
+/// what `undo` rounded is known, not guessed, where guesses grow with each column.
+priv fn missed(panel: Vec<f64>, high: u64, at: u64, depth: u64, undo: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(depth * depth, 0.0)
+    let (column, low): (Vec<f64>, Vec<f64>) = (Vec.filled(depth, 0.0), Vec.filled(depth, 0.0))
+    for k in 0..depth {
+        for i in k..depth {
+            column[i] = 0.0
+            low[i] = 0.0
+        }
+        for m in (k + 1)..depth {
+            // The unit diagonal of `L_own` takes `undo` as it is; that of `undo` is exactly 1.
+            let s = exact_sum(column[m], undo[k * depth + m])
+            column[m] = s.hi
+            low[m] += s.lo
+        }
+        for m in k..depth {
+            let x = undo[k * depth + m]
+            if x == 0.0 { continue }
+            let l: [f64] = panel[((at + m) * high + at)..((at + m) * high + at + depth)]
+            for i in (m + 1)..depth {
+                let p = l[i] * x
+                let s = exact_sum(column[i], p)
+                column[i] = s.hi
+                low[i] += s.lo + std.f64.fma(l[i], x, -p)
+            }
+        }
+        for i in k..depth { out[k * depth + i] = (column[i] + low[i]).abs() }
+    }
+    out
+}
+
+priv fn total(v: Vec<f64>) -> f64 {
+    let sum = 0.0
+    for x in v { sum += x }
+    sum
+}
+
+/// The squared lengths of the columns of `D^-1/2 a`, for a lower triangle `a`.
+priv fn weight(a: Vec<f64>, pivots: [f64]) -> Vec<f64> {
+    let depth = pivots.len()
+    Vec.from_fn(depth) { k =>
+        let sum = 0.0
+        for i in k..depth { sum += a[k * depth + i] * a[k * depth + i] / pivots[i] }
+        sum
+    }
+}
+
+/// Adds what the block of columns `at` and on rounds off. What `loss` tells does not grow:
+/// `W^T E W` is under `loss W^T Z W`, so under `loss Z_own`, for any `E` under `loss Z_below`.
+/// What `slip` tells goes through `|W|`, and grows with each block. The new roundings are bounded
+/// term by term, as `|Z_ij|` is at most `s_i s_j` with `s = sqrt(give)`: those of `L_own^-1`, of
+/// `W` and of the products with `Z`. The length of these bounds is under `stiffest` times that
+/// of `Z`, none of whose eigenvalues is under `1 / stiffest`: they go to `loss` while
+/// it has room. Else they go to `slip`, which tells more where the inverse has large and small
+/// terms.
+priv fn Known.follow(mut c: Known, panel: Vec<f64>, pivots: [f64], high: u64, at: u64, undo: Vec<f64>, w: Vec<f64>) {
+    let depth = std.num.min(DEEP, pivots.len() - at)
+    let end = at + depth
+    let below = high - end
+    let own: [f64] = pivots[at..end]
+    // Roundings that one term goes through in a sum over the block, and over the rows below.
+    let unit = (2 * depth + 2).to_f64() * std.f64.EPSILON
+    let long = (std.num.min(below, SPAN) + parts(below, SPAN) + 2).to_f64() * std.f64.EPSILON
+    let left = missed(panel, high, at, depth, undo)
+    // All that rounding does to `undo` and to its products.
+    let slip = undo.map { x => unit * x.abs() }
+    for k in 0..depth { for m in k..depth {
+        let x = 2.0 * left[k * depth + m]
+        if x == 0.0 { continue }
+        for i in m..depth { slip[k * depth + i] += undo[m * depth + i].abs() * x }
+    } }
+    let far = 0.0
+    let root = Vec.from_fn(below) { i =>
+        far += c.give[end + i]
+        c.give[end + i].sqrt()
+    }
+    let reach = Vec.from_fn(depth) { j =>
+        let sum = 0.0
+        for i in 0..below { sum += panel[(at + j) * high + end + i].abs() * root[i] }
+        sum
+    }
+    // `|W|^T s`, and what rounding does to it.
+    let (near, blur) = (0.0f64, 0.0f64)
+    let blurs: Vec<f64> = []
+    for k in 0..depth {
+        let (sum, more) = (0.0f64, 0.0f64)
+        for i in 0..below { sum += w[(k / WIDE * below + i) * WIDE + k % WIDE].abs() * root[i] }
+        for i in k..depth { more += slip[k * depth + i] * reach[i] }
+        more += long * sum
+        near += sum * sum
+        blur += more * more
+        blurs.push(more)
+    }
+    let lost = c.stiffest * 2.0 * ((far.sqrt() + near.sqrt()) * blur.sqrt() + total(weight(undo, own)).sqrt() * total(weight(slip, own)).sqrt())
+    if c.loss + lost <= SPARE { c.loss += lost } else {
+        // `a b + b a` is under `(t a + b / t)^2` for any `t`: this one makes both alike.
+        let even = (unit + long).sqrt()
+        for i in 0..below { c.slip[end + i] = std.f64.max(c.slip[end + i], even * root[i]) }
+        let (sizes, moves) = (weight(undo, own), weight(slip, own))
+        for k in 0..depth { c.slip[at + k] = 2.0 * blurs[k] / even + even * sizes[k].sqrt() + moves[k].sqrt() / even }
+    }
+    for k in 0..depth { for i in 0..below { c.slip[at + k] += w[(k / WIDE * below + i) * WIDE + k % WIDE].abs() * c.slip[end + i] } }
+}
+
+/// `to += factor column`, each product rounded before the sum, as without `simd`.
+fn add_scaled(column: [f64], factor: f64, mut to: [f64]) {
+    let all = std.simd.f64x4.splat(factor)
+    let whole = to.len() / 4 * 4
+    let i: u64 = 0
+    while i < whole {
+        std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(to, i), std.simd.f64x4.mul(all, std.simd.f64x4.load_slice(column, i))), mut to, i)
+        i += 4
+    }
+    for i in whole..to.len() { to[i] += factor * column[i] }
+}
+
+/// `to -= columns x`, for the columns of `lead` numbers in `a`, from row `top` on.
+fn less_columns(a: [f64], lead: u64, top: u64, x: [f64], mut to: [f64]) { for k in 0..x.len() { if x[k] != 0.0 { add_scaled(a[(k * lead + top)..(k * lead + top + to.len())], -x[k], mut to) } } }
+
+/// `x -= columns^T from`, the same way.
+fn less_rows(a: [f64], lead: u64, top: u64, from: [f64], mut x: [f64]) { for k in 0..x.len() { x[k] -= product(a[(k * lead + top)..(k * lead + top + from.len())], from) } }
+
+/// `sum |a_i| b_i`.
+fn weighed(a: [f64], b: [f64]) -> f64 {
+    let b = b[0..a.len()]
+    let whole = a.len() / 4 * 4
+    let sums = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i < whole {
+        sums = std.simd.f64x4.fma(std.simd.f64x4.abs(std.simd.f64x4.load_slice(a, i)), std.simd.f64x4.load_slice(b, i), sums)
+        i += 4
+    }
+    let sum = std.simd.f64x4.reduce_add(sums)
+    for i in whole..a.len() { sum += a[i].abs() * b[i] }
+    sum
+}
+
+fn product(a: [f64], b: [f64]) -> f64 {
+    let b = b[0..a.len()]
+    let whole = a.len() / 8 * 8
+    let (p, q) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(0.0))
+    let i: u64 = 0
+    while i < whole {
+        p = std.simd.f64x4.fma(std.simd.f64x4.load_slice(a, i), std.simd.f64x4.load_slice(b, i), p)
+        q = std.simd.f64x4.fma(std.simd.f64x4.load_slice(a, i + 4), std.simd.f64x4.load_slice(b, i + 4), q)
+        i += 8
+    }
+    let sum = std.simd.f64x4.reduce_add(std.simd.f64x4.add(p, q))
+    for i in whole..a.len() { sum += a[i] * b[i] }
+    sum
+}

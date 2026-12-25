@@ -1,0 +1,108 @@
+/// Piecewise-linear functions given by two lists: EVOLUTIO, `IPOL`, `INTG`.
+namespace curve
+
+pub struct Curve {
+    pub color: str
+    pub x_name: str
+    pub y_name: str
+    pub xs: algebra.Reals
+    pub ys: algebra.Reals
+}
+
+pub struct Evolution { pub curves: Vec<Curve> }
+
+/// Why a pair of lists is not a function.
+@derive(Copy)
+pub enum BadCurve { Empty, Unequal, Unsorted }
+
+/// Checks that `xs` only goes up, or only goes down.
+pub fn check(xs: Vec<f64>, ys: Vec<f64>) fails { BadCurve } {
+    if xs.len() != ys.len() { fail .Unequal }
+    if xs.is_empty() { fail .Empty }
+    let up = xs[xs.len() - 1] >= xs[0]
+    for i in 1..xs.len() {
+        if (up && xs[i] < xs[i - 1]) || (!up && xs[i] > xs[i - 1]) { fail .Unsorted }
+    }
+}
+
+/// Value at `x` of a checked function, constant beyond its two ends.
+pub fn interpolate(x: f64, xs: Vec<f64>, ys: Vec<f64>) -> f64 {
+    let last = xs.len() - 1
+    let up = xs[last] >= xs[0]
+    let sign = if up { 1.0 } else { -1.0 }
+    if sign * (x - xs[0]) <= 0.0 { return ys[0] }
+    if sign * (x - xs[last]) >= 0.0 { return ys[last] }
+    // `xs[low] < x <= xs[high]` in the direction of the list.
+    let low: u64 = 0
+    let high = last
+    while high - low > 1 {
+        let mid = low + (high - low) / 2
+        if sign * (x - xs[mid]) > 0.0 { low = mid } else { high = mid }
+    }
+    ys[low] + (ys[high] - ys[low]) * ((x - xs[low]) / (xs[high] - xs[low]))
+}
+
+priv fn exact(x: f64) -> algebra.Number { algebra.Number.within(x, 0.0) }
+
+/// The same between numbers of the script, with the error of the result. A knot off
+/// by `g` moves the lines that meet there by `g` times their slope at most, as an
+/// error on `x` does; one that stands beyond `x` may decide which line counts.
+pub fn between(x: algebra.Number, xs: algebra.Reals, ys: algebra.Reals) -> algebra.Number {
+    let last = xs.len() - 1
+    let up = xs.values[last] >= xs.values[0]
+    let high: u64 = 0
+    while high < last && (if up { xs.values[high] < x.x } else { xs.values[high] > x.x }) { high += 1 }
+    // The same decimal twice is one number, whatever its real leaves out.
+    if x.written && xs.values[high] == x.x && xs.at(high).written { return ys.at(high) }
+    let near = x.gap()
+    let steep = 0.0
+    let widest = 0.0
+    let blur = ys.at(high).gap()
+    let met: u64 = 0
+    let part = 0.0
+    for i in 1..=last {
+        let (p, q) = (xs.at(i - 1).gap(), xs.at(i).gap())
+        let reach = near + std.f64.max(p, q)
+        if x.x < std.f64.min(xs.values[i - 1], xs.values[i]) - reach || x.x > std.f64.max(xs.values[i - 1], xs.values[i]) + reach { continue }
+        widest = std.f64.max(widest, reach)
+        let (from, to) = (ys.at(i - 1).gap(), ys.at(i).gap())
+        blur = std.f64.max(blur, std.f64.max(from, to))
+        let run = (xs.values[i] - xs.values[i - 1]).abs() - p - q
+        // On one line, each ordinate counts for its share.
+        met += 1
+        let far = std.f64.min(1.0, ((x.x - xs.values[i - 1]).abs() + reach) / run)
+        let back = std.f64.min(1.0, ((xs.values[i] - x.x).abs() + reach) / run)
+        part = if run > 0.0 { (1.0 + 8.0 * std.f64.EPSILON) * (back * from + far * to) } else { std.f64.INFINITY }
+        let rise = (ys.values[i] - ys.values[i - 1]).abs()
+        if rise == 0.0 || reach == 0.0 { continue }
+        steep = std.f64.max(steep, if run > 0.0 { reach * (rise / run) } else { std.f64.INFINITY })
+    }
+    let between_knots = xs.values[high] != x.x && high > 0 && (if up { x.x < xs.values[last] } else { x.x > xs.values[last] })
+    if !between_knots && widest == 0.0 { return ys.at(high) }
+    let value = interpolate(x.x, xs.values, ys.values)
+    let slip = (ys.values[high] - value).abs()
+    if between_knots {
+        // What the arithmetic rounds off, the knots taken as reals.
+        let (p, q, r, s) = (xs.values[high - 1], xs.values[high], ys.values[high - 1], ys.values[high])
+        let share = exact(x.x).minus(exact(p), x.x - p).over(exact(q).minus(exact(p), q - p), (x.x - p) / (q - p))
+        let rise = exact(s).minus(exact(r), s - r).times(share, (s - r) * share.x)
+        let own = exact(r).plus(rise, r + rise.x)
+        slip = own.gap() + (own.x - value).abs()
+    }
+    if met == 1 { blur = std.f64.min(blur, part) }
+    algebra.Number.within(value, steep + blur + slip)
+}
+
+/// Trapezoidal rule.
+pub fn Curve.integral(c: Curve) -> algebra.Number {
+    let sum = 0.0
+    let sizes = 0.0
+    for i in 1..c.xs.len() { sum += 0.5 * (c.xs.values[i] - c.xs.values[i - 1]) * (c.ys.values[i] + c.ys.values[i - 1]) }
+    // Each term rounds a few units of the sizes it is made of.
+    for i in 1..c.xs.len() {
+        let (p, q, r, s) = (c.xs.at(i - 1), c.xs.at(i), c.ys.at(i - 1), c.ys.at(i))
+        let tall = r.x.abs() + s.x.abs()
+        sizes += (q.x - p.x).abs() * (r.gap() + s.gap()) + tall * (p.gap() + q.gap()) + (8.0 + c.xs.len().to_f64()) * std.f64.EPSILON * tall * (p.x.abs() + q.x.abs())
+    }
+    algebra.Number.within(sum, sizes)
+}

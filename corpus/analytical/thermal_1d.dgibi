@@ -1,0 +1,33 @@
+* Steady 1D conduction on a one-element-high strip. SI units.
+* L=1.0 m, k=10.0 W/(m K), T0=300.0 K, T1=400.0 K, N=4
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'QUA4' 'MODE' 'PLAN' 'DEFO';
+P1 = 0. 0.;
+PM = 5.E-1 0.;
+P2 = 1. 0.;
+P3 = 1. 0.1;
+P4 = 0. 0.1;
+LB = (DROI 2 P1 PM) ET (DROI 2 PM P2);
+LR = DROI 1 P2 P3;
+LT = DROI 4 P3 P4;
+LL = DROI 1 P4 P1;
+SU = DALL LB LR LT LL 'PLAN';
+MO = MODE SU 'THERMIQUE' 'ISOTROPE';
+MA = MATE MO 'K' 1.E1;
+CN = COND MO MA;
+BL = BLOQ 'T' LL;
+BR = BLOQ 'T' LR;
+EL = DEPI BL 3.E2;
+ER = DEPI BR 4.E2;
+TE = RESO (CN ET BL ET BR) (EL ET ER);
+TMID = EXTR TE 'T' PM;
+TQ = EXTR TE 'T' (LB POIN 'PROC' (2.5E-1 0.));
+GR = GRAD MO TE;
+GX = EXCO GR 'T,X';
+QMAX = (0. - 1.E1) * (MAXI GX);
+QMIN = (0. - 1.E1) * (MINI GX);
+MESS 'RESULT_T_MID' TMID;
+MESS 'RESULT_T_QUARTER' TQ;
+MESS 'RESULT_FLUX_A' QMAX;
+MESS 'RESULT_FLUX_B' QMIN;
+FIN;

@@ -1,0 +1,30 @@
+* COQ4 cylindrical bending under an edge moment.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'QUA4';
+P1 = 0. 0. 0.;
+P2 = 1. 0. 0.;
+P3 = 1. 2.E-1 0.;
+P4 = 0. 2.E-1 0.;
+BAS = DROI 10 P1 P2;
+DRT = DROI 2 P2 P3;
+HAU = DROI 10 P3 P4;
+GAU = DROI 2 P4 P1;
+SU = DALL BAS DRT HAU GAU 'PLAN';
+MO1 = MODE SU 'MECANIQUE' 'ELASTIQUE' 'COQ4';
+MA1 = MATE MO1 'YOUN' 2.1E11 'NU' 3.E-1 'EPAI' 1.E-2;
+RI1 = RIGI MO1 MA1;
+* Cylindrical bending: no curvature across the width
+CL1 = BLOQ SU 'UY' 'RX' 'RZ';
+CL2 = BLOQ GAU 'UX' 'UZ' 'RY';
+PL = POIN DRT 'PROC' (1. 0. 0.);
+FT = (MOME 'MY' 5. PL);
+PL = POIN DRT 'PROC' (1. 1.E-1 0.);
+FT = FT ET (MOME 'MY' 1.E1 PL);
+PL = POIN DRT 'PROC' (1. 2.E-1 0.);
+FT = FT ET (MOME 'MY' 5. PL);
+U1 = RESO (RI1 ET CL1 ET CL2) FT;
+UZ = EXTR U1 'UZ' P2;
+RY = EXTR U1 'RY' P2;
+MESS 'RESULT_UZ_TIP' UZ;
+MESS 'RESULT_RY_TIP' RY;
+FIN;

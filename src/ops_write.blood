@@ -1,0 +1,444 @@
+/// `SORT`: results written under `--out-dir`, as legacy VTK, CSV or Nastran BDF.
+namespace run
+
+/// `SORT 'VTK' mesh (chpoint ...) (mchaml ...) (name) ('FORM');`
+/// `SORT 'CSV' | 'EXCE' evolution | listreel ... | table (name) ('SEPA' c);`
+/// `SORT 'NAS' mesh (name) ('FORM');`
+pub fn Machine.sort_out(m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let form: str = match a.items.try_remove(0) {
+        .Some(.Word(w)) => std.text.ascii_upper_str(w),
+        _ => fail a.error(.Unsupported, "format attendu : SORT 'VTK', 'CSV', 'EXCE' ou 'NAS'"),
+    }
+    match syntax.four(form) {
+        "VTK" => m.sort_vtk(mut a)?,
+        "CSV" | "EXCE" => m.sort_csv(mut a)?,
+        "NAS" => m.sort_nas(mut a)?,
+        _ => fail a.error(.Unsupported, "format '$form' (pris en charge : 'VTK', 'CSV', 'EXCE', 'NAS')"),
+    }
+}
+
+/// A word as compared with the options of a `SORT`. It is never cut to four
+/// characters, nor trimmed: `formation` or `' FORM'` is the name of a file, not
+/// an option.
+priv fn option_word(w: str) -> str { std.text.ascii_upper_str(w) }
+
+/// The VTK cell type of a shape, and the node of the Gibiane element that stands
+/// at each VTK position.
+priv fn vtk_cell(shape: mesh.Shape) -> (u64, Vec<u64>) {
+    match shape {
+        .Poi1 => (1, [0]),
+        .Seg2 => (3, [0, 1]),
+        .Seg3 => (21, [0, 2, 1]),
+        .Tri3 => (5, [0, 1, 2]),
+        .Tri6 => (22, [0, 2, 4, 1, 3, 5]),
+        .Qua4 => (9, [0, 1, 2, 3]),
+        .Qua8 => (23, [0, 2, 4, 6, 1, 3, 5, 7]),
+        .Tet4 => (10, [0, 1, 2, 3]),
+        .Te10 => (24, [0, 2, 4, 9, 1, 3, 5, 6, 7, 8]),
+        // VTK turns the two triangles of a wedge the other way round.
+        .Pri6 => (13, [0, 2, 1, 3, 5, 4]),
+        .Pr15 => (26, [0, 4, 2, 9, 13, 11, 5, 3, 1, 14, 12, 10, 6, 8, 7]),
+        .Cub8 => (12, [0, 1, 2, 3, 4, 5, 6, 7]),
+        .Cu20 => (25, [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 13, 15, 17, 19, 8, 9, 10, 11]),
+    }
+}
+
+priv fn checked(x: f64, a: Args) -> f64 fails { fault.Fault } {
+    if !x.is_finite() { fail a.error(.Value, "valeur non finie, fichier non ecrit") }
+    x
+}
+
+/// A VTK data name: ASCII letters, digits and `_`, unused so far.
+priv fn data_name(comp: str, mut used: Set<str>) -> str {
+    let base = ""
+    for i in 0..comp.len() {
+        let c = comp.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        base.push_byte(if plain { c } else { '_' })
+    }
+    if base.is_empty() { base = "V" }
+    let name = base.clone()
+    let n: u64 = 1
+    while !used.insert(name.clone()) {
+        n += 1
+        name = "${base}_$n"
+    }
+    name
+}
+
+priv fn scalars(mut out: std.bytes.Bytes, name: str, values: Vec<f64>) {
+    out.push_str("SCALARS $name double 1\nLOOKUP_TABLE default\n")
+    for v in values { out.push_str("$v\n") }
+}
+
+priv fn Machine.sort_vtk(m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let meshes: Vec<mesh.Mesh> = []
+    let nodals: Vec<fem.NodalField> = []
+    let elements: Vec<fem.ElementField> = []
+    let file: Option<str> = .None
+    while !a.items.is_empty() {
+        match a.any()? {
+            .Mesh(q) => meshes.push(q),
+            .Nodal(f) => nodals.push(f),
+            .Element(f) => elements.push(f),
+            .Word(w) => {
+                match option_word(w) {
+                    "FORM" | "FORMATE" => {},
+                    "BINA" | "BINAIRE" => fail a.error(.Unsupported, "VTK binaire (seul l'ASCII est ecrit)"),
+                    _ => {
+                        if file is .Some(_) { fail a.error(.Type, "argument non utilisable : '$w'") }
+                        file = .Some(w)
+                    },
+                }
+            },
+            v => fail a.error(.Type, "argument non utilisable : ${v.type_name()}"),
+        }
+    }
+    if meshes.len() != 1 { fail a.error(.Type, "un MAILLAGE attendu (reunir plusieurs maillages avec ET)") }
+    let q = meshes[0].clone()
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    let name = m.output_name(file, ".vtk")?
+
+    let nodes = q.nodes(m.geo)
+    let index: Map<u64, u64> = Map.new()
+    for i in 0..nodes.len() { index.insert(nodes[i], i) }
+
+    let title = if m.title.is_empty() { "gibiane-blood" } else { m.title.replace("\n", " ").replace("\r", " ") }
+    if title.len() > 200 { title = title[0..title.floor_char_boundary(200)].clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_str("# vtk DataFile Version 3.0\n$title\nASCII\nDATASET UNSTRUCTURED_GRID\n")
+    out.push_str("POINTS ${nodes.len()} double\n")
+    for node in nodes {
+        let p = m.geo.at(node)
+        out.push_str("${checked(p.x, a)?} ${checked(p.y, a)?} ${checked(p.z, a)?}\n")
+    }
+    let size: u64 = 0
+    for p in q.parts { size += p.count() * (p.shape.size() + 1) }
+    out.push_str("CELLS ${q.count()} $size\n")
+    for p in q.parts {
+        let (_, order) = vtk_cell(p.shape)
+        let width = p.shape.size()
+        for e in 0..p.count() {
+            out.push_str("$width")
+            for k in order { out.push_str(" ${index.lookup(m.geo.rep(p.conn[e * width + k])) ?? 0}") }
+            out.push_str("\n")
+        }
+    }
+    out.push_str("CELL_TYPES ${q.count()}\n")
+    for p in q.parts {
+        let (code, _) = vtk_cell(p.shape)
+        for _ in 0..p.count() { out.push_str("$code\n") }
+    }
+
+    // A point or an element a field does not cover is written as 0.
+    if !nodals.is_empty() {
+        out.push_str("POINT_DATA ${nodes.len()}\n")
+        let used: Set<str> = Set.new()
+        for f in nodals {
+            let covered = false
+            for part in f.parts {
+                let values: Vec<f64> = Vec.filled(nodes.len(), 0.0)
+                for i in 0..part.nodes.len() {
+                    if index.lookup(m.geo.rep(part.nodes[i])) is .Some(at) {
+                        values[at] = checked(part.values[i], a)?
+                        covered = true
+                    }
+                }
+                scalars(mut out, data_name(part.comp, mut used), values)
+            }
+            if !covered { fail a.error(.Value, "le CHPOINT n'a aucun noeud du maillage") }
+        }
+    }
+    if !elements.is_empty() {
+        out.push_str("CELL_DATA ${q.count()}\n")
+        let used: Set<str> = Set.new()
+        for f in elements {
+            for (comp, values) in m.cell_values(q, f, a)? { scalars(mut out, data_name(comp, mut used), values) }
+        }
+    }
+    write_output(m.out_dir, name, out.view_of())?
+}
+
+/// One value per element of `q` for each component of `f`: the mean over the
+/// points of the element.
+priv fn Machine.cell_values(m: Machine, q: mesh.Mesh, f: fem.ElementField, a: Args) -> Vec<(str, Vec<f64>)> fails { fault.Fault } {
+    let cells: Map<str, u64> = Map.new()
+    let twins: Vec<(u64, u64)> = []
+    let count: u64 = 0
+    for p in q.parts {
+        let width = p.shape.size()
+        for e in 0..p.count() {
+            let key = mesh.signature(m.geo, p.shape, p.conn.slice(e * width, (e + 1) * width))
+            match cells.lookup(key) {
+                .Some(first) => twins.push((first, count)),
+                .None => cells.insert(key, count),
+            }
+            count += 1
+        }
+    }
+    let names: Vec<str> = []
+    for z in f.zones {
+        for c in z.comps { if !names.contains(c) { names.push(c.clone()) } }
+    }
+    let out: Vec<(str, Vec<f64>)> = []
+    let covered = false
+    for comp in names {
+        let values: Vec<f64> = Vec.filled(count, 0.0)
+        let seen: Set<u64> = Set.new()
+        for z in f.zones {
+            let width = z.part.shape.size()
+            for c in 0..z.comps.len() {
+                if z.comps[c] != comp { continue }
+                for e in 0..z.part.count() {
+                    let key = mesh.signature(m.geo, z.part.shape, z.part.conn.slice(e * width, (e + 1) * width))
+                    let .Some(cell) = cells.lookup(key) else { continue }
+                    if !seen.insert(cell) { fail a.error(.Value, "composante '$comp' donnee deux fois sur le meme element du MCHAML") }
+                    let mean = 0.0
+                    for point in 0..z.points { mean += checked(z.value(e, point, c), a)? / z.points.to_f64() }
+                    values[cell] = checked(mean, a)?
+                    covered = true
+                }
+            }
+        }
+        for (first, again) in twins { values[again] = values[first] }
+        out.push((comp.clone(), values))
+    }
+    if !covered { fail a.error(.Value, "le MCHAML n'a aucun element du maillage") }
+    out
+}
+
+priv fn Machine.sort_csv(m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let separator = ";"
+    let file: Option<str> = .None
+    let lists: Vec<algebra.Reals> = []
+    let curves: Vec<curve.Curve> = []
+    let tables: Vec<u64> = []
+    while !a.items.is_empty() {
+        match a.any()? {
+            .Reals(xs) => lists.push(xs),
+            .Evolution(e) => { for c in e.curves { curves.push(c.clone()) } },
+            .Table(t) => tables.push(t),
+            .Word(w) => {
+                if option_word(w) == "SEPA" || option_word(w) == "SEPARATEUR" {
+                    separator = a.word()?
+                    if separator.char_count() != 1 { fail a.error(.Unsupported, "separateur '$separator' (un seul caractere attendu)") }
+                    if "0123456789+-.eEdD\n\r".contains(separator) { fail a.error(.Value, "separateur '$separator' ambigu avec un nombre") }
+                    continue
+                }
+                if file is .Some(_) { fail a.error(.Type, "argument non utilisable : '$w'") }
+                file = .Some(w)
+            },
+            v => fail a.error(.Type, "EVOLUTIO, LISTREEL ou TABLE attendu, pas ${v.type_name()}"),
+        }
+    }
+    let kinds: u64 = (if lists.is_empty() { 0 } else { 1 }) + (if curves.is_empty() { 0 } else { 1 }) + tables.len()
+    if kinds != 1 { fail a.error(.Type, "une EVOLUTIO, des LISTREEL ou une TABLE de LISTREEL attendu") }
+    let name = m.output_name(file, ".csv")?
+    let out = std.bytes.Bytes.new()
+    if !curves.is_empty() {
+        if curves.len() > 1 { fail a.error(.Unsupported, "EVOLUTIO a ${curves.len()} courbes (en extraire une avec EXTR 'COUR')") }
+        let c = curves[0].clone()
+        if !c.x_name.is_empty() || !c.y_name.is_empty() {
+            // A title must not add a column or a line.
+            let other = if separator == "_" { "-" } else { "_" }
+            let plain: Vec<str> = []
+            for title in [c.x_name, c.y_name] { plain.push(title.replace("\n", " ").replace("\r", " ").replace(separator, other)) }
+            out.push_str("${std.text.join(plain, separator)}\n")
+        }
+        lists = [c.xs, c.ys]
+    } else if !tables.is_empty() {
+        let t = tables[0]
+        for i in 1..=m.tables[t].len() {
+            let .Some(.Reals(xs)) = m.tables[t].lookup(.Int(i.to_i64())) else {
+                fail a.error(.Value, "TABLE de LISTREEL indexee de 1 a ${m.tables[t].len()} attendue (indice $i)")
+            }
+            lists.push(xs)
+        }
+    }
+    if lists.is_empty() || lists[0].len() == 0 { fail a.error(.Value, "aucune valeur a ecrire") }
+    for l in lists {
+        if l.len() != lists[0].len() { fail a.error(.Value, "LISTREEL de longueurs differentes (${lists[0].len()} et ${l.len()})") }
+    }
+    for i in 0..lists[0].len() {
+        for c in 0..lists.len() {
+            if c > 0 { out.push_str(separator) }
+            out.push_str("${checked(lists[c].values[i], a)?}")
+        }
+        out.push_str("\n")
+    }
+    write_output(m.out_dir, name, out.view_of())?
+}
+
+/// The Nastran card of a shape and the node of the Gibiane element that stands
+/// at each of its grid fields.
+priv fn nas_card(shape: mesh.Shape) -> Option<(str, Vec<u64>)> {
+    let card: (str, Vec<u64>) = match shape {
+        .Seg2 => ("CROD", [0, 1]),
+        .Tri3 => ("CTRIA3", [0, 1, 2]),
+        .Tri6 => ("CTRIA6", [0, 2, 4, 1, 3, 5]),
+        .Qua4 => ("CQUAD4", [0, 1, 2, 3]),
+        .Qua8 => ("CQUAD8", [0, 2, 4, 6, 1, 3, 5, 7]),
+        .Tet4 => ("CTETRA", [0, 1, 2, 3]),
+        .Te10 => ("CTETRA", [0, 2, 4, 9, 1, 3, 5, 6, 7, 8]),
+        .Pri6 => ("CPENTA", [0, 1, 2, 3, 4, 5]),
+        // Corners, then the mid-side nodes of the base, the height and the top.
+        .Pr15 => ("CPENTA", [0, 2, 4, 9, 11, 13, 1, 3, 5, 6, 7, 8, 10, 12, 14]),
+        .Cub8 => ("CHEXA", [0, 1, 2, 3, 4, 5, 6, 7]),
+        .Cu20 => ("CHEXA", [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 8, 9, 10, 11, 13, 15, 17, 19]),
+        .Poi1 | .Seg3 => return .None,
+    }
+    .Some(card)
+}
+
+/// A real in the 16 characters of a large field, with the most digits that fit and
+/// read back as a finite number. `None` when no writing does.
+priv fn nas_real(v: f64) -> Option<str> {
+    let best = ""
+    let miss = std.f64.INFINITY
+    for scientific in [true, false] {
+        for k in 0u64..=15 {
+            let after = 15 - k
+            let text = if scientific { format.exponent(v, 1, after) } else { format.fixed(v, after) }
+            if text.len() > 16 { continue }
+            // The largest numbers round up past every finite one: fewer digits then.
+            let back = try { std.num.parse_f64(text)? } catch { _ => std.f64.INFINITY }
+            if !back.is_finite() { continue }
+            let off = (back - v).abs()
+            if best.is_empty() || off < miss {
+                best = text.clone()
+                miss = off
+            }
+            break
+        }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+priv fn read_back(text: str, a: Args) -> f64 fails { fault.Fault } {
+    try { std.num.parse_f64(text)? } catch { _ => fail a.error(.Value, "coordonnee sans ecriture finie en format BDF") }
+}
+
+/// An identifier that fits the 8 characters of a small field.
+pub fn nas_id(n: u64) -> Option<str> {
+    if n > 99_999_999 { .None } else { .Some("$n") }
+}
+
+/// `text` filling a field of `width` characters.
+priv fn field(mut out: std.bytes.Bytes, text: str, width: u64) {
+    out.push_str(text)
+    for _ in text.len()..width { out.push_str(" ") }
+}
+
+priv fn Machine.sort_nas(m: Machine, mut a: Args) needs { std.sys.Fs } fails { fault.Fault } {
+    let meshes: Vec<mesh.Mesh> = []
+    let file: Option<str> = .None
+    while !a.items.is_empty() {
+        match a.any()? {
+            .Mesh(q) => meshes.push(q),
+            .Word(w) => {
+                match option_word(w) {
+                    "FORM" | "FORMATE" => {},
+                    "BINA" | "BINAIRE" => fail a.error(.Unsupported, "Nastran binaire (seul le texte est ecrit)"),
+                    _ => {
+                        if file is .Some(_) { fail a.error(.Type, "argument non utilisable : '$w'") }
+                        file = .Some(w)
+                    },
+                }
+            },
+            v => fail a.error(.Type, "MAILLAGE attendu pour 'NAS', pas ${v.type_name()}"),
+        }
+    }
+    if meshes.len() != 1 { fail a.error(.Type, "un MAILLAGE attendu (reunir plusieurs maillages avec ET)") }
+    let q = meshes[0].clone()
+    if q.count() == 0 { fail a.error(.Value, "maillage vide") }
+    for p in q.parts {
+        if nas_card(p.shape) is .None { fail a.error(.Unsupported, "pas de carte Nastran pour les elements ${p.shape.name()}") }
+    }
+    // A name keeps the extension it has (`.bdf`, `.dat`...).
+    let name = m.bulk_name(file)?
+
+    let nodes = q.nodes(m.geo)
+    if nas_id(nodes.len()) is .None { fail a.error(.Limit, "plus de 99999999 noeuds") }
+    if nas_id(q.count()) is .None { fail a.error(.Limit, "plus de 99999999 elements") }
+    let index: Map<u64, u64> = Map.new()
+    for i in 0..nodes.len() { index.insert(nodes[i], i + 1) }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("$ gibiane-blood\nBEGIN BULK\n")
+    // Two points that differ must not be written alike.
+    let written: Map<str, mesh.Vec3> = Map.new()
+    // The points as a reader of the file gets them.
+    let read = mesh.Geometry.new()
+    for i in 0..nodes.len() {
+        let p = m.geo.at(nodes[i])
+        let .Some(x) = nas_real(checked(p.x, a)?) else { fail a.error(.Value, "coordonnee sans ecriture finie en format BDF") }
+        let .Some(y) = nas_real(checked(p.y, a)?) else { fail a.error(.Value, "coordonnee sans ecriture finie en format BDF") }
+        let .Some(z) = nas_real(checked(p.z, a)?) else { fail a.error(.Value, "coordonnee sans ecriture finie en format BDF") }
+        let key = "$x $y $z"
+        if written.lookup(key) is .Some(other) && !(other.x == p.x && other.y == p.y && other.z == p.z) {
+            fail a.error(.Value, "des points distincts s'ecrivent de meme en format BDF (coordonnees trop grandes devant le maillage)")
+        }
+        written.insert(key, p)
+        let _ = read.add(mesh.Vec3 { x: read_back(x, a)?, y: read_back(y, a)?, z: read_back(z, a)? }, 0.0)
+        field(mut out, "GRID*", 8)
+        field(mut out, "${i + 1}", 16)
+        field(mut out, "", 16)
+        field(mut out, x, 16)
+        field(mut out, y, 16)
+        out.push_str("\n")
+        field(mut out, "*", 8)
+        out.push_str("$z\n")
+    }
+    // Nothing is written of a mesh that `ELIM` or `DEPL` has flattened, or that
+    // the digits of the file flatten.
+    for p in q.parts {
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => m.geo.rep(id) }
+            let seen: Set<u64> = Set.new()
+            for id in ids { let _ = seen.insert(id) }
+            let file_ids = ids.map { id => (index.lookup(id) ?? 1) - 1 }
+            if seen.len() != size || mesh.flat(m.geo, p.shape, ids) || mesh.flat(read, p.shape, file_ids) {
+                fail a.error(.Value, "element ${p.shape.name()} degenere (noeuds confondus, longueur, surface ou volume nul, en memoire ou tel qu'ecrit) : export BDF refuse")
+            }
+        }
+    }
+    let element: u64 = 0
+    for p in q.parts {
+        let .Some((card, order)) = nas_card(p.shape) else { continue }
+        let size = p.shape.size()
+        for e in 0..p.count() {
+            element += 1
+            let ids = p.conn.slice(e * size, (e + 1) * size).map { id => m.geo.rep(id) }
+            // A solid numbered inside out, as written, goes the other way round.
+            if p.shape.dim() == 3 && mesh.inside_out(read, p.shape, ids.map { id => (index.lookup(id) ?? 1) - 1 }) { ids = turned_over(p.shape, ids) }
+            field(mut out, card, 8)
+            field(mut out, "$element", 8)
+            field(mut out, "1", 8)
+            let used: u64 = 2
+            for k in order {
+                if used == 8 {
+                    // The marker ends the line and begins the one that goes on.
+                    out.push_str("+\n")
+                    field(mut out, "+", 8)
+                    used = 0
+                }
+                field(mut out, "${index.lookup(ids[k]) ?? 0}", 8)
+                used += 1
+            }
+            out.push_str("\n")
+        }
+    }
+    out.push_str("ENDDATA\n")
+    write_output(m.out_dir, name, out.view_of())?
+}
+
+/// The nodes of the same solid with its base, and so its sign, the other way round.
+priv fn turned_over(shape: mesh.Shape, ids: Vec<u64>) -> Vec<u64> {
+    let swap: Vec<u64> = match shape.linear() {
+        .Tet4 => [0, 2, 1, 3],
+        .Pri6 => [0, 2, 1, 3, 5, 4],
+        _ => [0, 3, 2, 1, 4, 7, 6, 5],
+    }
+    shape.layout().map { pair => ids[shape.between(swap[pair.0], swap[pair.1])] }
+}

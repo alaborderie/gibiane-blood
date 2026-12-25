@@ -1,0 +1,65 @@
+* Procedures: DEBP/ARGU/RESPRO/FINP and recursion.
+OPTI 'ECHO' 0;
+DEBP FACTO N*'ENTIER';
+  SI (N <EG 1);
+    R = 1;
+  SINON;
+    M = N - 1;
+    R = N * (FACTO M);
+  FINSI;
+RESPRO R;
+FINP;
+DEBP FIBO N*'ENTIER';
+  SI (N <EG 2);
+    R = 1;
+  SINON;
+    M1 = N - 1;
+    M2 = N - 2;
+    R = (FIBO M1) + (FIBO M2);
+  FINSI;
+RESPRO R;
+FINP;
+* Optional argument with a default
+DEBP SCALE X*'FLOTTANT' FAC/'FLOTTANT';
+  SI (NON (EXIS FAC));
+    FAC = 2.;
+  FINSI;
+  R = X * FAC;
+RESPRO R;
+FINP;
+* Arguments read with ARGU, two results
+DEBP SUMPRO;
+  ARGU A*'ENTIER' B*'ENTIER';
+  S = A + B;
+  P = A * B;
+RESPRO S P;
+FINP;
+* Typed optional arguments are matched by type, not position
+DEBP BYTYPE I/'ENTIER' X/'FLOTTANT';
+  R = X * (FLOT I);
+RESPRO R;
+FINP;
+* Assignments inside a procedure stay local
+DEBP MYSCOP Z*'FLOTTANT';
+  KEEP = 99.;
+  R = Z + KEEP;
+RESPRO R;
+FINP;
+F10 = FACTO 10;
+F12 = FIBO 12;
+V1 = SCALE 3.5;
+V2 = SCALE 3.5 4.;
+SS PP = SUMPRO 6 7;
+V3 = BYTYPE 2.5 3;
+KEEP = 10.;
+V4 = MYSCOP 1.;
+MESS 'RESULT_FACT_10' F10;
+MESS 'RESULT_FIB_12' F12;
+MESS 'RESULT_DEFAULT_ARG' V1;
+MESS 'RESULT_GIVEN_ARG' V2;
+MESS 'RESULT_ARGU_SUM' SS;
+MESS 'RESULT_ARGU_PROD' PP;
+MESS 'RESULT_TYPED_ARGS' V3;
+MESS 'RESULT_LOCAL_RET' V4;
+MESS 'RESULT_CALLER_VAR' KEEP;
+FIN;

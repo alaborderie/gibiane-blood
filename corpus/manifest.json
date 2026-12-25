@@ -1,0 +1,624 @@
+{
+  "schema": "gibiane-corpus/v1",
+  "units": "SI: m, m2, m4, Pa, N, N*m, rad, K, W/(m K), W/m2",
+  "tolerance_rationale": "Linear elements (BARR, Hermite POUT, QUA4 on a linear field) give exact nodal values, so the only expected gap is MESS print rounding (about 6 significant digits, <= 5e-6 relative). rtol 1e-4 leaves a 20x margin and still rejects any modelling error. atol is a floor in the quantity's unit. Pass if |x - ref| <= max(atol, rtol*|ref|).",
+  "oracle_validation": "No case has been run on real Cast3M yet.",
+  "cases": [
+    {
+      "id": "axial_bar",
+      "kind": "analytical",
+      "file": "corpus/analytical/axial_bar.dgibi",
+      "sha256": "3377fda2e60c43c74b22b46f43e25a57f60c8a8595db2928bfad05688362d4c0",
+      "parameters": {
+        "lg": 2.0,
+        "sec": 0.01,
+        "you": 210000000000.0,
+        "force": 10000.0,
+        "n": 4
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        },
+        "RESULT_SIGMA": {
+          "value": 1000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "F/A"
+        },
+        "RESULT_EPSILON": {
+          "value": 4.7619047619047615e-06,
+          "unit": "-",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F/(E*A)"
+        },
+        "RESULT_REACTION": {
+          "value": -10000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "-F"
+        }
+      }
+    },
+    {
+      "id": "axial_bar_n10",
+      "kind": "analytical",
+      "file": "corpus/analytical/axial_bar_n10.dgibi",
+      "sha256": "c3ffb737d637c940e98ec88f489e2288cbe1895410d245d28b945e6c3cda8dd9",
+      "parameters": {
+        "lg": 2.0,
+        "sec": 0.01,
+        "you": 210000000000.0,
+        "force": 10000.0,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        },
+        "RESULT_SIGMA": {
+          "value": 1000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "F/A"
+        },
+        "RESULT_EPSILON": {
+          "value": 4.7619047619047615e-06,
+          "unit": "-",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F/(E*A)"
+        },
+        "RESULT_REACTION": {
+          "value": -10000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "-F"
+        }
+      }
+    },
+    {
+      "id": "axial_bar_n20",
+      "kind": "analytical",
+      "file": "corpus/analytical/axial_bar_n20.dgibi",
+      "sha256": "5ac0a38c87fbfd8a498a66d9cd8d0a3ea0728415c524b4a775c569ded3855048",
+      "parameters": {
+        "lg": 2.0,
+        "sec": 0.01,
+        "you": 210000000000.0,
+        "force": 10000.0,
+        "n": 20
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        },
+        "RESULT_SIGMA": {
+          "value": 1000000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "F/A"
+        },
+        "RESULT_EPSILON": {
+          "value": 4.7619047619047615e-06,
+          "unit": "-",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F/(E*A)"
+        },
+        "RESULT_REACTION": {
+          "value": -10000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "-F"
+        }
+      }
+    },
+    {
+      "id": "axial_bar_e70_f25k",
+      "kind": "analytical",
+      "file": "corpus/analytical/axial_bar_e70_f25k.dgibi",
+      "sha256": "5b6d59ff490e9d655f3584b580541df504424a7f5d11fda9aafddabf74b15888",
+      "parameters": {
+        "lg": 2.0,
+        "sec": 0.01,
+        "you": 70000000000.0,
+        "force": 25000.0,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 7.142857142857143e-05,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 3.571428571428572e-05,
+          "unit": "m",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        },
+        "RESULT_SIGMA": {
+          "value": 2500000.0,
+          "unit": "Pa",
+          "atol": 1.0,
+          "rtol": 0.0001,
+          "formula": "F/A"
+        },
+        "RESULT_EPSILON": {
+          "value": 3.571428571428572e-05,
+          "unit": "-",
+          "atol": 1e-10,
+          "rtol": 0.0001,
+          "formula": "F/(E*A)"
+        },
+        "RESULT_REACTION": {
+          "value": -25000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "-F"
+        }
+      }
+    },
+    {
+      "id": "cantilever_beam",
+      "kind": "analytical",
+      "file": "corpus/analytical/cantilever_beam.dgibi",
+      "sha256": "2058bcdecb9308ec5c5432924c528bb94ae2c958b920dbc1c2725c277f52b798",
+      "parameters": {
+        "lg": 2.0,
+        "you": 210000000000.0,
+        "iz": 8e-06,
+        "force": 1000.0,
+        "n": 4
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3*E*I)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2*E*I)"
+        },
+        "RESULT_V_ROOT": {
+          "value": 1000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F (minus the FY reaction)"
+        },
+        "RESULT_M_ROOT": {
+          "value": 2000.0,
+          "unit": "N*m",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F*L (minus the MZ reaction)"
+        }
+      }
+    },
+    {
+      "id": "cantilever_beam_n10",
+      "kind": "analytical",
+      "file": "corpus/analytical/cantilever_beam_n10.dgibi",
+      "sha256": "885a1d65c282aabd142778d4a2f01d15a91b7f799c71d37ec71bf7572899de65",
+      "parameters": {
+        "lg": 2.0,
+        "you": 210000000000.0,
+        "iz": 8e-06,
+        "force": 1000.0,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3*E*I)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2*E*I)"
+        },
+        "RESULT_V_ROOT": {
+          "value": 1000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F (minus the FY reaction)"
+        },
+        "RESULT_M_ROOT": {
+          "value": 2000.0,
+          "unit": "N*m",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F*L (minus the MZ reaction)"
+        }
+      }
+    },
+    {
+      "id": "cantilever_beam_n20",
+      "kind": "analytical",
+      "file": "corpus/analytical/cantilever_beam_n20.dgibi",
+      "sha256": "2acf2ecba9596ab35379a61d3a631b6f0061ca8e7e58ce4fe34b36508c54de14",
+      "parameters": {
+        "lg": 2.0,
+        "you": 210000000000.0,
+        "iz": 8e-06,
+        "force": 1000.0,
+        "n": 20
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3*E*I)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2*E*I)"
+        },
+        "RESULT_V_ROOT": {
+          "value": 1000.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F (minus the FY reaction)"
+        },
+        "RESULT_M_ROOT": {
+          "value": 2000.0,
+          "unit": "N*m",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F*L (minus the MZ reaction)"
+        }
+      }
+    },
+    {
+      "id": "cantilever_beam_l3_f500",
+      "kind": "analytical",
+      "file": "corpus/analytical/cantilever_beam_l3_f500.dgibi",
+      "sha256": "829655569535a5dbbaf16f88e2e8f130fba635aecd66e8b70d13d1e39a2df4ee",
+      "parameters": {
+        "lg": 3.0,
+        "you": 210000000000.0,
+        "iz": 8e-06,
+        "force": 500.0,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0026785714285714286,
+          "unit": "m",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3*E*I)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0013392857142857143,
+          "unit": "rad",
+          "atol": 1e-09,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2*E*I)"
+        },
+        "RESULT_V_ROOT": {
+          "value": 500.0,
+          "unit": "N",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F (minus the FY reaction)"
+        },
+        "RESULT_M_ROOT": {
+          "value": 1500.0,
+          "unit": "N*m",
+          "atol": 0.001,
+          "rtol": 0.0001,
+          "formula": "F*L (minus the MZ reaction)"
+        }
+      }
+    },
+    {
+      "id": "thermal_1d",
+      "kind": "analytical",
+      "file": "corpus/analytical/thermal_1d.dgibi",
+      "sha256": "1029c51e9c661b79eaaa9d2b956ae93dde2e94c9d609c920a837811bf237c9bd",
+      "parameters": {
+        "lg": 1.0,
+        "k": 10.0,
+        "t0": 300.0,
+        "t1": 400.0,
+        "n": 4
+      },
+      "quantities": {
+        "RESULT_T_MID": {
+          "value": 350.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)/2"
+        },
+        "RESULT_T_QUARTER": {
+          "value": 325.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)*x/L at node x=0.25"
+        },
+        "RESULT_FLUX_A": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        },
+        "RESULT_FLUX_B": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        }
+      }
+    },
+    {
+      "id": "thermal_1d_n10",
+      "kind": "analytical",
+      "file": "corpus/analytical/thermal_1d_n10.dgibi",
+      "sha256": "245217b9c58f1c3e9a58bbddd4611db9d88a230c56299ea2d2800659555dd472",
+      "parameters": {
+        "lg": 1.0,
+        "k": 10.0,
+        "t0": 300.0,
+        "t1": 400.0,
+        "n": 10
+      },
+      "quantities": {
+        "RESULT_T_MID": {
+          "value": 350.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)/2"
+        },
+        "RESULT_T_QUARTER": {
+          "value": 330.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)*x/L at node x=0.3"
+        },
+        "RESULT_FLUX_A": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        },
+        "RESULT_FLUX_B": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        }
+      }
+    },
+    {
+      "id": "thermal_1d_n40",
+      "kind": "analytical",
+      "file": "corpus/analytical/thermal_1d_n40.dgibi",
+      "sha256": "bd9ba8ce23c632f61644e9eeb3cad6551393c8fd89877b34036743df2901f04d",
+      "parameters": {
+        "lg": 1.0,
+        "k": 10.0,
+        "t0": 300.0,
+        "t1": 400.0,
+        "n": 40
+      },
+      "quantities": {
+        "RESULT_T_MID": {
+          "value": 350.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)/2"
+        },
+        "RESULT_T_QUARTER": {
+          "value": 325.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)*x/L at node x=0.25"
+        },
+        "RESULT_FLUX_A": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        },
+        "RESULT_FLUX_B": {
+          "value": -1000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        }
+      }
+    },
+    {
+      "id": "thermal_1d_k50",
+      "kind": "analytical",
+      "file": "corpus/analytical/thermal_1d_k50.dgibi",
+      "sha256": "e355a4c22842cbe6f243bda5c9a384136ba299c8fbdb4d37e24f6fe81b7077aa",
+      "parameters": {
+        "lg": 1.0,
+        "k": 50.0,
+        "t0": 250.0,
+        "t1": 550.0,
+        "n": 20
+      },
+      "quantities": {
+        "RESULT_T_MID": {
+          "value": 400.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)/2"
+        },
+        "RESULT_T_QUARTER": {
+          "value": 325.0,
+          "unit": "K",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "T0+(T1-T0)*x/L at node x=0.25"
+        },
+        "RESULT_FLUX_A": {
+          "value": -15000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        },
+        "RESULT_FLUX_B": {
+          "value": -15000.0,
+          "unit": "W/m2",
+          "atol": 0.01,
+          "rtol": 0.0001,
+          "formula": "-k*(T1-T0)/L"
+        }
+      }
+    },
+    {
+      "id": "syntax_error",
+      "kind": "negative",
+      "file": "corpus/negative/syntax_error.dgibi",
+      "sha256": "808b1e0ff7e6011ace23d7b726b3f361f375c2b49fd40b535b1e7290f4bfdc29",
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "unknown_operator",
+      "kind": "negative",
+      "file": "corpus/negative/unknown_operator.dgibi",
+      "sha256": "cf85ae0b71a74bb9f35fb77300045fc2d3da5ad9f08552bed377e185189af1d2",
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "division_by_zero",
+      "kind": "negative",
+      "file": "corpus/negative/division_by_zero.dgibi",
+      "sha256": "375be7b29ae40bf6e03c1843e237f94e2ea4af8e67d390a78694c059529a0328",
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "singular_stiffness",
+      "kind": "negative",
+      "file": "corpus/negative/singular_stiffness.dgibi",
+      "sha256": "2c563793136c38395bb78f3fa9e34db0215560573549c6424da24c8514b0e7d4",
+      "expect_error": true,
+      "quantities": {}
+    },
+    {
+      "id": "type_mismatch",
+      "kind": "negative",
+      "file": "corpus/negative/type_mismatch.dgibi",
+      "sha256": "b90ece24a003156dd73a3bd2fad8ff3c4438f96691f3b65cfeb71c06b0bba45c",
+      "expect_error": true,
+      "quantities": {}
+    }
+  ],
+  "cea_examples": [
+    {
+      "name": "poutre1",
+      "url": "https://www-cast3m.cea.fr/index.php?exemple=poutre1&page=exemples",
+      "file": null,
+      "sha256": null,
+      "retrieved": "2026-12-24",
+      "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+      "http_status": 403,
+      "state": "blocked"
+    },
+    {
+      "name": "traction",
+      "url": "https://www-cast3m.cea.fr/index.php?exemple=traction&page=exemples",
+      "file": null,
+      "sha256": null,
+      "retrieved": "2026-12-24",
+      "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+      "http_status": 403,
+      "state": "blocked"
+    },
+    {
+      "name": "waam1",
+      "url": "https://www-cast3m.cea.fr/index.php?exemple=waam1&page=exemples",
+      "file": null,
+      "sha256": null,
+      "retrieved": "2026-12-24",
+      "attribution": "Cast3M examples, (c) CEA. Not redistributed here.",
+      "http_status": 403,
+      "state": "blocked"
+    }
+  ]
+}

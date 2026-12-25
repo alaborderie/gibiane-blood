@@ -1,0 +1,950 @@
+/// Element kernels. Each law gives, at a set of stations, the strain operator
+/// `b` and the stress operator `s = D b`; stiffness, strains and stresses all
+/// follow from those two matrices.
+namespace fem
+
+/// Material and section constants of one element.
+pub struct Props {
+    names: Vec<str>
+    values: Vec<f64>
+}
+
+/// Property names `MATE` and `CARA` accept.
+const KNOWN: [str; 26] = ["YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
+    "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
+/// Properties only one kind of zone reads. Elsewhere they would be ignored
+/// silently, so they are refused.
+const SHEAR_SECTIONS: [str; 2] = ["SECY", "SECZ"]
+const ALONG_AXES: [str; 9] = ["YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
+const ALIKE_IN_ALL: [str; 5] = ["YOUN", "NU", "ALPH", "TREF", "TRAC"]
+
+priv fn among(names: [str], name: str) -> bool {
+    for k in names { if k == name { return true } }
+    false
+}
+
+pub fn known_property(name: str) -> bool { among(KNOWN, name) }
+
+/// The model word that `name` needs and `z` lacks, or the one it contradicts.
+pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {
+    if among(SHEAR_SECTIONS, name) && z.law != .Timoshenko { return .Some("demande un modele TIMO") }
+    if name == "EPAI" && z.law != .Shell { return .Some("demande un modele COQ4") }
+    if among(ALONG_AXES, name) && !z.orthotropic { return .Some("demande un modele ORTHOTROPE") }
+    if among(ALIKE_IN_ALL, name) && z.orthotropic { return .Some("est reserve aux materiaux isotropes, le modele est ORTHOTROPE") }
+    .None
+}
+
+/// Constants of element `e` of `part`, gathered from every field zone on the same elements.
+fn props_at(zones: Vec<FieldZone>, e: u64) -> Props {
+    let names: Vec<str> = []
+    let values: Vec<f64> = []
+    for z in zones {
+        for c in 0..z.comps.len() {
+            names.push(z.comps[c].clone())
+            values.push(z.value(e, 0, c))
+        }
+    }
+    Props { names, values }
+}
+
+fn zones_on(field: ElementField, part: mesh.Part) -> Vec<FieldZone> {
+    let out: Vec<FieldZone> = []
+    for z in field.zones {
+        if z.part == part { out.push(z.clone()) }
+    }
+    out
+}
+
+pub fn Props.find(p: Props, name: str) -> Option<f64> {
+    for i in 0..p.names.len() {
+        if p.names[i] == name { return .Some(p.values[i]) }
+    }
+    .None
+}
+
+fn Props.need(p: Props, name: str) -> f64 fails { fault.Fault } {
+    let .Some(v) = p.find(name) else { fail fault.of(.Value, "propriete '$name' absente du materiau ou des caracteristiques") }
+    v
+}
+
+fn Props.positive(p: Props, name: str) -> f64 fails { fault.Fault } {
+    let v = p.need(name)?
+    if !(v > 0.0) { fail fault.of(.Value, "la propriete '$name' doit etre strictement positive (valeur : $v)") }
+    v
+}
+
+fn Props.poisson(p: Props) -> f64 fails { fault.Fault } {
+    let nu = p.need("NU")?
+    if !(nu > -1.0 && nu < 0.5) { fail fault.of(.Value, "NU doit etre compris entre -1 et 0.5 exclus (valeur : $nu)") }
+    nu
+}
+
+/// Section of a conducting line, 1 by default; surfaces have a unit thickness.
+priv fn Props.conducting_section(p: Props, shape: mesh.Shape) -> f64 fails { fault.Fault } {
+    if shape.dim() == 1 && p.find("SECT") is .Some(_) { p.positive("SECT")? } else { 1.0 }
+}
+
+/// One evaluation point: `b` and `s` are `rows x unknowns`, row by row.
+struct Station {
+    weight: f64
+    b: Vec<f64>
+    s: Vec<f64>
+}
+
+@derive(Copy, Eq)
+enum Purpose { Integrate, Output }
+
+pub fn Zone.dofs(z: Zone) -> Vec<Dof> {
+    match z.law {
+        .Thermal | .Convection => [Dof.T],
+        .Shell => [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz],
+        .Beam | .Timoshenko => if z.space.dim == 2 { [Dof.Ux, Dof.Uy, Dof.Rz] } else { [Dof.Ux, Dof.Uy, Dof.Uz, Dof.Rx, Dof.Ry, Dof.Rz] },
+        .Bar | .Solid => {
+            if z.space.is_axis() { return [Dof.Ur, Dof.Uz] }
+            let out: Vec<Dof> = [Dof.Ux]
+            if z.space.dim > 1 { out.push(.Uy) }
+            if z.space.dim > 2 { out.push(.Uz) }
+            out
+        },
+    }
+}
+
+pub fn Zone.strain_names(z: Zone) -> Vec<str> {
+    match z.law {
+        .Bar => ["EPSS"],
+        .Shell => ["EPSS", "EPTT", "GAST", "RTSS", "RTTT", "RTST", "GASN", "GATN"],
+        .Beam | .Timoshenko => if z.space.dim == 2 { ["EPS", "GAXY", "CZ"] } else { ["EPS", "GAXY", "GAXZ", "CX", "CY", "CZ"] },
+        .Solid => if z.space.is_axis() { ["EPRR", "EPZZ", "EPTT", "GARZ"] } else if z.space.dim == 2 { ["EPXX", "EPYY", "EPZZ", "GAXY"] } else { ["EPXX", "EPYY", "EPZZ", "GAXY", "GAXZ", "GAYZ"] },
+        .Convection => ["T"],
+        .Thermal => {
+            if z.space.is_axis() { return ["T,R", "T,Z"] }
+            let out: Vec<str> = ["T,X"]
+            if z.space.dim > 1 { out.push("T,Y") }
+            if z.space.dim > 2 { out.push("T,Z") }
+            out
+        },
+    }
+}
+
+/// Bars, beams and shells give generalised stresses: forces and moments, not pressures.
+pub fn Zone.stress_names(z: Zone) -> Vec<str> {
+    match z.law {
+        .Bar => ["EFFX"],
+        .Shell => ["N11", "N22", "N12", "M11", "M22", "M12", "V1", "V2"],
+        .Beam | .Timoshenko => if z.space.dim == 2 { ["EFFX", "EFFY", "MOMZ"] } else { ["EFFX", "EFFY", "EFFZ", "MOMX", "MOMY", "MOMZ"] },
+        .Solid => if z.space.is_axis() { ["SMRR", "SMZZ", "SMTT", "SMRZ"] } else if z.space.dim == 2 { ["SMXX", "SMYY", "SMZZ", "SMXY"] } else { ["SMXX", "SMYY", "SMZZ", "SMXY", "SMXZ", "SMYZ"] },
+        .Convection => ["Q"],
+        .Thermal => {
+            if z.space.is_axis() { return ["QR", "QZ"] }
+            let out: Vec<str> = ["QX"]
+            if z.space.dim > 1 { out.push("QY") }
+            if z.space.dim > 2 { out.push("QZ") }
+            out
+        },
+    }
+}
+
+/// Shape function gradients in space and the signed measure of the mapping.
+struct Mapped { grad: Vec<mesh.Vec3>, det: f64 }
+
+/// Below this ratio of measure to edge lengths an element is flat.
+const FLAT: f64 = 1.0e-12
+
+priv fn map_gradients(shape: mesh.Shape, x: Vec<mesh.Vec3>, nodes: Vec<Shaped>, space_dim: u64) -> Mapped fails { fault.Fault } {
+    let dn = nodes.map { n => n.d }
+    let a = v3(0.0, 0.0, 0.0)
+    let b = v3(0.0, 0.0, 0.0)
+    let c = v3(0.0, 0.0, 0.0)
+    for k in 0..x.len() {
+        a = a.plus(x[k].times(dn[k].x))
+        b = b.plus(x[k].times(dn[k].y))
+        c = c.plus(x[k].times(dn[k].z))
+    }
+    // Complete the tangents with unit normals, so one 3x3 inverse serves every
+    // case, including lines and surfaces embedded in a larger space.
+    let dim = shape.dim()
+    if dim == 1 {
+        if !(a.norm() > 0.0) { fail fault.of(.Value, "element ${shape.name()} de longueur nulle") }
+        let away = if a.x.abs() <= a.y.abs() { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+        b = a.cross(away)
+        b = b.times(1.0 / b.norm())
+    }
+    let size = a.norm() * b.norm()
+    if dim <= 2 {
+        c = a.cross(b)
+        if !(c.norm() > FLAT * size) { fail fault.of(.Value, "element ${shape.name()} degenere (aire nulle)") }
+        // In the plane the normal is fixed, which keeps the orientation sign.
+        c = if space_dim == 2 && dim == 2 { v3(0.0, 0.0, 1.0) } else { c.times(1.0 / c.norm()) }
+    }
+    let bc = b.cross(c)
+    let ca = c.cross(a)
+    let ab = a.cross(b)
+    let det = a.dot(bc)
+    if !(det.abs() > FLAT * size * c.norm()) { fail fault.of(.Value, "element ${shape.name()} degenere (volume nul)") }
+    let grad: Vec<mesh.Vec3> = []
+    for n in dn {
+        grad.push(bc.times(n.x).plus(ca.times(n.y)).plus(ab.times(n.z)).times(1.0 / det))
+    }
+    Mapped { grad, det }
+}
+
+/// Signed measure of the mapping: the tangent of a line, the area vector of a
+/// surface, or the determinant of a volume along x. A point measures 1.
+priv fn oriented(shape: mesh.Shape, x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> mesh.Vec3 {
+    let (a, b, c) = tangents(x, nodes)
+    match shape.dim() {
+        0 => v3(1.0, 0.0, 0.0),
+        1 => a,
+        2 => a.cross(b),
+        _ => v3(a.cross(b).dot(c), 0.0, 0.0),
+    }
+}
+
+/// The columns of the Jacobian at one point.
+priv fn tangents(x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> (mesh.Vec3, mesh.Vec3, mesh.Vec3) {
+    let a = v3(0.0, 0.0, 0.0)
+    let b = v3(0.0, 0.0, 0.0)
+    let c = v3(0.0, 0.0, 0.0)
+    for k in 0..x.len() {
+        a = a.plus(x[k].times(nodes[k].d.x))
+        b = b.plus(x[k].times(nodes[k].d.y))
+        c = c.plus(x[k].times(nodes[k].d.z))
+    }
+    (a, b, c)
+}
+
+/// The norm, without squaring the components out of the range of a float.
+priv fn length(v: mesh.Vec3) -> f64 {
+    let big = std.f64.max(v.x.abs(), std.f64.max(v.y.abs(), v.z.abs()))
+    if big == 0.0 { return 0.0 }
+    big * v3(v.x / big, v.y / big, v.z / big).norm()
+}
+
+/// Product of non-negative factors in an order where only the result itself can
+/// overflow or vanish: the next factor pulls the running product back towards 1.
+priv fn product(mut factors: Vec<f64>) -> f64 {
+    factors.sort_by { a, b => a.cmp(b) }
+    let low: u64 = 0
+    let high = factors.len()
+    let out = 1.0
+    while low < high {
+        if out >= 1.0 {
+            out *= factors[low]
+            low += 1
+        } else {
+            high -= 1
+            out *= factors[high]
+        }
+    }
+    out
+}
+
+/// Each axis divided by its own extent, and the extents.
+priv fn normalize(mut x: Vec<mesh.Vec3>) -> mesh.Vec3 {
+    let lo = x[0]
+    for p in x { lo = v3(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y), std.f64.min(lo.z, p.z)) }
+    let size = v3(0.0, 0.0, 0.0)
+    for p in mut x {
+        p = p.minus(lo)
+        size = v3(std.f64.max(size.x, p.x), std.f64.max(size.y, p.y), std.f64.max(size.z, p.z))
+    }
+    for p in mut x { p = v3(part_of(p.x, size.x), part_of(p.y, size.y), part_of(p.z, size.z)) }
+    size
+}
+
+priv fn part_of(value: f64, extent: f64) -> f64 { if extent > 0.0 { value / extent } else { 0.0 } }
+
+/// Length, area or volume of the mapping at one point, for coordinates that
+/// `normalize` divided by `s`. The tangents then stay of order one, so very
+/// unequal extents neither overflow nor wash each other out.
+priv fn stretch(shape: mesh.Shape, x: Vec<mesh.Vec3>, nodes: Vec<Shaped>, s: mesh.Vec3) -> f64 {
+    let (a, b, c) = tangents(x, nodes)
+    if shape.dim() == 1 { return length(v3(s.x * a.x, s.y * a.y, s.z * a.z)) }
+    let n = a.cross(b)
+    if shape.dim() == 2 {
+        return length(v3(product(mut [s.y, s.z, n.x.abs()]), product(mut [s.z, s.x, n.y.abs()]), product(mut [s.x, s.y, n.z.abs()])))
+    }
+    product(mut [s.x, s.y, s.z, n.dot(c).abs()])
+}
+
+/// Refuses an element whose mapping vanishes or turns over at a node or at a
+/// Gauss point. Gauss points alone miss a fold close to a corner. The integral
+/// of the signed measure (the chord, for a line) gives the reference side, so
+/// either numbering direction is accepted.
+priv fn check_mapping(rule: Rule, x: Vec<mesh.Vec3>) fails { fault.Fault } {
+    let at_points = rule.nodes.map { n => oriented(rule.shape, x, n) }
+    let whole = v3(0.0, 0.0, 0.0)
+    for i in 0..at_points.len() { whole = whole.plus(at_points[i].times(rule.points[i].w)) }
+    let slack = FLAT * whole.dot(whole)
+    for v in at_points { if !(v.dot(whole) > slack) { fail folded(rule.shape) } }
+    for n in rule.ends { if !(oriented(rule.shape, x, n).dot(whole) > slack) { fail folded(rule.shape) } }
+}
+
+priv fn folded(shape: mesh.Shape) -> fault.Fault { fault.of(.Value, "element ${shape.name()} degenere, croise ou retourne") }
+
+/// Length of the circle a point of the element turns around, 1 without revolution.
+fn turn(space: Space, x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> f64 { if space.is_axis() { TWO_PI * radius(x, nodes) } else { 1.0 } }
+
+priv fn radius(x: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> f64 {
+    let r = 0.0
+    for k in 0..x.len() { r += nodes[k].v * x[k].x }
+    r
+}
+
+/// Refuses an element that lies beyond the axis of revolution or crosses it,
+/// between its nodes too: a curved side can cross where no node does. Touching
+/// it is allowed, up to the rounding of the element's own size.
+fn check_radius(space: Space, rule: Rule, x: Vec<mesh.Vec3>) fails { fault.Fault } {
+    if !space.is_axis() { return }
+    let largest = 0.0
+    for p in x { largest = std.f64.max(largest, std.f64.max(p.x.abs(), p.minus(x[0]).norm())) }
+    let slack = FLAT * largest
+    for p in x { if p.x < -slack { fail beyond(p.x) } }
+    // Straight elements reach their least radius at a node.
+    if !rule.shape.is_quadratic() { return }
+    // The Bernstein coefficients of a patch bound it from below, and those of its
+    // corners are reached. In between, cut the patch.
+    let first = rule.grid.map { n => radius(x, n) }
+    for k in 0..3 { first[3 * k + 1] = 2.0 * first[3 * k + 1] - 0.5 * (first[3 * k] + first[3 * k + 2]) }
+    for k in 0..3 { first[3 + k] = 2.0 * first[3 + k] - 0.5 * (first[k] + first[6 + k]) }
+    let patches: Vec<(Vec<f64>, u64)> = [(first, 0)]
+    let next: u64 = 0
+    while next < patches.len() {
+        // Only an element folded along a line on the axis asks for that many.
+        if next == MOST_PATCHES { fail folded(rule.shape) }
+        let (patch, depth) = patches[next].clone()
+        next += 1
+        let low = patch[0]
+        for r in patch { low = std.f64.min(low, r) }
+        if low >= -slack { continue }
+        for k in [0u64, 2, 6, 8] { if patch[k] < -slack { fail beyond(patch[k]) } }
+        // A patch this small is flat to rounding: its corners tell all.
+        if depth == DEEPEST { continue }
+        for right in [false, true] {
+            let half = halved(patch, 1, 3, right)
+            // Nothing varies across a line.
+            if rule.shape.dim() == 1 {
+                patches.push((half, depth + 1))
+                continue
+            }
+            for top in [false, true] { patches.push((halved(half, 3, 1, top), depth + 1)) }
+        }
+    }
+}
+
+const DEEPEST: u64 = 24
+const MOST_PATCHES: u64 = 20000
+
+/// One half of a patch, cut across the direction whose coefficients are `step`
+/// apart; the three rows start `next` apart.
+priv fn halved(patch: Vec<f64>, step: u64, next: u64, far: bool) -> Vec<f64> {
+    let out = patch.clone()
+    for k in 0..3 {
+        let a = patch[k * next]
+        let b = patch[k * next + step]
+        let c = patch[k * next + 2 * step]
+        let middle = 0.25 * a + 0.5 * b + 0.25 * c
+        out[k * next] = if far { middle } else { a }
+        out[k * next + step] = if far { 0.5 * (b + c) } else { 0.5 * (a + b) }
+        out[k * next + 2 * step] = if far { c } else { middle }
+    }
+    out
+}
+
+priv fn beyond(r: f64) -> fault.Fault { fault.of(.Value, "MODE AXIS : un point a un rayon negatif ($r)") }
+
+/// The mapping at every Gauss point, all with the same orientation.
+fn map_element(rule: Rule, x: Vec<mesh.Vec3>, space_dim: u64) -> Vec<Mapped> fails { fault.Fault } {
+    check_mapping(rule, x)?
+    let out: Vec<Mapped> = []
+    for nodes in rule.nodes { out.push(map_gradients(rule.shape, x, nodes, space_dim)?) }
+    out
+}
+
+/// Length, area or volume that each integration point stands for.
+fn weights(space: Space, rule: Rule, x: Vec<mesh.Vec3>) -> Vec<f64> fails { fault.Fault } {
+    check_radius(space, rule, x)?
+    check_mapping(rule, x)?
+    let out: Vec<f64> = []
+    for i in 0..rule.points.len() { out.push(rule.points[i].w * oriented(rule.shape, x, rule.nodes[i]).norm() * turn(space, x, rule.nodes[i])) }
+    out
+}
+
+/// Largest length, area or volume that a box of sides `s` leaves to an element.
+priv fn extent_size(shape: mesh.Shape, s: mesh.Vec3) -> f64 {
+    match shape.dim() {
+        1 => s.x + s.y + s.z,
+        2 => product(mut [s.x, s.y]) + product(mut [s.y, s.z]) + product(mut [s.z, s.x]),
+        _ => product(mut [s.x, s.y, s.z]),
+    }
+}
+
+/// What each tangent at a point of an element may be off by, for nodes off by `gaps`.
+priv fn tangent_gaps(gaps: Vec<mesh.Vec3>, nodes: Vec<Shaped>) -> Vec<mesh.Vec3> {
+    let sum = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)]
+    for k in 0..gaps.len() {
+        // Zero times an unknown length is zero.
+        for d in 0..3 { if nodes[k].d.axis(d) != 0.0 { sum[d] = sum[d].plus(gaps[k].times(nodes[k].d.axis(d).abs())) } }
+    }
+    sum
+}
+
+/// How much the product of the lengths `x y` (and `z`) grows when each is off by its gap:
+/// every term that holds a gap, each multiplied in the order that keeps it in range.
+/// A length is a share of the extent beside it.
+priv fn grown(lengths: Vec<(f64, f64, f64)>) -> f64 {
+    // Far from the ends of the range, any order does. Big meshes pass here at each point.
+    let (whole, more, plain) = (1.0f64, 0.0f64, true)
+    for (share, extent, gap) in lengths {
+        let own = share.abs() * extent
+        plain = plain && ordinary(share.abs()) && ordinary(extent) && ordinary(own) && ordinary(gap)
+        more = more * (own + gap) + whole * gap
+        whole *= own
+    }
+    if plain { return more }
+    let sum = 0.0
+    let sets: u64 = if lengths.len() == 3 { 8 } else { 4 }
+    for set in 1..sets {
+        let factors: Vec<f64> = []
+        let left = set
+        for (share, extent, gap) in lengths {
+            if left % 2 == 1 { factors.push(gap) } else {
+                factors.push(share.abs())
+                factors.push(extent)
+            }
+            left /= 2
+        }
+        if (factors.all { x => x > 0.0 }) { sum += product(mut factors) }
+    }
+    sum
+}
+
+priv fn ordinary(x: f64) -> bool { x == 0.0 || (x > 1.0e-90 && x < 1.0e90) }
+
+/// How far `stretch` may be when the tangents are off by `gaps`, which are not divided
+/// by the extents `s`. No sign is supposed, nor that the gaps are small.
+priv fn stretch_gap(shape: mesh.Shape, x: Vec<mesh.Vec3>, nodes: Vec<Shaped>, s: mesh.Vec3, gaps: Vec<mesh.Vec3>) -> f64 {
+    let (a, b, c) = tangents(x, nodes)
+    let t = [a, b, c]
+    let part = Vec.from_fn(3) { d => Vec.from_fn(3) { i => (t[d].axis(i), s.axis(i), gaps[d].axis(i)) } }
+    if shape.dim() == 1 { return leaned(v3(s.x * a.x, s.y * a.y, s.z * a.z), gaps[0]) }
+    if shape.dim() == 2 {
+        let n = a.cross(b)
+        let across = v3(product(mut [s.y, s.z, n.x.abs()]), product(mut [s.z, s.x, n.y.abs()]), product(mut [s.x, s.y, n.z.abs()]))
+        return leaned(across, v3(grown([part[0][1], part[1][2]]) + grown([part[0][2], part[1][1]]), grown([part[0][2], part[1][0]]) + grown([part[0][0], part[1][2]]), grown([part[0][0], part[1][1]]) + grown([part[0][1], part[1][0]])))
+    }
+    let sum = 0.0
+    for (i, j, k) in [(0u64, 1u64, 2u64), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2)] { sum += grown([part[0][i], part[1][j], part[2][k]]) }
+    sum
+}
+
+/// How far the length of `v` may be when `v` is off by `gap`: what lies across it only
+/// counts by its square.
+priv fn leaned(v: mesh.Vec3, gap: mesh.Vec3) -> f64 {
+    let (size, off) = (length(v), length(gap))
+    if !(off < size) || !size.is_finite() { return off }
+    let along = (v.x / size).abs() * gap.x + (v.y / size).abs() * gap.y + (v.z / size).abs() * gap.z
+    std.f64.min(off, along + 0.5 * off * (off / size))
+}
+
+/// Length, area or volume of elements of one dimension. Each integration point
+/// counts for the size of the mapping there, so an element numbered the other
+/// way round still counts positive. Coordinates are taken from the corner of the
+/// element's box, so an element far from the origin keeps its digits. A thin
+/// element rounds by the size of that box, not by its own. What is not known of the
+/// points moves the result too, by as much as they may all add up to.
+pub fn measure(g: mesh.Geometry, q: mesh.Mesh) -> algebra.Number fails { fault.Fault } {
+    let dim: u64 = 0
+    let total = 0.0
+    let rough = 0.0
+    let off = 0.0
+    for part in q.parts {
+        if part.count() == 0 { continue }
+        let here = part.shape.dim()
+        if here == 0 { fail fault.of(.Unsupported, "MESU : des elements POI1 n'ont pas de mesure") }
+        if dim != 0 && here != dim { fail fault.of(.Value, "MESU : elements de dimensions differentes ($dim et $here)") }
+        dim = here
+        let rule = load_rule(part.shape)
+        for e in 0..part.count() {
+            let x = node_points(g, part, e)
+            let extent = normalize(mut x)
+            let size = 0.0
+            for i in 0..rule.points.len() { size += rule.points[i].w * stretch(rule.shape, x, rule.nodes[i], extent) }
+            let gaps = Vec.from_fn(x.len()) { k => g.blur(part.conn[e * x.len() + k]) }
+            if (gaps.any { gap => gap.most() > 0.0 }) {
+                for i in 0..rule.points.len() { off += rule.points[i].w * stretch_gap(rule.shape, x, rule.nodes[i], extent, tangent_gaps(gaps, rule.nodes[i])) }
+            }
+            total += size
+            rough += extent_size(part.shape, extent)
+        }
+    }
+    if dim == 0 { fail fault.of(.Value, "MESU : maillage vide") }
+    if !total.is_finite() { fail fault.of(.Value, "MESU : mesure non finie") }
+    if off.is_nan() { off = std.f64.INFINITY }
+    algebra.Number.within(total, std.f64.EPSILON * (256.0 * rough + q.count().to_f64() * total) + off)
+}
+
+/// `b` gives every unknown at the point, `s` is `density` times it.
+priv fn values_at(space: Space, rule: Rule, x: Vec<mesh.Vec3>, unknowns: u64, density: f64) -> Vec<Station> fails { fault.Fault } {
+    let cols = unknowns * x.len()
+    let out: Vec<Station> = []
+    let sizes = weights(space, rule, x)?
+    for i in 0..sizes.len() {
+        let b = zeros(unknowns, cols)
+        for a in 0..x.len() {
+            for r in 0..unknowns { b[r * cols + a * unknowns + r] = rule.nodes[i][a].v }
+        }
+        let s = b.map { v => v * density }
+        out.push(Station { weight: sizes[i], b, s })
+    }
+    out
+}
+
+fn zeros(rows: u64, cols: u64) -> Vec<f64> { Vec.filled(rows * cols, 0.0) }
+
+/// Steady conduction: `b` is the temperature gradient, `s` is `K` times it.
+/// A line conducts through its `SECT` (1 by default).
+priv fn thermal(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    let k = m.positive("K")?
+    let section = m.conducting_section(z.part.shape)?
+    let dim = z.space.dim
+    check_radius(z.space, rule, x)?
+    let out: Vec<Station> = []
+    let maps = map_element(rule, x, dim)?
+    for i in 0..maps.len() {
+        let p = rule.points[i]
+        let g = maps[i].clone()
+        let b = zeros(dim, x.len())
+        for a in 0..x.len() {
+            for i in 0..dim { b[i * x.len() + a] = g.grad[a].axis(i) }
+        }
+        let s = b.map { v => v * k }
+        out.push(Station { weight: p.w * g.det.abs() * section * turn(z.space, x, rule.nodes[i]), b, s })
+    }
+    out
+}
+
+/// Elasticity in 3D, in revolution, plane strain or plane stress (unit thickness).
+priv fn solid(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    let dim = z.space.dim
+    if z.part.shape.dim() != dim {
+        fail fault.of(.Unsupported, "elements ${z.part.shape.name()} massifs en dimension $dim : preciser BARR ou POUT, ou changer la dimension")
+    }
+    check_radius(z.space, rule, x)?
+    let along_axes: Option<Orthotropic> = if z.orthotropic { .Some(orthotropic(z.space, m)?) } else { .None }
+    let e = if z.orthotropic { 1.0 } else { m.positive("YOUN")? }
+    let nu = if z.orthotropic { 0.0 } else { m.poisson()? }
+    let shear = e / (2.0 * (1.0 + nu))
+    let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    let rows: u64 = if dim == 2 { 4 } else { 6 }
+    let cols = dim * x.len()
+    let out: Vec<Station> = []
+    let maps = map_element(rule, x, dim)?
+    for i in 0..maps.len() {
+        let p = rule.points[i]
+        let g = maps[i].clone()
+        let b = zeros(rows, cols)
+        for a in 0..x.len() {
+            let d = g.grad[a]
+            let ux = dim * a
+            let uy = ux + 1
+            b[ux] = d.x
+            b[cols + uy] = d.y
+            b[3 * cols + ux] = d.y
+            b[3 * cols + uy] = d.x
+            if dim == 3 {
+                let uz = ux + 2
+                b[2 * cols + uz] = d.z
+                b[4 * cols + ux] = d.z
+                b[4 * cols + uz] = d.x
+                b[5 * cols + uy] = d.z
+                b[5 * cols + uz] = d.y
+            } else if z.space.is_axis() {
+                // Moving outward stretches the hoops.
+                b[2 * cols + ux] = rule.nodes[i][a].v / radius(x, rule.nodes[i])
+            } else if z.space.is_thin() && !z.orthotropic {
+                // sigma_zz = 0 fixes the strain across the thickness.
+                b[2 * cols + ux] = -nu / (1.0 - nu) * d.x
+                b[2 * cols + uy] = -nu / (1.0 - nu) * d.y
+            }
+        }
+        let s = zeros(rows, cols)
+        if along_axes is .Some(law) {
+            for j in 0..cols {
+                for r in 0..rows { for c in 0..rows { s[r * cols + j] += law.d[r * 6 + c] * b[c * cols + j] } }
+                if law.through is .Some(t) { for c in 0..rows { b[2 * cols + j] += t[c] * s[c * cols + j] } }
+            }
+            out.push(Station { weight: p.w * g.det.abs() * turn(z.space, x, rule.nodes[i]), b, s })
+            continue
+        }
+        for j in 0..cols {
+            let trace = b[j] + b[cols + j] + b[2 * cols + j]
+            for i in 0..3 { s[i * cols + j] = lambda * trace + 2.0 * shear * b[i * cols + j] }
+            for i in 3..rows { s[i * cols + j] = shear * b[i * cols + j] }
+            if z.space.is_thin() { s[2 * cols + j] = 0.0 }
+        }
+        out.push(Station { weight: p.w * g.det.abs() * turn(z.space, x, rule.nodes[i]), b, s })
+    }
+    out
+}
+
+/// Unit axes of a straight element.
+struct Frame { length: f64, ex: mesh.Vec3, ey: mesh.Vec3, ez: mesh.Vec3 }
+
+/// Local y follows `VECT` when given; otherwise it is horizontal (`Z x ex`), or
+/// global Y for a vertical element. In the plane it is `ex` turned by 90 degrees.
+priv fn frame(x: Vec<mesh.Vec3>, dim: u64, m: Props) -> Frame fails { fault.Fault } {
+    let along = x[1].minus(x[0])
+    let length = along.norm()
+    if !(length > 0.0) { fail fault.of(.Value, "element SEG2 de longueur nulle") }
+    let ex = along.times(1.0 / length)
+    let guide = v3(0.0, 0.0, 1.0).cross(ex)
+    if dim == 3 {
+        if m.find("VX") is .Some(vx) {
+            guide = v3(vx, m.find("VY") ?? 0.0, m.find("VZ") ?? 0.0)
+            if !(ex.cross(guide).norm() > 1.0e-10 * guide.norm()) { fail fault.of(.Value, "VECT est nul ou parallele a la poutre") }
+        } else if guide.norm() < 1.0e-6 {
+            guide = v3(0.0, 1.0, 0.0)
+        }
+    }
+    let ez = ex.cross(guide)
+    ez = ez.times(1.0 / ez.norm())
+    Frame { length, ex, ey: ez.cross(ex), ez }
+}
+
+/// Axial force from the derivative of the displacement along the tangent.
+priv fn bar(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Station> fails { fault.Fault } {
+    let stiffness = m.positive("YOUN")? * m.positive("SECT")?
+    let dim = z.space.dim
+    let maps = map_element(rule, x, dim)?
+    let out: Vec<Station> = []
+    for i in 0..maps.len() {
+        let g = maps[i].clone()
+        let tangent = v3(0.0, 0.0, 0.0)
+        for a in 0..x.len() { tangent = tangent.plus(x[a].times(rule.nodes[i][a].d.x)) }
+        let along = tangent.times(1.0 / tangent.norm())
+        let b = zeros(1, x.len() * dim)
+        for a in 0..x.len() {
+            for k in 0..dim { b[a * dim + k] = g.grad[a].dot(along) * along.axis(k) }
+        }
+        let s = b.map { v => v * stiffness }
+        out.push(Station { weight: rule.points[i].w * tangent.norm(), b, s })
+    }
+    // Results are given at two points, as for every two-point element.
+    if purpose == .Output && out.len() == 1 { out.push(out[0].clone()) }
+    out
+}
+
+/// Adds `value` times the unknown along `axis` at `node` to one row of an operator.
+fn put(mut m: Vec<f64>, row: u64, cols: u64, node: u64, rotation: bool, axis: mesh.Vec3, value: f64) {
+    let per_node = cols / 2
+    if per_node == 3 {
+        // Plane beam: UX, UY, RZ.
+        if rotation {
+            m[row * cols + node * 3 + 2] += value * axis.z
+        } else {
+            m[row * cols + node * 3] += value * axis.x
+            m[row * cols + node * 3 + 1] += value * axis.y
+        }
+        return
+    }
+    let base = row * cols + node * 6 + if rotation { 3 } else { 0 }
+    for i in 0..3 { m[base + i] += value * axis.axis(i) }
+}
+
+/// Where the stiffness of a beam is integrated, from 0 to 1 along it.
+const BEAM_POINTS: [f64; 2] = [0.5 - 0.5 * G2, 0.5 + 0.5 * G2]
+
+/// Flexibility in shear against bending, `12 EI / (G As l^2)`, in the planes of
+/// local y and z. Zero for Euler-Bernoulli, whose sections stay normal to the axis.
+struct Slack { y: f64, z: f64 }
+
+priv fn slack(z: Zone, m: Props, l: f64) -> Slack fails { fault.Fault } {
+    if z.law != .Timoshenko { return Slack { y: 0.0, z: 0.0 } }
+    // E / G, and the same reduced section works in stiffness and in mass.
+    let ratio = 24.0 * (1.0 + m.poisson()?) / (l * l)
+    let y = ratio * m.positive("INRZ")? / m.positive("SECY")?
+    Slack { y, z: if z.space.dim == 2 { 0.0 } else { ratio * m.positive("INRY")? / m.positive("SECZ")? } }
+}
+
+/// Beam whose deflection solves the equations between its nodes: cubic, with a
+/// constant shear strain for Timoshenko (`TIMO`). Stiffness is integrated at two
+/// Gauss points; forces and moments are given at the two ends. Without shear
+/// strain (`POUT`) the shear force does no work, so its `b` row is zero.
+priv fn beam(z: Zone, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Station> fails { fault.Fault } {
+    let dim = z.space.dim
+    if dim == 1 { fail fault.of(.Unsupported, "POUT demande la dimension 2 ou 3") }
+    let flat = dim == 2
+    let e = m.positive("YOUN")?
+    let ea = e * m.positive("SECT")?
+    let eiz = e * m.positive("INRZ")?
+    let eiy = if flat { 0.0 } else { e * m.positive("INRY")? }
+    let gj = if flat { 0.0 } else { e / (2.0 * (1.0 + m.poisson()?)) * m.positive("TORS")? }
+    let f = frame(x, dim, m)?
+    let l = f.length
+    let give = slack(z, m, l)?
+    let rows: u64 = if flat { 3 } else { 6 }
+    let cols: u64 = if flat { 6 } else { 12 }
+    let bend_z: u64 = if flat { 2 } else { 5 }
+    let points: Vec<f64> = if purpose == .Output { [0.0, 1.0] } else { [BEAM_POINTS[0], BEAM_POINTS[1]] }
+    let out: Vec<Station> = []
+    for t in points {
+        let b = zeros(rows, cols)
+        let s = zeros(rows, cols)
+        for node in 0..2 {
+            let end = if node == 0 { -1.0 } else { 1.0 }
+            // Second and third derivatives of the Hermite functions of this node.
+            let w2 = end * (6.0 - 12.0 * t) / (l * l)
+            let r2 = if node == 0 { (6.0 * t - 4.0) / l } else { (6.0 * t - 2.0) / l }
+            // With shear, part of the rotation bends the beam uniformly.
+            let ky = 1.0 / (1.0 + give.y)
+            let kz = 1.0 / (1.0 + give.z)
+            let ry = (r2 + end * give.y / l) * ky
+            let rz = (r2 + end * give.z / l) * kz
+            let w3 = -end * 12.0 / (l * l * l)
+            let r3 = 6.0 / (l * l)
+            put(mut b, 0, cols, node, false, f.ex, end / l)
+            put(mut s, 0, cols, node, false, f.ex, ea * end / l)
+            put(mut b, bend_z, cols, node, false, f.ey, w2 * ky)
+            put(mut b, bend_z, cols, node, true, f.ez, ry)
+            put(mut s, bend_z, cols, node, false, f.ey, eiz * w2 * ky)
+            put(mut s, bend_z, cols, node, true, f.ez, eiz * ry)
+            put(mut s, 1, cols, node, false, f.ey, -eiz * w3 * ky)
+            put(mut s, 1, cols, node, true, f.ez, -eiz * r3 * ky)
+            if give.y > 0.0 {
+                // Shear strain: the shear force over `G SECY`.
+                let share = give.y * ky / 12.0 * l * l
+                put(mut b, 1, cols, node, false, f.ey, -share * w3)
+                put(mut b, 1, cols, node, true, f.ez, -share * r3)
+            }
+            if !flat {
+                put(mut b, 3, cols, node, true, f.ex, end / l)
+                put(mut s, 3, cols, node, true, f.ex, gj * end / l)
+                // In the x-z plane the rotation is minus the slope.
+                put(mut b, 4, cols, node, false, f.ez, -w2 * kz)
+                put(mut b, 4, cols, node, true, f.ey, rz)
+                put(mut s, 4, cols, node, false, f.ez, -eiy * w2 * kz)
+                put(mut s, 4, cols, node, true, f.ey, eiy * rz)
+                put(mut s, 2, cols, node, false, f.ez, -eiy * w3 * kz)
+                put(mut s, 2, cols, node, true, f.ey, eiy * r3 * kz)
+                if give.z > 0.0 {
+                    let share = give.z * kz / 12.0 * l * l
+                    put(mut b, 2, cols, node, false, f.ez, -share * w3)
+                    put(mut b, 2, cols, node, true, f.ey, share * r3)
+                }
+            }
+        }
+        out.push(Station { weight: 0.5 * l, b, s })
+    }
+    out
+}
+
+/// Deflection for a unit deflection then a unit rotation of one end, and the
+/// rotation of the section for the same two, at `t` from 0 to 1.
+priv fn bent(first: bool, t: f64, l: f64, give: f64) -> [f64; 4] {
+    let k = 1.0 / (1.0 + give)
+    let u = 1.0 - t
+    if first {
+        [(1.0 - t * t * (3.0 - 2.0 * t) + give * u) * k, l * t * u * (u + 0.5 * give) * k, -6.0 * t * u / l * k, u * (1.0 - 3.0 * t + give) * k]
+    } else {
+        [(t * t * (3.0 - 2.0 * t) + give * t) * k, -l * t * u * (t + 0.5 * give) * k, 6.0 * t * u / l * k, t * (3.0 * t - 2.0 + give) * k]
+    }
+}
+
+/// Mass of a beam from the same deflection: translation, rotation of the
+/// sections, and spin about the axis.
+priv fn beam_inertia(z: Zone, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    let flat = z.space.dim == 2
+    let rho = m.positive("RHO")?
+    let area = rho * m.positive("SECT")?
+    let about_z = rho * m.positive("INRZ")?
+    let about_y = if flat { 0.0 } else { rho * m.positive("INRY")? }
+    let f = frame(x, z.space.dim, m)?
+    let l = f.length
+    let give = slack(z, m, l)?
+    let rows: u64 = if flat { 3 } else { 6 }
+    let cols: u64 = if flat { 6 } else { 12 }
+    let density: Vec<f64> = if flat { [area, area, about_z] } else { [area, area, about_z, area, about_y, about_y + about_z] }
+    let out: Vec<Station> = []
+    for (at, share) in on_line(4) {
+        let t = 0.5 + 0.5 * at
+        let b = zeros(rows, cols)
+        for node in 0..2 {
+            let first = node == 0
+            let along = if first { 1.0 - t } else { t }
+            let y = bent(first, t, l, give.y)
+            let w = bent(first, t, l, give.z)
+            put(mut b, 0, cols, node, false, f.ex, along)
+            put(mut b, 1, cols, node, false, f.ey, y[0])
+            put(mut b, 1, cols, node, true, f.ez, y[1])
+            put(mut b, 2, cols, node, false, f.ey, y[2])
+            put(mut b, 2, cols, node, true, f.ez, y[3])
+            if !flat {
+                // In the x-z plane the rotation is minus the slope.
+                put(mut b, 3, cols, node, false, f.ez, w[0])
+                put(mut b, 3, cols, node, true, f.ey, -w[1])
+                put(mut b, 4, cols, node, false, f.ez, w[2])
+                put(mut b, 4, cols, node, true, f.ey, -w[3])
+                put(mut b, 5, cols, node, true, f.ex, along)
+            }
+        }
+        let s = b.clone()
+        for r in 0..rows { for j in 0..cols { s[r * cols + j] *= density[r] } }
+        out.push(Station { weight: 0.5 * l * share, b, s })
+    }
+    out
+}
+
+/// Mass or thermal capacity.
+priv fn inertia(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props) -> Vec<Station> fails { fault.Fault } {
+    match z.law {
+        .Beam | .Timoshenko => beam_inertia(z, x, m)?,
+        .Shell => shell_inertia(z, rule, x, m)?,
+        .Bar => values_at(z.space, rule, x, z.space.dim, m.positive("RHO")? * m.positive("SECT")?)?,
+        .Thermal => values_at(z.space, rule, x, 1, m.positive("RHO")? * m.positive("C")? * m.conducting_section(z.part.shape)?)?,
+        _ => values_at(z.space, rule, x, z.space.dim, m.positive("RHO")?)?,
+    }
+}
+
+fn stations(z: Zone, rule: Rule, x: Vec<mesh.Vec3>, m: Props, purpose: Purpose) -> Vec<Station> fails { fault.Fault } {
+    match z.law {
+        .Bar => bar(z, rule, x, m, purpose)?,
+        .Beam | .Timoshenko => beam(z, x, m, purpose)?,
+        .Shell => shell(z, rule, x, m)?,
+        .Solid => solid(z, rule, x, m)?,
+        .Thermal => thermal(z, rule, x, m)?,
+        .Convection => values_at(z.space, rule, x, 1, m.positive("H")?)?,
+    }
+}
+
+fn node_points(g: mesh.Geometry, part: mesh.Part, e: u64) -> Vec<mesh.Vec3> {
+    let size = part.shape.size()
+    Vec.from_fn(size) { k => g.at(part.conn[e * size + k]) }
+}
+
+/// Conduction and convection matrices, or elastic stiffness.
+pub fn stiffness(g: mesh.Geometry, model: Model, material: ElementField, thermal_law: bool) -> Stiffness fails { fault.Fault } {
+    for z in model.zones {
+        if z.law.is_thermal() != thermal_law {
+            fail fault.of(.Type, if thermal_law { "COND demande un modele THERMIQUE" } else { "RIGI demande un modele MECANIQUE" })
+        }
+    }
+    material.sure()?
+    assemble(g, model.zones, material, false)?
+}
+
+/// Consistent mass, or thermal capacity. Convection stores no heat.
+pub fn storage(g: mesh.Geometry, model: Model, material: ElementField, thermal_law: bool) -> Stiffness fails { fault.Fault } {
+    let zones: Vec<Zone> = []
+    for z in model.zones {
+        if z.law.is_thermal() != thermal_law {
+            fail fault.of(.Type, if thermal_law { "CAPA demande un modele THERMIQUE" } else { "MASS demande un modele MECANIQUE" })
+        }
+        if z.law != .Convection { zones.push(z.clone()) }
+    }
+    if zones.is_empty() { fail fault.of(.Type, "CAPA : le modele ne contient que de la convection") }
+    material.sure()?
+    assemble(g, zones, material, true)?
+}
+
+/// Adds `weight * left^T right`, two operators on the same unknowns, to `k`.
+fn add_product(mut k: Vec<f64>, weight: f64, left: Vec<f64>, right: Vec<f64>, n: u64) {
+    for r in 0..(left.len() / n) {
+        for i in 0..n {
+            let factor = weight * left[r * n + i]
+            if factor != 0.0 { algebra.add_scaled(right[(r * n)..(r * n + n)], factor, mut k[(i * n)..(i * n + n)]) }
+        }
+    }
+}
+
+/// Element matrices `sum weight * b^T s` of the stiffness or of the inertia.
+priv fn assemble(g: mesh.Geometry, zones: Vec<Zone>, material: ElementField, stored: bool) -> Stiffness fails { fault.Fault } {
+    let blocks: Vec<Block> = []
+    for z in zones {
+        let constants = zones_on(material, z.part)
+        let dofs = z.dofs()
+        let size = z.part.shape.size()
+        let n = size * dofs.len()
+        let rule = if stored || z.law == .Convection { load_rule(z.part.shape) } else { rule_of(z.part.shape) }
+        for e in 0..z.part.count() {
+            let k = zeros(n, n)
+            let x = node_points(g, z.part, e)
+            let m = props_at(constants, e)
+            let at = if stored { inertia(z, rule, x, m)? } else { stations(z, rule, x, m, .Integrate)? }
+            for st in at { add_product(mut k, st.weight, st.b, st.s, n) }
+            blocks.push(Block { nodes: z.part.conn.slice(e * size, (e + 1) * size), dofs: dofs.clone(), k })
+        }
+    }
+    Stiffness { blocks, constraints: [] }
+}
+
+/// Strains (`stress` false) or stresses of the nodal solution `u`.
+pub fn recover(g: mesh.Geometry, model: Model, material: ElementField, u: NodalField, stress: bool) -> ElementField fails { fault.Fault } {
+    let known: Map<u64, algebra.Number> = Map.new()
+    material.sure()?
+    for p in u.parts {
+        if Dof.from_primal(p.comp) is .Some(d) {
+            for i in 0..p.nodes.len() { known.insert(g.rep(p.nodes[i]) * DOF_KINDS + d.code(), p.number(i)) }
+        }
+    }
+    let zones: Vec<FieldZone> = []
+    for z in model.zones {
+        let constants = zones_on(material, z.part)
+        if !stress && z.orthotropic && z.space.is_thin() {
+            for name in ["YG3", "NU13", "NU23"] {
+                if props_at(constants, 0).find(name) is .None { fail fault.of(.Value, "EPSI : '$name' est necessaire a EPZZ en contraintes planes ORTHOTROPE") }
+            }
+        }
+        let dofs = z.dofs()
+        let size = z.part.shape.size()
+        let comps = if stress { z.stress_names() } else { z.strain_names() }
+        let data: Vec<f64> = []
+        let points: u64 = 0
+        let rule = rule_of(z.part.shape)
+        let offs: Vec<f64> = Vec.filled(comps.len(), 0.0)
+        for e in 0..z.part.count() {
+            let local: Vec<algebra.Number> = []
+            for k in 0..size {
+                let node = g.rep(z.part.conn[e * size + k])
+                for d in dofs {
+                    let .Some(v) = known.lookup(node * DOF_KINDS + d.code()) else {
+                        fail fault.of(.Value, "le champ ne donne pas ${d.primal()} au noeud ${node + 1} du modele")
+                    }
+                    local.push(v)
+                }
+            }
+            let at = stations(z, rule, node_points(g, z.part, e), props_at(constants, e), .Output)?
+            points = at.len()
+            for st in at {
+                let op = if stress { st.s.clone() } else { st.b.clone() }
+                for r in 0..comps.len() {
+                    let sum = 0.0
+                    let off = 0.0
+                    for j in 0..local.len() {
+                        let part = op[r * local.len() + j]
+                        sum += part * local[j].x
+                        off += part.abs() * (local[j].gap() + 4.0 * GIVEN * local[j].x.abs())
+                    }
+                    data.push(sum)
+                    offs[r] = std.f64.max(offs[r], off)
+                }
+            }
+        }
+        zones.push(FieldZone { part: z.part.clone(), comps, points, place: .Gauss, data, offs })
+    }
+    ElementField { zones }
+}
+
+/// Temperature gradient in the conducting zones. The operator does not depend on the conductivity.
+pub fn gradient(g: mesh.Geometry, model: Model, t: NodalField) -> ElementField fails { fault.Fault } {
+    let unit: Vec<FieldZone> = []
+    let zones: Vec<Zone> = []
+    for z in model.zones {
+        if z.law == .Convection { continue }
+        if z.law != .Thermal { fail fault.of(.Type, "GRAD demande un modele THERMIQUE") }
+        zones.push(z.clone())
+        unit.push(FieldZone { part: z.part.clone(), comps: ["K"], points: 1, place: .Constant, data: Vec.filled(z.part.count(), 1.0) })
+    }
+    if zones.is_empty() { fail fault.of(.Type, "GRAD : le modele ne contient que de la convection") }
+    recover(g, Model { zones }, ElementField { zones: unit }, t, false)?
+}

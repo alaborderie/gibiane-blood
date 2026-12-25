@@ -1,0 +1,214 @@
+/// The built-in operators and directives, known by their first four characters.
+namespace run
+
+@derive(Copy, Eq)
+pub enum Operator {
+    Opti, Dens, Titr, Mess, List, Erre, Quiet, Graphic
+    Prog, Lect, Mots, Tabl, Extr, Exco, Maxi, Mini, Somm, Dime, Type, Exis, Inde, Chai, Vale
+    Abs, Sin, Cos, Tan, Atg, Exp, Log, Enti, Flot, Non
+    Poin, Droi, Cerc, Dall, Tran, Plus, Moin, Elem, Nbno, Nbel, Coor, Elim, Chan, Coul, Manu
+    Mode, Mate, Cara, Rigi, Cond, Bloq, Rela, Depi, Forc, Mome, Reso, Reac, Sigm, Epsi, Grad
+    Volu, Rota, Regl, Surf, Cont, Enve, Face, Cote, Syme, Homo, Tour, Depl, Diff, Inte
+    Vmis, Prin, Inva, Pres
+    Sour, Flux, Conv, Capa, Mass, Vibr, Thet, Bsig, Char, Pasa
+    Evol, Ipol, Intg, Oubl, Inse, Enle, Nomc, Coli, Psca, Pvec, Norm, Resu, Xty
+    Ega, Neg, Et, Ou
+    Lire, Vide, Inve, Uniq, Orie, Sort, Defo, Aret, Rege, Vect, Mesu
+    Sauv, Rest, Redu, IntComp
+}
+
+pub fn Operator.parse(name: str) -> Option<Operator> {
+    let op: Operator = match syntax.four(name) {
+        "OPTI" => .Opti,
+        "DENS" => .Dens,
+        "TITR" => .Titr,
+        "MESS" => .Mess,
+        "LIST" => .List,
+        "ERRE" => .Erre,
+        "TEMP" | "SAUT" => .Quiet,
+        "TRAC" | "DESS" => .Graphic,
+        "PROG" => .Prog,
+        "LECT" => .Lect,
+        "MOTS" => .Mots,
+        "TABL" => .Tabl,
+        "EXTR" => .Extr,
+        "EXCO" => .Exco,
+        "MAXI" => .Maxi,
+        "MINI" => .Mini,
+        "SOMM" => .Somm,
+        "DIME" => .Dime,
+        "TYPE" => .Type,
+        "EXIS" => .Exis,
+        "INDE" => .Inde,
+        "CHAI" => .Chai,
+        "VALE" => .Vale,
+        "ABS" => .Abs,
+        "SIN" => .Sin,
+        "COS" => .Cos,
+        "TAN" => .Tan,
+        "ATG" => .Atg,
+        "EXP" => .Exp,
+        "LOG" => .Log,
+        "ENTI" => .Enti,
+        "FLOT" => .Flot,
+        "NON" => .Non,
+        "POIN" => .Poin,
+        "D" | "DROI" => .Droi,
+        "C" | "CERC" => .Cerc,
+        "DALL" => .Dall,
+        "TRAN" => .Tran,
+        "PLUS" => .Plus,
+        "MOIN" => .Moin,
+        "ELEM" => .Elem,
+        "NBNO" => .Nbno,
+        "NBEL" => .Nbel,
+        "COOR" => .Coor,
+        "ELIM" => .Elim,
+        "CHAN" => .Chan,
+        "COUL" => .Coul,
+        "MANU" => .Manu,
+        "MODE" => .Mode,
+        "MATE" => .Mate,
+        "CARA" => .Cara,
+        "RIGI" => .Rigi,
+        "COND" => .Cond,
+        "BLOQ" => .Bloq,
+        "RELA" => .Rela,
+        "DEPI" => .Depi,
+        "FORC" => .Forc,
+        "MOME" => .Mome,
+        "RESO" => .Reso,
+        "REAC" => .Reac,
+        "SIGM" => .Sigm,
+        "EPSI" => .Epsi,
+        "GRAD" => .Grad,
+        "VOLU" => .Volu,
+        "ROTA" => .Rota,
+        "REGL" => .Regl,
+        "SURF" => .Surf,
+        "CONT" => .Cont,
+        "ENVE" => .Enve,
+        "FACE" => .Face,
+        "COTE" => .Cote,
+        "SYME" => .Syme,
+        "HOMO" => .Homo,
+        "TOUR" => .Tour,
+        "DEPL" => .Depl,
+        "DIFF" => .Diff,
+        "INTE" => .Inte,
+        "VMIS" => .Vmis,
+        "PRIN" => .Prin,
+        "INVA" => .Inva,
+        "PRES" => .Pres,
+        "SOUR" => .Sour,
+        "FLUX" => .Flux,
+        "CONV" => .Conv,
+        "CAPA" => .Capa,
+        "MASS" => .Mass,
+        "VIBR" => .Vibr,
+        "THET" => .Thet,
+        "BSIG" => .Bsig,
+        "CHAR" => .Char,
+        "PASA" => .Pasa,
+        "EVOL" => .Evol,
+        "IPOL" => .Ipol,
+        "INTG" => .Intg,
+        "OUBL" => .Oubl,
+        "INSE" => .Inse,
+        "ENLE" => .Enle,
+        "NOMC" => .Nomc,
+        "COLI" => .Coli,
+        "PSCA" => .Psca,
+        "PVEC" => .Pvec,
+        "NORM" => .Norm,
+        "RESU" => .Resu,
+        "XTY" => .Xty,
+        "EGA" => .Ega,
+        "NEG" => .Neg,
+        "ET" => .Et,
+        "OU" => .Ou,
+        "LIRE" => .Lire,
+        "VIDE" => .Vide,
+        "INVE" => .Inve,
+        "UNIQ" => .Uniq,
+        "ORIE" => .Orie,
+        "SORT" => .Sort,
+        "DEFO" => .Defo,
+        "ARET" => .Aret,
+        "REGE" => .Rege,
+        "VECT" => .Vect,
+        "MESU" => .Mesu,
+        "SAUV" => .Sauv,
+        "REST" => .Rest,
+        "REDU" => .Redu,
+        "INT_" => .IntComp,
+        _ => return .None,
+    }
+    .Some(op)
+}
+
+/// Works alone on the right of `=`, giving an empty object.
+pub fn Operator.stands_alone(op: Operator) -> bool { op is .Tabl | .Prog | .Lect | .Mots }
+
+/// Reads `n * x` as `n` copies of `x`.
+pub fn Operator.is_list(op: Operator) -> bool { op is .Prog | .Lect }
+
+/// Runs one operator. Directives return nothing.
+pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+    let out: Vec<Value> = match op {
+        .Opti | .Dens | .Titr | .Mess | .List | .Erre | .Quiet | .Graphic => {
+            m.directive(op, mut a)?
+            []
+        },
+        .Prog | .Lect | .Mots | .Tabl | .Extr | .Exco | .Maxi | .Mini | .Somm | .Dime | .Type | .Exis | .Inde | .Chai | .Vale => [m.data(op, mut a)?],
+        .Abs | .Sin | .Cos | .Tan | .Atg | .Exp | .Log | .Enti | .Flot | .Non => [function(op, mut a)?],
+        .Coor => m.coordinates(mut a)?,
+        .Elim => m.eliminate(mut a)?,
+        .Poin | .Droi | .Cerc | .Dall | .Tran | .Plus | .Moin | .Elem | .Nbno | .Nbel | .Coul | .Manu => [m.geometry(op, mut a)?],
+        .Mode | .Mate | .Cara | .Rigi | .Cond | .Bloq | .Rela | .Depi | .Forc | .Mome | .Reso | .Reac | .Sigm | .Epsi | .Grad | .Vmis | .Prin | .Pres => [m.mechanics(op, mut a)?],
+        .Volu | .Rota | .Regl | .Surf | .Cont | .Enve | .Aret | .Rege | .Diff | .Inte => [.Mesh(m.construct(op, mut a)?)],
+        .Cote | .Syme | .Homo | .Tour => m.transform(op, mut a)?,
+        .Face => m.faces(mut a)?,
+        .Depl => {
+            m.displace(mut a)?
+            []
+        },
+        .Sour | .Flux | .Conv | .Capa | .Mass | .Thet | .Bsig => [m.physics(op, mut a)?],
+        .Vibr => [m.vibrations(mut a)?],
+        .Char => [loading(mut a)?],
+        .Pasa => {
+            m.march(mut a)?
+            []
+        },
+        .Inva => m.invariants(mut a)?,
+        .Chan => [m.change(mut a)?],
+        .Evol | .Ipol | .Intg => [function_of(op, mut a)?],
+        .Inse | .Enle | .Nomc | .Coli | .Psca | .Pvec | .Norm | .Resu | .Xty => [m.compose(op, mut a)?],
+        .Ega | .Neg | .Et | .Ou => [m.compare(op, mut a)?],
+        .Lire => [m.read_file(mut a)?],
+        .Vide => m.void(mut a)?,
+        .Inve => [invert(mut a)?],
+        .Uniq => [m.unique(mut a)?],
+        .Orie => [m.orient(mut a)?],
+        .Sort => {
+            m.sort_out(mut a)?
+            []
+        },
+        .Defo => [m.deform(mut a)?],
+        .Vect => [m.vectors(mut a)?],
+        .Mesu => [m.measure(mut a)?],
+        .Redu => [m.reduce(mut a)?],
+        .IntComp => [m.interpolate_field(mut a)?],
+        // `values` handles these two: their operands are names, not values.
+        .Oubl => fail a.error(.Syntax, "OUBLIER s'emploie seul, suivi d'un nom d'objet"),
+        .Sauv => fail a.error(.Syntax, "SAUV s'ecrit en tete d'instruction, suivi des noms d'objets"),
+        .Rest => {
+            m.restore(mut a)?
+            []
+        },
+    }
+    a.done()?
+    // Whatever built it, a CHPOINT holds each component once.
+    for v in out { if v is .Nodal(f) { a.distinct(f.parts.map { p => p.comp.clone() })? } }
+    out
+}

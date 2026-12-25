@@ -1,0 +1,262 @@
+/// Whether an element folds over itself.
+///
+/// Its Jacobian is a polynomial of the reference coordinates: it lies between the
+/// least and the most of its Bernstein coefficients. A part of the element where
+/// they do not settle its sign is cut in two.
+namespace fem
+
+/// The most parts looked at before an element is refused as too distorted.
+const PARTS: u64 = 4000
+
+/// How many directions the simplex of the Jacobian has, its degree there, and its
+/// degree along each other direction. A degree too high does no harm.
+priv fn degrees(shape: mesh.Shape) -> (u64, u64, Vec<u64>) {
+    match shape {
+        .Tri6 => (2, 2, []),
+        .Te10 => (3, 3, []),
+        .Pri6 => (2, 1, [2]),
+        .Pr15 => (2, 4, [5]),
+        .Qua4 => (0, 0, [1, 1]),
+        .Qua8 => (0, 0, [3, 3]),
+        .Cub8 => (0, 0, [2, 2, 2]),
+        _ => (0, 0, [5, 5, 5]),
+    }
+}
+
+/// The exponents of the Bernstein polynomials of degree `d` over `dim + 1`
+/// vertices.
+priv fn exponents(dim: u64, d: u64) -> Vec<Vec<u64>> {
+    if dim == 0 { return [[d]] }
+    let out: Vec<Vec<u64>> = []
+    for first in 0..=d {
+        for rest in exponents(dim - 1, d - first) {
+            let e: Vec<u64> = [first]
+            for k in rest { e.push(k) }
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// What turns values at the points `exponent / degree` into Bernstein
+/// coefficients: the inverse of the polynomials at those points.
+priv fn bernstein(dim: u64, d: u64) -> Vec<Vec<f64>> {
+    let e = exponents(dim, d)
+    let n = e.len()
+    let m: Vec<Vec<f64>> = []
+    for i in 0..n {
+        let row: Vec<f64> = []
+        for j in 0..n {
+            let v = 1.0
+            let taken: u64 = 0
+            for k in 0..=dim {
+                let x = e[i][k].to_f64() / d.to_f64()
+                for c in 1..=e[j][k] {
+                    taken += 1
+                    v = v * x * taken.to_f64() / c.to_f64()
+                }
+            }
+            row.push(v)
+        }
+        for j in 0..n { row.push(if i == j { 1.0 } else { 0.0 }) }
+        m.push(row)
+    }
+    for c in 0..n {
+        let top = c
+        for i in c..n { if m[i][c].abs() > m[top][c].abs() { top = i } }
+        let pivot = m[top].clone()
+        m[top] = m[c].clone()
+        let k = 1.0 / pivot[c]
+        for j in 0..2 * n { pivot[j] = pivot[j] * k }
+        for i in 0..n {
+            let factor = m[i][c]
+            if i == c || factor == 0.0 { continue }
+            let row = m[i].clone()
+            for j in 0..2 * n { row[j] = row[j] - factor * pivot[j] }
+            m[i] = row
+        }
+        m[c] = pivot
+    }
+    Vec.from_fn(n) { i => m[i].slice(n, 2 * n) }
+}
+
+/// A part of the reference element: the corners of its simplex, and the ends of
+/// each other direction, from 0 to 1.
+struct Piece {
+    corners: Vec<mesh.Vec3>
+    low: Vec<f64>
+    high: Vec<f64>
+    cuts: u64
+}
+
+/// The place at `share` of the corners and at `along` of each other direction.
+/// Only its derivatives are used, which ask nothing of its anchor.
+priv fn within_piece(shape: mesh.Shape, piece: Piece, share: Vec<f64>, along: Vec<f64>) -> RefPoint {
+    let l: Vec<Axis> = [NIL, NIL, NIL, NIL]
+    if !piece.corners.is_empty() {
+        let x = v3(0.0, 0.0, 0.0)
+        for k in 0..piece.corners.len() { x = x.plus(piece.corners[k].times(share[k])) }
+        let all: Vec<f64> = [1.0 - x.x - x.y - x.z, x.x, x.y, x.z]
+        for k in 0..4 { l[k] = Axis { c: 0.0, d: all[k] } }
+    }
+    let b: Vec<Axis> = [NIL, NIL, NIL]
+    for k in 0..along.len() {
+        let to = if shape.linear() == .Pri6 { 2 } else { k }
+        b[to] = Axis { c: 0.0, d: piece.low[k] + (piece.high[k] - piece.low[k]) * along[k] }
+    }
+    place(l, b)
+}
+
+/// The two halves of a part: its longest edge of the simplex, or one of the other
+/// directions, in turn.
+priv fn halves(piece: Piece) -> Vec<Piece> {
+    let flat: u64 = if piece.corners.is_empty() { 0 } else { 1 }
+    let ways = flat + piece.low.len()
+    let way = piece.cuts % ways
+    let out: Vec<Piece> = []
+    for side in 0..2u64 {
+        let (corners, low, high) = (piece.corners.clone(), piece.low.clone(), piece.high.clone())
+        if way < flat {
+            let (from, to) = (0u64, 1u64)
+            let longest = -1.0
+            for i in 0..corners.len() {
+                for j in i + 1..corners.len() {
+                    let apart = corners[i].minus(corners[j]).norm()
+                    if apart > longest {
+                        longest = apart
+                        from = i
+                        to = j
+                    }
+                }
+            }
+            let middle = corners[from].plus(corners[to]).times(0.5)
+            corners[if side == 0 { from } else { to }] = middle
+        } else {
+            let k = way - flat
+            let middle = 0.5 * (low[k] + high[k])
+            if side == 0 { high[k] = middle } else { low[k] = middle }
+        }
+        out.push(Piece { corners, low, high, cuts: piece.cuts + 1 })
+    }
+    out
+}
+
+/// Twice the area vector of the corners of a surface.
+priv fn facing_of(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> mesh.Vec3 {
+    let corners: Vec<mesh.Vec3> = []
+    for k in 0..shape.size() {
+        let (i, j) = shape.layout()[k]
+        if i == j { corners.push(at[k]) }
+    }
+    let out = v3(0.0, 0.0, 0.0)
+    for k in 0..corners.len() { out = out.plus(corners[k].cross(corners[(k + 1) % corners.len()])) }
+    out
+}
+
+/// The Jacobian at `p` of an element that fills its space, the normal of a surface
+/// of a larger space along the normal of its corners.
+priv fn jacobian(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3, p: RefPoint) -> f64 {
+    let tangent = axes_of(shape, at, 1.0, shaped_at(shape, p), 0)
+    let (_, normal) = dual(tangent)
+    if shape.dim() < dim { return normal.dot(facing) / facing.most() }
+    if shape.dim() == 2 { normal.z } else { normal.x }
+}
+
+/// Whether an edge of a quadratic element stops or turns back along the line of
+/// its ends. Its tangent is affine: the two ends bound it all along.
+priv fn edge_turns(shape: mesh.Shape, at: Vec<mesh.Vec3>) -> bool {
+    if !shape.is_quadratic() { return false }
+    let layout = shape.layout()
+    for m in 0..shape.size() {
+        let (i, j) = layout[m]
+        if i == j { continue }
+        let (first, last) = (at[shape.between(i, i)], at[shape.between(j, j)])
+        let chord = last.minus(first)
+        let start = at[m].times(2.0).minus(first.times(1.5)).minus(last.times(0.5))
+        let end = last.times(1.5).plus(first.times(0.5)).minus(at[m].times(2.0))
+        // Beside the edge's own length: a short side of a long element is sound.
+        let least = SAME * chord.dot(chord)
+        if !(start.dot(chord) > least && end.dot(chord) > least) { return true }
+    }
+    false
+}
+
+/// The size of the Jacobian of this element: the most it is at its nodes. What is
+/// nothing is told beside it, so that a thin element is not a flat one.
+priv fn scale(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64, facing: mesh.Vec3) -> f64 {
+    let most = 0.0
+    for i in 0..shape.size() { most = std.f64.max(most, jacobian(shape, at, dim, facing, node_point(shape, i)).abs()) }
+    most
+}
+
+/// True when the element folds over itself: an edge turns back, or somewhere in
+/// it the Jacobian vanishes or changes sign. In a larger space, the normal of a
+/// surface vanishes or turns against the normal of its corners, as at the inward
+/// corner of a quadrangle. `at` are its nodes, in sizes of the element.
+priv fn overturned(shape: mesh.Shape, at: Vec<mesh.Vec3>, dim: u64) -> bool {
+    if shape is .Seg2 | .Tri3 | .Tet4 { return false }
+    if edge_turns(shape, at) { return true }
+    if shape.dim() == 1 { return false }
+    let facing: mesh.Vec3 = if shape.dim() < dim { facing_of(shape, at) } else { v3(0.0, 0.0, 0.0) }
+    let sign: f64 = 1.0
+    if shape.dim() == dim {
+        let middle: f64 = jacobian(shape, at, dim, facing, centre(shape))
+        if middle < 0.0 { sign = -1.0 }
+    }
+    let least: f64 = SAME * scale(shape, at, dim, facing)
+    let (flat, degree, others) = degrees(shape)
+    let share: Vec<Vec<f64>> = exponents(flat, degree).map { e => e.map { k => if degree == 0 { 1.0 } else { k.to_f64() / degree.to_f64() } } }
+    // The lattice of one part, and what turns its values into coefficients along
+    // each direction: the simplex first, the last direction the fastest.
+    let turns: Vec<Vec<Vec<f64>>> = []
+    if flat > 0 { turns.push(bernstein(flat, degree)) }
+    let along: Vec<Vec<f64>> = [[]]
+    for d in others {
+        turns.push(bernstein(1, d))
+        let next: Vec<Vec<f64>> = []
+        for head in along {
+            for k in 0..=d {
+                let longer = head.clone()
+                // The points of `exponents(1, d)` count down the first vertex.
+                longer.push(1.0 - k.to_f64() / d.to_f64())
+                next.push(longer)
+            }
+        }
+        along = next
+    }
+    let whole: Vec<mesh.Vec3> = if flat == 0 { [] } else { Vec.from_fn(flat + 1) { k => v3(on(k == 1), on(k == 2), on(k == 3)) } }
+    let todo: Vec<Piece> = [Piece { corners: whole, low: Vec.filled(others.len(), 0.0), high: Vec.filled(others.len(), 1.0), cuts: 0 }]
+    let looked: u64 = 0
+    while looked < todo.len() {
+        let piece = todo[looked]
+        looked += 1
+        if looked > PARTS { return true }
+        let values: Vec<f64> = []
+        for s in share {
+            for a in along {
+                let v = sign * jacobian(shape, at, dim, facing, within_piece(shape, piece, s, a))
+                if !(v > least) { return true }
+                values.push(v)
+            }
+        }
+        let stride = values.len()
+        for axis in 0..turns.len() {
+            let turn = turns[axis]
+            let n = turn.len()
+            stride = stride / n
+            let next = values.clone()
+            for at_ in 0..values.len() {
+                let k = (at_ / stride) % n
+                let start = at_ - k * stride
+                let sum = 0.0
+                for j in 0..n { sum += turn[k][j] * values[start + j * stride] }
+                next[at_] = sum
+            }
+            values = next
+        }
+        let sure = true
+        for v in values { if !(v > least) { sure = false } }
+        if !sure { for half in halves(piece) { todo.push(half.clone()) } }
+    }
+    false
+}

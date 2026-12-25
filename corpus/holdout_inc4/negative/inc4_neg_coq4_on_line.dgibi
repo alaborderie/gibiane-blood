@@ -1,0 +1,6 @@
+* Negative case. MODE COQ4 on a line mesh.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+LI = DROI 2 (0. 0. 0.) (1. 0. 0.);
+MO1 = MODE LI 'MECANIQUE' 'ELASTIQUE' 'COQ4';
+FIN;

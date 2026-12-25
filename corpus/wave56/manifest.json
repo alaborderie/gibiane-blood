@@ -1,0 +1,514 @@
+{
+ "schema": "gibiane-corpus/v1",
+ "units": "SI",
+ "tolerance_rationale": "Pass if |x - ref| <= max(atol, rtol*|ref|). Counts are exact. Exact discrete solutions use rtol 1e-6; arc lengths of quadratic elements use 1e-4. References are hand-derived; the decks were written against gibiane-blood, so they are regression decks, not a held-out set.",
+ "oracle_validation": "BLOCKED: no case has run on real Cast3M.",
+ "cases": [
+  {
+   "id": "w5_select_cerc",
+   "kind": "analytical",
+   "domain": "selection",
+   "file": "corpus/wave56/w5_select_cerc.dgibi",
+   "sha256": "721f5160521f2dbfb5ed35e465fef21cb9b6be4ef553b547689f4106a0a48833",
+   "quantities": {
+    "RESULT_LG_CENTR": {
+     "value": 3.141592653589793,
+     "unit": "m",
+     "atol": 3.141592653589793e-09,
+     "rtol": 0.0001,
+     "formula": "quarter circle r=2, SEG3 arc"
+    },
+    "RESULT_LG_PASS": {
+     "value": 9.42477796076938,
+     "unit": "m",
+     "atol": 9.42477796076938e-09,
+     "rtol": 0.0001,
+     "formula": "three quarters r=2 through (-2,0)"
+    },
+    "RESULT_LG_ROTA": {
+     "value": 6.283185307179586,
+     "unit": "m",
+     "atol": 6.283185307179586e-09,
+     "rtol": 0.0001,
+     "formula": "half circle r=2"
+    },
+    "RESULT_LG_C": {
+     "value": 3.141592653589793,
+     "unit": "m",
+     "atol": 3.141592653589793e-09,
+     "rtol": 0.0001,
+     "formula": "alias C of CERC, quarter circle r=2"
+    },
+    "RESULT_NB_SUPE": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "x in {0..4} above 2.5"
+    },
+    "RESULT_X_MAXI": {
+     "value": 4.0,
+     "unit": "m",
+     "atol": 4e-09,
+     "rtol": 1e-06,
+     "formula": "node of largest x"
+    },
+    "RESULT_NB_COMPRIS": {
+     "value": 3,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "x in [1,3]"
+    },
+    "RESULT_NB_VIDE": {
+     "value": 0,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "empty mesh"
+    },
+    "RESULT_X_INVE": {
+     "value": 4.0,
+     "unit": "m",
+     "atol": 4e-09,
+     "rtol": 1e-06,
+     "formula": "inverted line starts at the far end"
+    },
+    "RESULT_NB_UNIQ": {
+     "value": 3,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "distinct values of 3 1 3 2 1"
+    },
+    "RESULT_NB_ELIM": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "two of three points coincide"
+    },
+    "RESULT_SOMME_VALE": {
+     "value": 10.0,
+     "unit": "1",
+     "atol": 1e-08,
+     "rtol": 1e-06,
+     "formula": "0+1+2+3+4"
+    },
+    "RESULT_PRIORITE": {
+     "value": 1,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "(NON FAUX) ET FAUX is FAUX"
+    },
+    "RESULT_ORIE_X2": {
+     "value": 1.0,
+     "unit": "m",
+     "atol": 1e-09,
+     "rtol": 1e-06,
+     "formula": "turned toward +z, node 2 is (1,0,0)"
+    }
+   }
+  },
+  {
+   "id": "w5_mesh_topo",
+   "kind": "analytical",
+   "domain": "meshing",
+   "file": "corpus/wave56/w5_mesh_topo.dgibi",
+   "sha256": "d157d68f627719c1589805f00084e1f46c6d06e1cd939613da33a4a491a2ba6c",
+   "quantities": {
+    "RESULT_VOLUME": {
+     "value": 24.0,
+     "unit": "m3",
+     "atol": 2.4000000000000003e-08,
+     "rtol": 1e-06,
+     "formula": "2*3*4"
+    },
+    "RESULT_AIRE": {
+     "value": 52.0,
+     "unit": "m2",
+     "atol": 5.2e-08,
+     "rtol": 1e-06,
+     "formula": "2*(2*3+2*4+3*4)"
+    },
+    "RESULT_NB_FACES": {
+     "value": 52,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2*(6+8+12) element faces"
+    },
+    "RESULT_LONG_ARETES": {
+     "value": 36.0,
+     "unit": "m",
+     "atol": 3.6000000000000005e-08,
+     "rtol": 1e-06,
+     "formula": "4*(2+3+4)"
+    },
+    "RESULT_AIRE_UNION": {
+     "value": 80.0,
+     "unit": "m2",
+     "atol": 8e-08,
+     "rtol": 1e-06,
+     "formula": "skin of the 4x3x4 union"
+    },
+    "RESULT_NB_REGE": {
+     "value": 48,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "24+24 elements, the repeated 24 dropped"
+    },
+    "RESULT_AIRE_HAUT": {
+     "value": 6.0,
+     "unit": "m2",
+     "atol": 6.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "2*3"
+    }
+   }
+  },
+  {
+   "id": "w5_postproc_fields",
+   "kind": "analytical",
+   "domain": "fields",
+   "file": "corpus/wave56/w5_postproc_fields.dgibi",
+   "sha256": "a9844a6d801b36a213e1b40b02e442c658540e97d9dbb88ba3a51be75e21018d",
+   "quantities": {
+    "RESULT_EXCO_VX": {
+     "value": 5.0,
+     "unit": "1",
+     "atol": 5e-09,
+     "rtol": 1e-06,
+     "formula": "UY renamed VX"
+    },
+    "RESULT_EXCO_NOID": {
+     "value": 3.0,
+     "unit": "1",
+     "atol": 3.0000000000000004e-09,
+     "rtol": 1e-06,
+     "formula": "UX kept"
+    },
+    "RESULT_PRIN_PLAN": {
+     "value": 2.0,
+     "unit": "Pa",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "uniaxial sigma = E*0.002"
+    },
+    "RESULT_PRIN_TRID": {
+     "value": 2.0,
+     "unit": "Pa",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "same, in space"
+    },
+    "RESULT_CHAN_CHPO": {
+     "value": 2.0,
+     "unit": "Pa",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "uniform stress read at nodes"
+    },
+    "RESULT_SOMME_LISTREEL": {
+     "value": 6.0,
+     "unit": "1",
+     "atol": 6.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "1+2+3"
+    },
+    "RESULT_DIME_LISTENTI": {
+     "value": 3,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "4 5 6"
+    },
+    "RESULT_DIME_LISTMOTS": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "UX UY"
+    }
+   }
+  },
+  {
+   "id": "w5_lire_csv",
+   "kind": "analytical",
+   "domain": "io",
+   "file": "corpus/wave56/w5_lire_csv.dgibi",
+   "sha256": "53ac4e4e8b4e1d87628144ac4ec3d0422d3dbda365094e39f7aba616464ad9df",
+   "data_dir": "fixtures/csv",
+   "quantities": {
+    "RESULT_NB_COLONNES": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "two columns"
+    },
+    "RESULT_SOMME_X": {
+     "value": 11.0,
+     "unit": "1",
+     "atol": 1.1000000000000001e-08,
+     "rtol": 1e-06,
+     "formula": "1+2.5+3.5+4"
+    },
+    "RESULT_SOMME_Y": {
+     "value": 100.5,
+     "unit": "1",
+     "atol": 1.005e-07,
+     "rtol": 1e-06,
+     "formula": "10+20+30.5+40"
+    },
+    "RESULT_NB_LIGN": {
+     "value": 4,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "lines 3 to 6"
+    },
+    "RESULT_SOMME_LIGN": {
+     "value": 44.0,
+     "unit": "1",
+     "atol": 4.4000000000000004e-08,
+     "rtol": 1e-06,
+     "formula": "fourth line, 4+40"
+    }
+   }
+  },
+  {
+   "id": "w5_sort_svg",
+   "kind": "analytical",
+   "domain": "io",
+   "file": "corpus/wave56/w5_sort_svg.dgibi",
+   "sha256": "46f3af82cdbf936c50b2d132779e8eeda95566761d68aacc5d4942f9164405d3",
+   "needs_out_dir": true,
+   "quantities": {
+    "RESULT_UX_MAX": {
+     "value": 0.002,
+     "unit": "m",
+     "atol": 2.0000000000000004e-12,
+     "rtol": 1e-06,
+     "formula": "0.001*x at x=2"
+    }
+   }
+  },
+  {
+   "id": "w6a_multifrontal_3d",
+   "kind": "analytical",
+   "domain": "solver",
+   "file": "corpus/wave56/w6a_multifrontal_3d.dgibi",
+   "sha256": "6abe38cad8062ac91385d4d32fc5138e8495ce175ac51d035f05067105adecb8",
+   "quantities": {
+    "RESULT_UZ": {
+     "value": 0.0009722222222222223,
+     "unit": "m",
+     "atol": 9.722222222222224e-13,
+     "rtol": 1e-06,
+     "formula": "sigma*H/E"
+    },
+    "RESULT_UX": {
+     "value": -0.00020833333333333335,
+     "unit": "m",
+     "atol": 2.0833333333333337e-13,
+     "rtol": 1e-06,
+     "formula": "-nu*sigma*B/E"
+    },
+    "RESULT_UY": {
+     "value": -0.00020833333333333335,
+     "unit": "m",
+     "atol": 2.0833333333333337e-13,
+     "rtol": 1e-06,
+     "formula": "-nu*sigma*B/E"
+    },
+    "RESULT_REAC": {
+     "value": -10.0,
+     "unit": "N",
+     "atol": 1e-08,
+     "rtol": 1e-06,
+     "formula": "balance of the applied 10"
+    }
+   }
+  },
+  {
+   "id": "w6b_sauv_rest",
+   "kind": "analytical",
+   "domain": "persistence",
+   "file": "corpus/wave56/w6b_sauv_rest.dgibi",
+   "sha256": "f7a10add8562b530eb3d0a6f5d8e4a1ac08a00f030893fd748d072c1a6c8f641",
+   "shared_data_out_dir": true,
+   "quantities": {
+    "RESULT_AVANT_SOMME": {
+     "value": 7.0,
+     "unit": "1",
+     "atol": 7.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "1+2+4"
+    },
+    "RESULT_AVANT_XMAX": {
+     "value": 2.0,
+     "unit": "m",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "mesh length"
+    },
+    "RESULT_APRES_SOMME": {
+     "value": 7.0,
+     "unit": "1",
+     "atol": 7.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "restored list"
+    },
+    "RESULT_APRES_XMAX": {
+     "value": 2.0,
+     "unit": "m",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "restored field"
+    },
+    "RESULT_APRES_TABLE": {
+     "value": 1.25,
+     "unit": "1",
+     "atol": 1.25e-09,
+     "rtol": 1e-06,
+     "formula": "restored table"
+    },
+    "RESULT_APRES_NBEL": {
+     "value": 2,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "restored mesh"
+    }
+   }
+  },
+  {
+   "id": "w6c_redu_manu_keys",
+   "kind": "analytical",
+   "domain": "fields",
+   "file": "corpus/wave56/w6c_redu_manu_keys.dgibi",
+   "sha256": "a3f5b1bbfd2466bb2c763dee0924518d58deb3e0816ff8e4c1fceb3474117276",
+   "quantities": {
+    "RESULT_REDU_CHPO": {
+     "value": 8.0,
+     "unit": "1",
+     "atol": 8e-09,
+     "rtol": 1e-06,
+     "formula": "values 1+2+5 on the base line"
+    },
+    "RESULT_REDU_MCHAML": {
+     "value": 2.0,
+     "unit": "Pa",
+     "atol": 2e-09,
+     "rtol": 1e-06,
+     "formula": "E*0.002"
+    },
+    "RESULT_CLE_REELLE": {
+     "value": 7.0,
+     "unit": "1",
+     "atol": 7.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "T . 2.5"
+    },
+    "RESULT_CLE_NEGATIVE": {
+     "value": 3.0,
+     "unit": "1",
+     "atol": 3.0000000000000004e-09,
+     "rtol": 1e-06,
+     "formula": "T . -0.5"
+    }
+   }
+  },
+  {
+   "id": "w6d_dini_face_intcomp",
+   "kind": "analytical",
+   "domain": "meshing",
+   "file": "corpus/wave56/w6d_dini_face_intcomp.dgibi",
+   "sha256": "7c37ac13e1608678dc38663176963a78b7a56e93bc6f8909567f2cfb4daa4d5a",
+   "quantities": {
+    "RESULT_TRAN_Y2": {
+     "value": 1.0,
+     "unit": "m",
+     "atol": 1e-09,
+     "rtol": 1e-06,
+     "formula": "layers 1 2 4"
+    },
+    "RESULT_TRAN_Y3": {
+     "value": 3.0,
+     "unit": "m",
+     "atol": 3.0000000000000004e-09,
+     "rtol": 1e-06,
+     "formula": "layers 1 2 4"
+    },
+    "RESULT_REGL_Y2": {
+     "value": 4.0,
+     "unit": "m",
+     "atol": 4e-09,
+     "rtol": 1e-06,
+     "formula": "layers 4 2 1"
+    },
+    "RESULT_X_POIN_IN": {
+     "value": 3.0,
+     "unit": "m",
+     "atol": 3.0000000000000004e-09,
+     "rtol": 1e-06,
+     "formula": "node 2 of element 3"
+    },
+    "RESULT_NB_DIFF_VIDE": {
+     "value": 0,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "a mesh minus itself"
+    },
+    "RESULT_FACE1": {
+     "value": 6,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "3x2 swept surface"
+    },
+    "RESULT_FACE2_Z": {
+     "value": 7.0,
+     "unit": "m",
+     "atol": 7.000000000000001e-09,
+     "rtol": 1e-06,
+     "formula": "end of the sweep"
+    },
+    "RESULT_FACE3": {
+     "value": 30,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2*(3+2)*3 sides"
+    },
+    "RESULT_INT_COMP": {
+     "value": 6.5,
+     "unit": "1",
+     "atol": 6.5e-09,
+     "rtol": 1e-06,
+     "formula": "2*0.5+3*1.5+1"
+    }
+   }
+  },
+  {
+   "id": "w5g_list_resu",
+   "kind": "analytical",
+   "domain": "listing",
+   "file": "corpus/wave56/w5g_list_resu.dgibi",
+   "sha256": "3ebdf5907243aca87f4821ae3bba48370e35a89e1bc2277c65ddc22bd377f940",
+   "quantities": {
+    "RESULT_NB_ELEMENTS": {
+     "value": 4,
+     "unit": "count",
+     "atol": 0.0,
+     "rtol": 0.0,
+     "formula": "2x2"
+    }
+   }
+  }
+ ]
+}

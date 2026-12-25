@@ -1,0 +1,738 @@
+/// Step-by-step computations of `PASAPAS`: elastoplastic equilibrium under a
+/// varying load, and transient conduction.
+namespace fem
+
+/// A field multiplied by a function of time.
+pub struct Loading {
+    /// `MECA`, `DIMP`, `THER`, `TECO`, `Q`, `FLUX` or `TIMP`.
+    pub kind: str
+    pub field: NodalField
+    pub history: curve.Curve
+}
+
+pub struct Loads { pub items: Vec<Loading> }
+
+fn Loading.factor(l: Loading, time: algebra.Number) -> algebra.Number { curve.between(time, l.history.xs, l.history.ys) }
+
+/// Refuses a loading this computation would not see.
+priv fn Loads.only(l: Loads, kinds: Vec<str>, what: str) fails { fault.Fault } {
+    for i in l.items { if !kinds.contains(i.kind) { fail fault.of(.Type, "PASAPAS : chargement '${i.kind}' sans effet sur un calcul $what") } }
+}
+
+/// The values of `DEPI` fields at one time, by multiplier.
+fn Loads.imposed(l: Loads, g: mesh.Geometry, kind: str, time: algebra.Number) -> Map<u64, Fine> fails { fault.Fault } {
+    let out: Map<u64, Fine> = Map.new()
+    add_imposed(gathered(g, l.at(kind, time))?, mut out)
+    out
+}
+
+/// The fields of one kind, each with its factor at `time`.
+priv fn Loads.at(l: Loads, kind: str, time: algebra.Number) -> Vec<(algebra.Number, NodalField)> {
+    let out: Vec<(algebra.Number, NodalField)> = []
+    for i in l.items { if i.kind == kind { out.push((i.factor(time), i.field.clone())) } }
+    out
+}
+
+/// The sum of fields, each times its factor, which rounds nothing.
+fn gathered(g: mesh.Geometry, items: Vec<(algebra.Number, NodalField)>) -> NodalField fails { fault.Fault } {
+    let sum = NodalField { parts: [] }
+    for (factor, f) in items {
+        let one = f.clone()
+        if !(factor.written && factor.x == 1.0) { for p in mut one.parts { p.scale(Fine.of(factor), false)? } }
+        sum = sum.plus(1.0, one, g)?
+    }
+    sum
+}
+
+/// Results at one time.
+pub struct Step {
+    pub displacement: NodalField
+    pub reaction: NodalField
+    pub stress: ElementField
+    /// Component `EPSE`.
+    pub internal: ElementField
+    pub plastic_strain: ElementField
+}
+
+/// The mechanical problem, without its state.
+struct Body {
+    model: Model
+    material: ElementField
+    /// Hardening of each zone, for plastic ones.
+    laws: Vec<Option<Hardening>>
+    numbers: Numbering
+}
+
+/// What a displacement gives, from the memory of the last converged step.
+struct Balance {
+    force: Vec<f64>
+    /// For each unknown, the force that its own elements would put on it if the
+    /// stress they carry pulled straight along it.
+    grip: Vec<f64>
+    /// For each unknown, `sum |K_ij| |u_j|` over its elements, `K` elastic:
+    /// what the rounding of a displacement is relative to.
+    travel: Vec<f64>
+    /// For each unknown, the force its elements would carry if nothing yielded to
+    /// what is imposed on them: expansion, plastic strain, motion of supports.
+    drive: Vec<f64>
+    /// For each unknown, the same as `grip` at first yield, for the weakest of
+    /// its plastic elements; infinite without one. It only ever limits a floor.
+    weakest: Vec<f64>
+    blocks: Vec<Block>
+    memory: Vec<Vec<f64>>
+}
+
+/// What happens at one point: generalised stress, its operator on the
+/// displacements of the element, and the memory of a plastic point.
+/// `free` is the size of the stress that thermal and plastic strains cancel.
+struct Local { stress: Vec<f64>, operator: Vec<f64>, memory: Vec<f64>, free: f64 }
+
+/// Where the unknowns are. A free one is counted from the `frame` of its group,
+/// the unknowns linked by elements without crossing a support. A held one keeps
+/// its value, which each element counts from the frame of its free unknowns.
+/// Only motions that strain nothing have a frame: a rotation, or a radial
+/// displacement in revolution, is always its own value.
+struct Motion { u: Vec<algebra.Twin>, frame: Vec<algebra.Twin>, held: Vec<Option<algebra.Twin>> }
+
+/// Where unknown `k` is, whatever it is counted from.
+priv fn Motion.place(m: Motion, k: u64) -> f64 { (m.held[k] ?? m.frame[k].plus(m.u[k])).hi }
+
+/// Unknowns of an element, `dofs` at each node, counted from its own frame.
+priv fn Motion.at(m: Motion, at: Vec<u64>, dofs: Vec<Dof>) -> Vec<algebra.Twin> {
+    let width = dofs.len()
+    let frames: Vec<Option<algebra.Twin>> = Vec.filled(width, .None)
+    for j in 0..at.len() { if m.held[at[j]] is .None { frames[j % width] = .Some(m.frame[at[j]]) } }
+    Vec.from_fn(at.len()) { j =>
+        let .Some(value) = m.held[at[j]] else { return m.u[at[j]] }
+        if dofs[j % width].strains_alone() { return value }
+        // Between held nodes only, any frame will do.
+        let from = frames[j % width] ?? (m.held[at[j % width]] ?? algebra.Twin.of(0.0))
+        value.minus(from)
+    }
+}
+
+priv fn local_response(z: Zone, m: Props, law: Option<Hardening>, st: Station, local: Vec<algebra.Twin>, temperature: Option<f64>, memory: Vec<f64>, elastic: bool) -> Local fails { fault.Fault } {
+    let n = local.len()
+    let rows = st.b.len() / n
+    // What is subtracted from a strain or a stress goes before any rounding.
+    let less: Vec<f64> = Vec.filled(rows, 0.0)
+    let .Some(h) = law else {
+        if temperature is .Some(t) {
+            let hot = thermal_stress(z, m, t)?
+            for r in 0..hot.len() { less[r] = hot[r] }
+        }
+        let stress = Vec.from_fn(rows) { r => algebra.dot_less(st.s, r * n, local, less[r]) }
+        return Local { stress, operator: st.s.clone(), memory: memory.clone(), free: largest_of(less) }
+    }
+    if temperature is .Some(t) {
+        let swelling = m.need("ALPH")? * (t - (m.find("TREF") ?? 0.0))
+        let normal: u64 = if z.law == .Bar { 1 } else { 3 }
+        for r in 0..normal { less[r] = swelling }
+    }
+    for r in 0..rows { less[r] += memory[r] }
+    let seen = Vec.from_fn(rows) { r => algebra.dot_less(st.b, r * n, local, less[r]) }
+    let got = respond(z, m, h, seen, memory, elastic)?
+    let operator = zeros(rows, n)
+    for r in 0..rows {
+        for c in 0..rows {
+            let d = got.tangent[r * rows + c]
+            if d != 0.0 { for j in 0..n { operator[r * n + j] += d * st.b[c * n + j] } }
+        }
+    }
+    let modulus = m.need("YOUN")? * if z.law == .Bar { m.need("SECT")? } else { 1.0 }
+    Local { stress: got.stress, operator, memory: got.memory, free: modulus * largest_of(less) }
+}
+
+fn largest_of(v: Vec<f64>) -> f64 {
+    let out = 0.0
+    for x in v { out = std.f64.max(out, x.abs()) }
+    out
+}
+
+/// Memory of point `q` of element `e`. A bar shows its only point twice.
+priv fn recall(memory: Vec<f64>, points: u64, e: u64, q: u64) -> Vec<f64> {
+    let at = (e * points + if q < points { q } else { 0 }) * MEMORY
+    memory.slice(at, at + MEMORY)
+}
+
+/// One element: its unknowns, where they stand in its frame, and the same with
+/// translations counted from its first node, since a motion of the whole element
+/// strains nothing and must leave no rounding.
+struct Placed { at: Vec<u64>, place: Vec<algebra.Twin>, local: Vec<algebra.Twin> }
+
+priv fn placed(g: mesh.Geometry, b: Body, z: Zone, e: u64, u: Motion) -> Placed {
+    let size = z.part.shape.size()
+    let dofs = z.dofs()
+    let at = b.numbers.places(g, Block { nodes: z.part.conn.slice(e * size, (e + 1) * size), dofs: dofs.clone(), k: [] })
+    let place = u.at(at, dofs)
+    let local = Vec.from_fn(at.len()) { j =>
+        if dofs[j % dofs.len()].strains_alone() { place[j] } else { place[j].minus(place[j % dofs.len()]) }
+    }
+    Placed { at, place, local }
+}
+
+priv fn balance(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>>, before: Vec<Vec<f64>>, elastic: bool) -> Balance fails { fault.Fault } {
+    let count = b.numbers.len()
+    let out = Balance { force: Vec.filled(count, 0.0), grip: Vec.filled(count, 0.0), travel: Vec.filled(count, 0.0), drive: Vec.filled(count, 0.0), weakest: Vec.filled(count, std.f64.INFINITY), blocks: [], memory: [] }
+    for i in 0..b.model.zones.len() {
+        let z = b.model.zones[i].clone()
+        let constants = zones_on(b.material, z.part)
+        let rule = rule_of(z.part.shape)
+        let size = z.part.shape.size()
+        let memory: Vec<f64> = []
+        for e in 0..z.part.count() {
+            let spot = placed(g, b, z, e, u)
+            let at = spot.at.clone()
+            let local = spot.local.clone()
+            let warm: Option<Vec<f64>> = match heat { .Some(known) => .Some(local_temperatures(g, z.part, e, known, "PASAPAS")?), .None => .None }
+            let m = props_at(constants, e)
+            let points = stations(z, rule, node_points(g, z.part, e), m, .Integrate)?
+            let n = at.len()
+            let k = zeros(n, n)
+            let force: Vec<f64> = Vec.filled(n, 0.0)
+            // A bar carries a force: its yield stress counts with its section.
+            let strength = if b.laws[i] is .Some(h) { h.yield_at(0.0) * if z.law == .Bar { m.need("SECT")? } else { 1.0 } } else { std.f64.INFINITY }
+            let limit: Vec<f64> = Vec.filled(n, 0.0)
+            for q in 0..points.len() {
+                let t: Option<f64> = match warm { .Some(w) => .Some(at_point(z, rule, .Integrate, q, w)), .None => .None }
+                let got = local_response(z, m, b.laws[i], points[q], local, t, recall(before[i], points.len(), e, q), elastic)?
+                let largest = 0.0
+                for s in got.stress { largest = std.f64.max(largest, s.abs()) }
+                for r in 0..got.stress.len() {
+                    let stretch = 0.0
+                    let pushed = 0.0
+                    for c in 0..n {
+                        let part = points[q].s[r * n + c].abs() * spot.place[c].hi.abs()
+                        stretch += part
+                        if u.held[at[c]] is .Some(_) { pushed += part }
+                    }
+                    for j in 0..n {
+                        let arm = points[q].weight * points[q].b[r * n + j].abs()
+                        out.grip[at[j]] += arm * largest
+                        out.travel[at[j]] += arm * stretch
+                        out.drive[at[j]] += arm * (pushed + got.free)
+                        if arm > 0.0 { limit[j] += arm * strength }
+                    }
+                    for j in 0..n { force[j] += points[q].weight * points[q].b[r * n + j] * got.stress[r] }
+                }
+                add_product(mut k, points[q].weight, points[q].b, got.operator, n)
+                memory.append_copy(got.memory)
+            }
+            for j in 0..n {
+                out.force[at[j]] += force[j]
+                if limit[j] > 0.0 { out.weakest[at[j]] = std.f64.min(out.weakest[at[j]], limit[j]) }
+            }
+            out.blocks.push(Block { nodes: z.part.conn.slice(e * size, (e + 1) * size), dofs: z.dofs(), k })
+        }
+        out.memory.push(memory)
+    }
+    out
+}
+
+/// What temperatures off by `errors` may do to the stresses at point `q`: a point that
+/// yields passes no more on than an elastic one.
+fn swelling(z: Zone, m: Props, rule: Rule, purpose: Purpose, q: u64, errors: Vec<f64>) -> Vec<f64> fails { fault.Fault } {
+    let by = 0.0
+    if along(z, purpose, q) is .Some(_) { by = largest_of(errors) } else {
+        let nodes = rule.nodes[if q < rule.nodes.len() { q } else { 0 }].clone()
+        for k in 0..errors.len() { by += nodes[k].v.abs() * errors[k] }
+    }
+    thermal_stress(z, m, (m.find("TREF") ?? 0.0) + by)?.map { x => x.abs() }
+}
+
+priv fn sizes(all: Map<u64, f64>) -> Map<u64, f64> {
+    let out: Map<u64, f64> = Map.new()
+    for k in all.keys_view() { out.insert(k, (all.lookup(k) ?? 0.0).abs()) }
+    out
+}
+
+/// What temperatures of such sizes, or errors on them, do at most to the force on each
+/// unknown.
+priv fn Body.unsure_heat(b: Body, g: mesh.Geometry, errors: Map<u64, f64>) -> Vec<f64> fails { fault.Fault } {
+    let out: Vec<f64> = Vec.filled(b.numbers.len(), 0.0)
+    for z in b.model.zones {
+        let constants = zones_on(b.material, z.part)
+        let rule = rule_of(z.part.shape)
+        let size = z.part.shape.size()
+        for e in 0..z.part.count() {
+            let conn = z.part.conn.slice(e * size, (e + 1) * size)
+            let local = conn.map { id => errors.lookup(g.rep(id)) ?? 0.0 }
+            if largest_of(local) == 0.0 { continue }
+            let m = props_at(constants, e)
+            let at = b.numbers.places(g, Block { nodes: conn, dofs: z.dofs(), k: [] })
+            let points = stations(z, rule, node_points(g, z.part, e), m, .Integrate)?
+            for q in 0..points.len() {
+                let by = swelling(z, m, rule, .Integrate, q, local)?
+                for r in 0..(points[q].b.len() / at.len()) { for j in 0..at.len() { out[at[j]] += points[q].weight * points[q].b[r * at.len() + j].abs() * by[r] } }
+            }
+        }
+    }
+    out
+}
+
+/// The fields shown for a converged displacement, known to `off` and under temperatures
+/// known to `warmth`.
+priv fn results(g: mesh.Geometry, b: Body, u: Motion, heat: Option<Map<u64, f64>>, before: Vec<Vec<f64>>, reaction: NodalField, off: Vec<f64>, warmth: Map<u64, f64>) -> Step fails { fault.Fault } {
+    let stress: Vec<FieldZone> = []
+    let internal: Vec<FieldZone> = []
+    let plastic: Vec<FieldZone> = []
+    for i in 0..b.model.zones.len() {
+        let z = b.model.zones[i].clone()
+        let constants = zones_on(b.material, z.part)
+        let rule = rule_of(z.part.shape)
+        let points = result_points(z, rule)
+        let rows = z.stress_names().len()
+        let held: Vec<f64> = []
+        let hardened: Vec<f64> = []
+        let strained: Vec<f64> = []
+        let doubts: Vec<f64> = Vec.filled(rows, 0.0)
+        for e in 0..z.part.count() {
+            let spot = placed(g, b, z, e, u)
+            let local = spot.local.clone()
+            let errors = z.part.conn.slice(e * z.part.shape.size(), (e + 1) * z.part.shape.size()).map { id => warmth.lookup(g.rep(id)) ?? 0.0 }
+            let warm: Option<Vec<f64>> = match heat { .Some(known) => .Some(local_temperatures(g, z.part, e, known, "PASAPAS")?), .None => .None }
+            let m = props_at(constants, e)
+            let at = stations(z, rule, node_points(g, z.part, e), m, .Output)?
+            for q in 0..points {
+                let t: Option<f64> = match warm { .Some(w) => .Some(at_point(z, rule, .Output, q, w)), .None => .None }
+                let stored = if z.law.is_beam() { 2 } else { rule.points.len() }
+                let got = local_response(z, m, b.laws[i], at[q], local, t, recall(before[i], stored, e, q), false)?
+                held.append_copy(got.stress.slice(0, rows))
+                let hot: Vec<f64> = if largest_of(errors) == 0.0 { Vec.filled(rows, 0.0) } else { swelling(z, m, rule, .Output, q, errors)? }
+                for r in 0..rows {
+                    let by = hot[r]
+                    for j in 0..local.len() { by += at[q].s[r * local.len() + j].abs() * off[spot.at[j]] }
+                    doubts[r] = std.f64.max(doubts[r], by)
+                }
+                hardened.push(got.memory[6])
+                for r in 0..rows { strained.push(got.memory[r]) }
+            }
+        }
+        stress.push(FieldZone { part: z.part.clone(), comps: z.stress_names(), points, place: .Gauss, data: held, offs: doubts })
+        internal.push(FieldZone { part: z.part.clone(), comps: ["EPSE"], points, place: .Gauss, data: hardened })
+        plastic.push(FieldZone { part: z.part.clone(), comps: z.strain_names(), points, place: .Gauss, data: strained })
+    }
+    Step {
+        displacement: b.numbers.loosen(b.numbers.field(Vec.from_fn(b.numbers.len()) { k => u.place(k) }, false) { _ => true }.computed(), off),
+        reaction: reaction.clone(),
+        stress: ElementField { zones: stress },
+        internal: ElementField { zones: internal },
+        plastic_strain: ElementField { zones: plastic },
+    }
+}
+
+/// Convergence, at each free unknown: its residual against its own load and the
+/// `grip` of its own elements, all of it force really carried.
+const BALANCED: f64 = 1.0e-9
+/// The same against the largest load on the group of the unknown. Elements
+/// pulled between supports may carry forces next to which a load is nothing:
+/// the load must still be balanced.
+const LOADED: f64 = 1.0e-7
+/// Loads below this share of the largest met so far are rounding.
+const FAINT: f64 = 1.0e-12
+/// Above this ratio, a balanced state gets one more iteration: a long thin beam
+/// turns a small residual into a much larger error on its displacement.
+const POLISHED: f64 = 1.0e-13
+/// Rounding of the displacements, against `travel`: a hundred times that of a
+/// `Twin`. Where load and stress vanish, a residual may be that rounding. It is
+/// taken for it only if it is also negligible, by `BALANCED`, next to every load
+/// of the group and its weakest yield force, or, without a load, next to what is
+/// imposed on the group.
+const ROUNDING: f64 = 1.0e-30
+/// A group that comes back to rest is at rest below this share of what it carried.
+const REST: f64 = 1.0e-60
+const MAX_ITERATIONS: u64 = 60
+
+/// The group of each free unknown, as its first unknown: those that elements link
+/// without crossing a support. Two groups that share a support do not see each
+/// other. A held unknown is alone.
+priv fn Body.groups(b: Body, g: mesh.Geometry, still: Vec<Option<Fixed>>, blocks: Vec<Block>) -> Vec<u64> {
+    let first = Vec.from_fn(b.numbers.len()) { k => k }
+    for block in blocks {
+        let before: Option<u64> = .None
+        for k in b.numbers.places(g, block) {
+            if still[k] is .Some(_) { continue }
+            if before is .Some(other) {
+                let x = algebra.root(mut first, other)
+                let y = algebra.root(mut first, k)
+                if x < y { first[y] = x } else { first[x] = y }
+            }
+            before = .Some(k)
+        }
+    }
+    Vec.from_fn(first.len()) { k => algebra.root(mut first, k) }
+}
+
+/// For each free unknown, the held one its group is counted from in the same
+/// direction: a group carried along by its supports is computed as if it had
+/// stayed in place. When they disagree, it follows the stiffest one.
+priv fn Body.anchors(b: Body, g: mesh.Geometry, group: Vec<u64>, still: Vec<Option<Fixed>>, blocks: Vec<Block>) -> Vec<Option<u64>> {
+    let count = group.len()
+    // Stiffness of each support in each group it touches.
+    let stiff: Map<u64, f64> = Map.new()
+    let pairs: Vec<(u64, u64)> = []
+    for block in blocks {
+        let at = b.numbers.places(g, block)
+        let owner: Option<u64> = .None
+        for k in at { if still[k] is .None { owner = .Some(group[k]) } }
+        let .Some(o) = owner else { continue }
+        for j in 0..at.len() {
+            if still[at[j]] is .None { continue }
+            let key = o * count + at[j]
+            if stiff.lookup(key) is .None { pairs.push((o, at[j])) }
+            stiff.insert(key, (stiff.lookup(key) ?? 0.0) + block.k[j * at.len() + j])
+        }
+    }
+    let best: Map<u64, u64> = Map.new()
+    for (o, k) in pairs {
+        let kind = o * DOF_KINDS + b.numbers.keys[k] % DOF_KINDS
+        if best.lookup(kind) is .Some(other) {
+            let mine = stiff.lookup(o * count + k) ?? 0.0
+            let theirs = stiff.lookup(o * count + other) ?? 0.0
+            if mine < theirs || (mine == theirs && other < k) { continue }
+        }
+        best.insert(kind, k)
+    }
+    Vec.from_fn(count) { k =>
+        let code = b.numbers.keys[k] % DOF_KINDS
+        if still[k] is .Some(_) || Dof.of_code(code).strains_alone() { .None } else { best.lookup(group[k] * DOF_KINDS + code) }
+    }
+}
+
+/// The largest value in each group, given at every unknown.
+priv fn spread_largest(group: Vec<u64>, values: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(group.len(), 0.0)
+    for k in 0..group.len() { out[group[k]] = std.f64.max(out[group[k]], values[k]) }
+    Vec.from_fn(group.len()) { k => out[group[k]] }
+}
+
+/// The smallest value in each group.
+priv fn spread_smallest(group: Vec<u64>, values: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(group.len(), std.f64.INFINITY)
+    for k in 0..group.len() { out[group[k]] = std.f64.min(out[group[k]], values[k]) }
+    Vec.from_fn(group.len()) { k => out[group[k]] }
+}
+
+/// Moves the supports in the linearised problem: `rest -= K d`, `d` the motion of
+/// the held unknowns as each element sees it. False when none sees any.
+priv fn Body.push(b: Body, g: mesh.Geometry, blocks: Vec<Block>, old: Motion, new: Motion, mut rest: Vec<f64>) -> bool {
+    let any = false
+    for block in blocks {
+        let at = b.numbers.places(g, block)
+        let n = at.len()
+        let from = old.at(at, block.dofs)
+        let to = new.at(at, block.dofs)
+        for c in 0..n {
+            if new.held[at[c]] is .None { continue }
+            let far = to[c].minus(from[c]).hi
+            if far == 0.0 { continue }
+            any = true
+            for j in 0..n { rest[at[j]] -= block.k[j * n + c] * far }
+        }
+    }
+    any
+}
+
+/// The `TRAC` curve of a plastic zone. Two curves on one element would leave the
+/// choice to the order of `ET`.
+priv fn tension_curve(g: mesh.Geometry, material: ElementField, part: mesh.Part) -> curve.Curve fails { fault.Fault } {
+    let zone = mesh.of_part(part.shape, part.conn.clone())
+    let out: Option<curve.Curve> = .None
+    let covered: u64 = 0
+    for c in material.zones {
+        let .Some(t) = c.traction else { continue }
+        if mesh.compare(g, zone, mesh.of_part(c.part.shape, c.part.conn.clone()), true).count() == 0 { continue }
+        covered += 1
+        if covered > 1 { fail fault.of(.Value, "PASAPAS : plusieurs courbes TRAC sur un meme element") }
+        if c.part == part { out = .Some(t.clone()) }
+    }
+    let .Some(found) = out else { fail fault.of(.Value, "PASAPAS : courbe TRAC absente du materiau PLASTIQUE") }
+    found
+}
+
+/// Newton iterations from the last converged step, with the tangent operator
+/// consistent with the return to the yield surface.
+pub fn deform(g: mesh.Geometry, model: Model, material: ElementField, supports: Stiffness, loads: Loads, times: algebra.Reals) -> Vec<Step> needs { std.tasks.Tasks } fails { fault.Fault } {
+    loads.only(["MECA", "DIMP", "THER"], "MECANIQUE")?
+    supports.only_blocked("PASAPAS")?
+    material.sure()?
+    let b = Body { model: model.clone(), material: material.clone(), laws: [], numbers: Numbering.new() }
+    let memory: Vec<Vec<f64>> = []
+    for z in model.zones {
+        let law: Option<Hardening> = .None
+        if z.plastic { law = .Some(hardening(tension_curve(g, material, z.part)?, props_at(zones_on(material, z.part), 0).find("YOUN"))?) }
+        b.laws.push(law)
+        let points: u64 = if z.law.is_beam() { 2 } else { rule_of(z.part.shape).points.len() }
+        memory.push(Vec.filled(z.part.count() * points * MEMORY, 0.0))
+        let dofs = z.dofs()
+        for id in z.part.conn { for d in dofs { let _ = b.numbers.add(g, id, d) } }
+    }
+    b.numbers.cover_held(g, supports.constraints)
+    let count = b.numbers.len()
+    let still = b.numbers.held(g, supports, Map.new(), "PASAPAS")?
+    let u = Motion { u: Vec.filled(count, algebra.Twin.of(0.0)), frame: Vec.filled(count, algebra.Twin.of(0.0)), held: still.map { f => if f is .Some(_) { .Some(algebra.Twin.of(0.0)) } else { .None } } }
+    let blocks = balance(g, b, u, .None, memory, true)?.blocks
+    let group = b.groups(g, still, blocks)
+    let anchors = b.anchors(g, group, still, blocks)
+    // Largest load met so far on each group.
+    let loudest: Vec<f64> = Vec.filled(count, 0.0)
+    let out: Vec<Step> = [results(g, b, u, .None, memory, b.numbers.field(Vec.filled(count, 0.0), true) { i => still[i] is .Some(_) }, Vec.filled(count, 0.0), Map.new())?]
+    for i in 1..times.len() {
+        let time = times.values[i]
+        let warm = gathered(g, loads.at("THER", times.at(i)))?
+        let given = b.numbers.all_loads(g, loads.at("MECA", times.at(i)), "PASAPAS")?
+        let load = given.values
+        let warmth = temperature_errors(g, warm)
+        let burnt = b.unsure_heat(g, warmth)?
+        let by = Unsure { motions: [], net: [], rows: [] }
+        let heat: Option<Map<u64, f64>> = if warm.parts.is_empty() { .None } else { .Some(temperatures(g, warm, "PASAPAS")?) }
+        let heated = if heat is .Some(all) { b.unsure_heat(g, sizes(all))? } else { Vec.filled(count, 0.0) }
+        let acting = Vec.from_fn(count) { k => load[k].abs() + heated[k] }
+        let fixed = b.numbers.held(g, supports, loads.imposed(g, "DIMP", times.at(i))?, "PASAPAS")?
+        let frame: Vec<algebra.Twin> = Vec.from_fn(count) { k =>
+            let .Some(a) = anchors[k] else { return algebra.Twin.of(0.0) }
+            match fixed[a] { .Some(f) => f.twin(), .None => algebra.Twin.of(0.0) }
+        }
+        // The supports take their new places at the first iteration.
+        let next = Motion { u: u.u.clone(), frame, held: fixed.map { f => match f { .Some(x) => .Some(x.twin()), .None => .None } } }
+        let now = balance(g, b, u, heat, memory, false)?
+        let began = spread_largest(group, now.grip)
+        let weakest = spread_smallest(group, now.weakest)
+        let applied: Vec<f64> = Vec.from_fn(count) { k => if fixed[k] is .Some(_) { 0.0 } else { load[k].abs() } }
+        let loud = spread_largest(group, applied)
+        for k in 0..count { loudest[k] = std.f64.max(loudest[k], loud[k]) }
+        // Loads that count: the largest of the group, and the smallest one that
+        // is not negligible beside it. Infinite without any.
+        let most: Vec<f64> = Vec.from_fn(count) { k => if loud[k] > FAINT * loudest[k] { loud[k] } else { std.f64.INFINITY } }
+        let least = spread_smallest(group, Vec.from_fn(count) { k => if most[k].is_finite() && applied[k] > 1.0e-6 * loud[k] { applied[k] } else { std.f64.INFINITY } })
+        let none: Vec<Option<Fixed>> = Vec.from_fn(count) { k => match fixed[k] { .Some(f) => .Some(Fixed { value: 0.0, constraint: f.constraint }), .None => .None } }
+        let tries: u64 = 0
+        let polished = false
+        loop {
+            let rest: Vec<f64> = Vec.from_fn(count) { k => load[k] - now.force[k] }
+            // Each free unknown answers for itself. Forces between supports, or
+            // anywhere else in the model, may tighten its test, never loosen it.
+            let loose: Option<u64> = .None
+            let blurred = false
+            let rough = false
+            let drive = spread_largest(group, now.drive)
+            for k in 0..count {
+                if fixed[k] is .Some(_) || rest[k] == 0.0 { continue }
+                let scale = load[k].abs() + now.grip[k]
+                let noise = ROUNDING * now.travel[k]
+                // The least force that matters here: a load, else what is imposed.
+                let small = std.f64.min(weakest[k], least[k])
+                let least_felt = if least[k].is_finite() { small } else { std.f64.min(small, drive[k]) }
+                let floor = std.f64.max(std.f64.min(noise, BALANCED * least_felt), std.f64.min(REST * began[k], BALANCED * small))
+                let slack = std.f64.min(BALANCED * scale, LOADED * most[k]) + floor
+                if !(rest[k].abs() <= POLISHED * scale + floor) { rough = true }
+                // One iteration at least: a small load may follow a large one.
+                if tries == 0 || !(rest[k].abs() <= slack) || !slack.is_finite() {
+                    loose = .Some(k)
+                    if rest[k].abs() <= noise || rest[k].abs() <= POLISHED * scale { blurred = true }
+                }
+            }
+            let found = rest.clone()
+            let moved = tries > 0 || !b.push(g, now.blocks, u, next, mut rest)
+            if moved && loose is .None {
+                if !rough || polished {
+                    // What balance leaves aside must not hide a load of the script.
+                    let own = Vec.from_fn(count) { k => given.blurs[k] + burnt[k] + if fixed[k] is .None { found[k].abs() } else { 0.0 } }
+                    let noise = Vec.from_fn(count) { k => std.f64.EPSILON * (load[k].abs() + now.grip[k]) }
+                    let most = std.f64.max(largest_of(load), largest_of(now.force))
+                    let there = Motion { u: u.u.clone(), frame: next.frame.clone(), held: next.held.clone() }
+                    by = tell(g, b.numbers, now.blocks, fixed, Vec.from_fn(count) { k => there.place(k) }, acting, own, noise, Vec.filled(count, 0.0), given.limits, most, Vec.from_fn(count) { k => now.force[k] - load[k] }, "PASAPAS")?
+                    break
+                }
+                polished = true
+            }
+            if tries == MAX_ITERATIONS + 1 || (tries == MAX_ITERATIONS && !polished) {
+                let where = if loose is .Some(k) { "${b.numbers.describe(k)}, residu ${found[k]}" } else { "deplacement impose non atteint" }
+                let why = if blurred { "precision insuffisante, equilibre inverifiable" } else { "pas de convergence" }
+                fail fault.of(.Value, "PASAPAS : $why au temps $time ($where)")
+            }
+            // Displacements are kept with twice the digits, and the balance is weighed above.
+            let change = b.numbers.draft(g, now.blocks, none, rest, "PASAPAS") catch {
+                // No hardening left somewhere: the elastic operator still leads
+                // to the solution when there is one.
+                fault.Fault { .. } => {
+                    let hard = balance(g, b, u, heat, memory, true)?.blocks
+                    rest = found.clone()
+                    if tries == 0 { let _ = b.push(g, hard, u, next, mut rest) }
+                    b.numbers.draft(g, hard, none, rest, "PASAPAS")?
+                },
+            }
+            tries += 1
+            u = Motion { u: Vec.from_fn(count) { k => if fixed[k] is .Some(_) { u.u[k] } else { u.u[k].plus(algebra.Twin.of(change.u[k])) } }, frame: next.frame.clone(), held: next.held.clone() }
+            now = balance(g, b, u, heat, memory, false)?
+        }
+        // Carried along without a strain, the group did not need any iteration.
+        u = Motion { u: u.u.clone(), frame: next.frame.clone(), held: next.held.clone() }
+        let reaction: Vec<f64> = Vec.from_fn(count) { k => now.force[k] - load[k] }
+        out.push(results(g, b, u, heat, memory, b.numbers.loosen(b.numbers.field(reaction, true) { k => fixed[k] is .Some(_) }.computed(), by.net), by.motions, warmth)?)
+        memory = now.memory.clone()
+    }
+    out
+}
+
+/// A share of a limit: a load that does not act limits nothing.
+priv fn shared(limit: f64, share: f64) -> f64 { if share > 0.0 { limit * share } else { std.f64.INFINITY } }
+
+/// Heat flow into the nodes at one time.
+fn Loads.heat(l: Loads, g: mesh.Geometry, n: Numbering, outside: Vec<NodalField>, time: algebra.Number) -> Rounded fails { fault.Fault } {
+    let flows: Vec<(algebra.Number, NodalField)> = []
+    let rank: u64 = 0
+    for i in l.items {
+        if i.kind == "TECO" {
+            flows.push((i.factor(time), outside[rank].clone()))
+            rank += 1
+        }
+        if i.kind is "Q" | "FLUX" { flows.push((i.factor(time), i.field.clone())) }
+    }
+    n.all_loads(g, flows, "PASAPAS")?
+}
+
+/// `sqrt(x C x)` at most, for errors `x` of any sign.
+priv fn heat_of(g: mesh.Geometry, n: Numbering, capacity: Vec<Block>, x: Vec<f64>) -> f64 {
+    if largest_of(x) == 0.0 { return 0.0 }
+    let felt: Vec<f64> = Vec.filled(x.len(), 0.0)
+    n.spread(g, capacity, x, mut felt)
+    let sum = 0.0
+    for k in 0..x.len() { sum += x[k] * felt[k] }
+    sum.sqrt()
+}
+
+/// How much each temperature may be off for a unit of `heat_of`; infinite without a
+/// capacity everywhere.
+priv fn slack_of(g: mesh.Geometry, n: Numbering, capacity: Vec<Block>) -> Vec<f64> {
+    let entries: Vec<algebra.Entry> = []
+    for b in capacity {
+        let at = n.places(g, b)
+        for i in 0..at.len() { for j in 0..at.len() { entries.push(algebra.Entry { row: at[i], col: at[j], value: b.k[i * at.len() + j] }) } }
+    }
+    match algebra.inverse_diagonal(n.len(), entries) { .Some(all) => all.map { x => (MARGIN * x).sqrt() }, .None => Vec.filled(n.len(), std.f64.INFINITY) }
+}
+
+/// The time step that ends at time `i`, and how far it may be from the truth.
+fn stride(moments: algebra.Reals, i: u64) -> (f64, f64) {
+    let (to, from) = (moments.at(i), moments.at(i - 1))
+    (to.x - from.x, to.gap() + from.gap() + algebra.sum_error(to.x, -from.x))
+}
+
+/// The matrix `C / dt + theta K` of a step.
+fn scheme(capacity: Vec<Block>, conduction: Vec<Block>, dt: f64, theta: f64) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in capacity { out.push(Block { nodes: b.nodes.clone(), dofs: b.dofs.clone(), k: b.k.map { v => v / dt } }) }
+    for b in conduction { out.push(Block { nodes: b.nodes.clone(), dofs: b.dofs.clone(), k: b.k.map { v => v * theta } }) }
+    out
+}
+
+/// Temperatures at each time after the first, by the theta scheme
+/// `C (T1 - T0) / dt + K (theta T1 + (1 - theta) T0) = theta Q1 + (1 - theta) Q0`.
+pub fn conduct(g: mesh.Geometry, model: Model, material: ElementField, supports: Stiffness, loads: Loads, initial: NodalField, moments: algebra.Reals, theta: f64) -> Vec<NodalField> needs { std.tasks.Tasks } fails { fault.Fault } {
+    loads.only(["TECO", "Q", "FLUX", "TIMP"], "THERMIQUE")?
+    let times = moments.values.clone()
+    supports.only_blocked("PASAPAS")?
+    let conduction = stiffness(g, model, material, true)?.blocks
+    let capacity = storage(g, model, material, true)?.blocks
+    let n = Numbering.new()
+    n.cover(g, conduction)
+    n.cover_held(g, supports.constraints)
+
+    // Each outside temperature warms the convecting elements it covers.
+    let outside: Vec<NodalField> = []
+    let convecting: u64 = 0
+    for z in model.zones { if z.law == .Convection { convecting += z.part.count() } }
+    let reached: Vec<bool> = Vec.filled(convecting, false)
+    for l in loads.items {
+        if l.kind != "TECO" { continue }
+        let one = convection(g, model, material, .ByPoint(l.field.clone()))?
+        if !one.reached.contains(true) { fail fault.of(.Value, "PASAPAS : un chargement TECO ne couvre aucun element de convection") }
+        for k in 0..convecting { if one.reached[k] { reached[k] = true } }
+        outside.push(one.heat)
+    }
+    if reached.contains(false) { fail fault.of(.Value, "PASAPAS : temperature exterieure (CHAR TECO) absente d'un element de convection") }
+
+    let known = temperatures(g, initial, "PASAPAS")?
+    let doubts = temperature_errors(g, initial)
+    let t: Vec<f64> = []
+    let off: Vec<f64> = Vec.from_fn(n.len()) { i => doubts.lookup(n.keys[i] / DOF_KINDS) ?? 0.0 }
+    for i in 0..n.len() {
+        let .Some(v) = known.lookup(n.keys[i] / DOF_KINDS) else { fail fault.of(.Value, "PASAPAS : temperature initiale absente : ${n.describe(i)}") }
+        t.push(v)
+    }
+    // Supports act from the first time on, whatever the initial field says.
+    let start = n.held(g, supports, loads.imposed(g, "TIMP", moments.at(0))?, "PASAPAS")?
+    for i in 0..n.len() {
+        if start[i] is .Some(f) {
+            t[i] = f.value
+            off[i] = f.blur
+        }
+    }
+    // What is nothing beside the smallest temperature that the script starts from.
+    let begun: Vec<f64> = Vec.filled(n.len(), std.f64.INFINITY)
+    for p in initial.parts {
+        if p.comp != "T" { continue }
+        for k in 0..p.nodes.len() { if n.find(g, p.nodes[k], .T) is .Some(at) && start[at] is .None { begun[at] = p.known(k).least } }
+    }
+    // A step never makes the heat of an error grow: its norm by the capacity bounds
+    // all that earlier steps left.
+    let left = heat_of(g, n, capacity, Vec.from_fn(n.len()) { i => if start[i] is .None { off[i] } else { 0.0 } })
+    let give: Option<Vec<f64>> = .None
+    let origins = Origins { g: g.clone(), n: n.clone(), supports: supports.clone(), loads: loads.clone(), outside: outside.clone(), moments: moments.clone(), theta, capacity: capacity.clone(), conduction: conduction.clone() }
+    let first = Vec.from_fn(n.len()) { i => if start[i] is .None { t[i] } else { 0.0 } }
+    let first_off = Vec.from_fn(n.len()) { i => if start[i] is .None { off[i] } else { 0.0 } }
+    let out: Vec<NodalField> = []
+    let before = loads.heat(g, n, outside, moments.at(0))?
+    let matrix: Vec<Block> = []
+    let built_for = 0.0
+    for i in 1..times.len() {
+        let (dt, late) = stride(moments, i)
+        sure(dt, late, "PASAPAS : pas de temps")?
+        if (dt - built_for).abs() > 1.0e-9 * dt {
+            built_for = dt
+            matrix = scheme(capacity, conduction, dt, theta)
+        }
+        let after = loads.heat(g, n, outside, moments.at(i))?
+        let load: Vec<f64> = Vec.from_fn(n.len()) { k => theta * after.values[k] + (1.0 - theta) * before.values[k] }
+        n.multiply(g, capacity, 1.0 / built_for, t, mut load)
+        n.multiply(g, conduction, theta - 1.0, t, mut load)
+        let fixed = n.held(g, supports, loads.imposed(g, "TIMP", moments.at(i))?, "PASAPAS")?
+        let was = t
+        t = n.solve(g, matrix, fixed, load, [], "PASAPAS")?.u.clone()
+        // The supports of the step before act through the last temperatures.
+        let own = Vec.from_fn(n.len()) { k => theta * after.blurs[k] + (1.0 - theta) * before.blurs[k] }
+        let old = Vec.from_fn(n.len()) { k => if start[k] is .Some(_) { off[k] } else { 0.0 } }
+        let felt: Vec<f64> = Vec.filled(n.len(), 0.0)
+        n.spread(g, capacity, old, mut felt)
+        for k in 0..n.len() { felt[k] /= built_for }
+        n.spread(g, conduction, old, mut felt)
+        for k in 0..n.len() { own[k] += felt[k] }
+        if left > 0.0 && give is .None { give = .Some(slack_of(g, n, capacity)) }
+        let past = Vec.from_fn(n.len()) { k => if fixed[k] is .None && left > 0.0 { left * (match give { .Some(all) => all[k], .None => std.f64.INFINITY }) } else { 0.0 } }
+        let late_by = Vec.from_fn(n.len()) { k => past[k] + if fixed[k] is .None { 2.0 * (late / dt) * (t[k] - was[k]).abs() } else { 0.0 } }
+        let most = largest_of(load)
+        let stiff: Vec<f64> = Vec.filled(n.len(), 0.0)
+        n.stiffen(g, matrix, mut stiff)
+        let acting = load.map { x => x.abs() }
+        let (by, lost) = told(g, n, matrix, fixed, t, acting, own, Vec.filled(n.len(), 0.0), late_by, Vec.from_fn(n.len()) { k => std.f64.min(shared(begun[k], stiff[k]), std.f64.min(shared(after.limits[k], theta), shared(before.limits[k], 1.0 - theta))) }, most, [], "PASAPAS")?
+        // The bounds on what earlier times left do not tell a lone number from several
+        // that cancel: the inputs do, each followed alone. They also answer for the
+        // temperatures that pass, but may have another sign for more than rounding.
+        let tidy = TIDY * largest_of(t)
+        let open: Vec<u64> = []
+        for k in 0..n.len() { if fixed[k] is .None && by.motions[k] > std.f64.max(tidy, t[k].abs()) { open.push(k) } }
+        if !lost.is_empty() || !open.is_empty() {
+            let why = if lost.is_empty() { fault.of(.Value, "PASAPAS : precision insuffisante, solution connue a ${format.exponent(by.motions[open[0]], 1, 1)} pres (${n.describe(open[0])})") } else { lost[0].1.clone() }
+            if !lost.is_empty() && largest_of(past) + largest_of(old) + largest_of(before.blurs) == 0.0 { fail why }
+            let clear = origins.follow(i, first, first_off, t, lost.map { p => p.0 }, open) catch { fault.Fault { .. } => false }
+            if !clear { fail why }
+        }
+        left += heat_of(g, n, capacity, Vec.from_fn(n.len()) { k => if fixed[k] is .None { by.motions[k] - past[k] } else { 0.0 } })
+        off = Vec.from_fn(n.len()) { k => match fixed[k] { .Some(f) => f.blur, .None => by.motions[k] } }
+        for v in t { if !v.is_finite() { fail fault.of(.Value, "PASAPAS : temperature non finie au temps ${times[i]}") } }
+        out.push(n.loosen(n.field(t, false) { _ => true }.computed(), off))
+        before = after
+    }
+    out
+}

@@ -1,0 +1,71 @@
+* Vague 5 : CERC (centre, 'PASS', 'ROTA', alias C), POIN sur CHPOINT,
+* VIDE, INVE, UNIQ, ORIE, ELIM, EXTR 'VALE', NON avant ET.
+OPTI DIME 2 ELEM SEG3 ;
+O = 0. 0. ;
+A = 2. 0. ;
+B = 0. 2. ;
+MD = -2. 0. ;
+ARC1 = CERC 8 'CENTR' A O B ;
+ARC2 = CERC 12 'PASS' A MD B ;
+ARC3 = CERC 8 'ROTA' 180. A O ;
+ARC4 = A C 8 O B ;
+* Elements SEG3 : longueurs d arc de rayon 2.
+LG1 = MESU ARC1 ;
+LG3 = MESU ARC3 ;
+LG4 = MESU ARC4 ;
+MESS 'RESULT_LG_CENTR' LG1 ;
+MESS 'RESULT_LG_ROTA' LG3 ;
+MESS 'RESULT_LG_C' LG4 ;
+LG2 = MESU ARC2 ;
+MESS 'RESULT_LG_PASS' LG2 ;
+OPTI ELEM SEG2 ;
+LIG = DROI 4 (0. 0.) (4. 0.) ;
+FX = COOR 1 LIG ;
+SUP = FX POIN 'SUPE' 2.5 ;
+NSUP = NBNO SUP ;
+MESS 'RESULT_NB_SUPE' NSUP ;
+PMAX = FX POIN 'MAXI' ;
+XMAX = COOR 1 (PMAX POIN 1) ;
+MESS 'RESULT_X_MAXI' XMAX ;
+CMP = FX POIN 'COMPRIS' 1. 3. ;
+NCMP = NBNO CMP ;
+MESS 'RESULT_NB_COMPRIS' NCMP ;
+VM = VIDE 'MAILLAGE' ;
+NV = NBEL VM ;
+MESS 'RESULT_NB_VIDE' NV ;
+INV = INVE LIG ;
+XDEB = COOR 1 (INV POIN 'INIT') ;
+MESS 'RESULT_X_INVE' XDEB ;
+* UNIQ : une liste d entiers et les points confondus par ELIM.
+LU = UNIQ (LECT 3 1 3 2 1) ;
+NU1 = DIME LU ;
+MESS 'RESULT_NB_UNIQ' NU1 ;
+P1 = 1. 1. ;
+P2 = 2. 2. ;
+Q1 = 1. 1. ;
+NUA = P1 ET P2 ET Q1 ;
+ELIM NUA 1.E-6 ;
+UNI = UNIQ NUA ;
+NU2 = NBNO UNI ;
+MESS 'RESULT_NB_ELIM' NU2 ;
+* EXTR 'VALE' d un CHPOINT sur ses noeuds.
+VALS = EXTR FX 'VALE' 'SCAL' ;
+SVAL = SOMM VALS ;
+MESS 'RESULT_SOMME_VALE' SVAL ;
+* NON est prioritaire sur ET : (NON FAUX) ET FAUX est faux.
+BOOL = NON FAUX ET FAUX ;
+IND = 1 ;
+SI BOOL ;
+  IND = 0 ;
+FINSI ;
+MESS 'RESULT_PRIORITE' IND ;
+* ORIE en 3D : surface tournee vers +z.
+OPTI DIME 3 ELEM QUA4 ;
+S1 = 0. 0. 0. ;
+S2 = 1. 0. 0. ;
+S3 = 1. 1. 0. ;
+S4 = 0. 1. 0. ;
+SUR = MANU 'QUA4' S1 S4 S3 S2 ;
+ORI = ORIE SUR 'DIRECTION' (0. 0. 1.) ;
+X2 = COOR 1 (ORI POIN 2) ;
+MESS 'RESULT_ORIE_X2' X2 ;

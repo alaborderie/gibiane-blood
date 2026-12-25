@@ -1,0 +1,5 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+A = ZZNOOP 1. 2.;
+B = A + 1.;
+FIN;

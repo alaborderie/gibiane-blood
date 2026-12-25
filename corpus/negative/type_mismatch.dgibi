@@ -1,0 +1,5 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 2 'ELEM' 'SEG2';
+L = DROI 10 'ABC' 'DEF';
+FIN;

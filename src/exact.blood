@@ -1,0 +1,364 @@
+/// Numbers without rounding: sums, products and quotients of reals, as large or
+/// as close to each other as reals may be. Fields of reactions use them, because
+/// multipliers of 1e30 may leave a force of 250 once added in any order.
+namespace algebra
+
+/// `limbs` over `den`, each the sum of its reals, from the smallest to the
+/// largest, whose digits do not overlap. `den` is empty for 1. `lost` bounds
+/// what fell below the smallest real.
+pub struct Exact { limbs: Vec<f64>, den: Vec<f64>, pub lost: f64 }
+
+/// Under this size the rounding of a product may not be a real.
+const SMALLEST_PRODUCT: f64 = 1.0e-290
+/// Bound of what is then lost.
+const DROPPED: f64 = 1.0e-320
+const LARGEST_FACTOR: f64 = 1.0e290
+/// Powers of two that keep a denominator of ordinary size.
+const STEP: f64 = 18_446_744_073_709_551_616.0
+
+/// `e + b`.
+priv fn grown(e: Vec<f64>, b: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let carry = b
+    for x in e {
+        let s = exact_sum(carry, x)
+        if s.lo != 0.0 { out.push(s.lo) }
+        carry = s.hi
+    }
+    if carry != 0.0 { out.push(carry) }
+    out
+}
+
+/// The same sum in as few reals as possible, the last one next to the whole.
+priv fn packed(e: Vec<f64>) -> Vec<f64> {
+    if e.len() < 2 { return e.clone() }
+    let down: Vec<f64> = []
+    let carry = e[e.len() - 1]
+    for i in 1..e.len() {
+        let s = exact_sum(carry, e[e.len() - 1 - i])
+        carry = s.hi
+        if s.lo != 0.0 {
+            down.push(s.hi)
+            carry = s.lo
+        }
+    }
+    let out: Vec<f64> = []
+    for i in 0..down.len() {
+        let s = exact_sum(down[down.len() - 1 - i], carry)
+        if s.lo != 0.0 { out.push(s.lo) }
+        carry = s.hi
+    }
+    if carry != 0.0 { out.push(carry) }
+    out
+}
+
+priv fn added(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    if a.is_empty() { return b.clone() }
+    let out = a.clone()
+    for x in b { out = grown(out, x) }
+    packed(out)
+}
+
+/// `e * k`; what is too small to be kept is counted in `lost`.
+priv fn multiplied(e: Vec<f64>, k: f64, mut lost: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if k == 0.0 { return out }
+    for x in e {
+        // Splitting the largest reals would overflow: they go down, then back up.
+        let down: f64 = if x.abs() > LARGEST_FACTOR { 1.0 / STEP } else { 1.0 }
+        let under: f64 = if k.abs() > LARGEST_FACTOR { 1.0 / STEP } else { 1.0 }
+        let q = exact_product(x * down, k * under)
+        let p = Twin { hi: q.hi / down / under, lo: q.lo / down / under }
+        if !p.hi.is_finite() { lost = std.f64.INFINITY }
+        if p.hi.abs() < SMALLEST_PRODUCT { lost += DROPPED }
+        out = grown(grown(out, p.lo), p.hi)
+    }
+    packed(out)
+}
+
+priv fn crossed(a: Vec<f64>, b: Vec<f64>, mut lost: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in b { out = added(out, multiplied(a, k, mut lost)) }
+    out
+}
+
+priv fn same(a: Vec<f64>, b: Vec<f64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn leading(e: Vec<f64>) -> Twin {
+    if e.is_empty() { return Twin.of(0.0) }
+    let rest = 0.0
+    for i in 0..(e.len() - 1) { rest += e[i] }
+    exact_sum(e[e.len() - 1], rest)
+}
+
+/// How far the real `a + b` is from the sum.
+pub fn sum_error(a: f64, b: f64) -> f64 { exact_sum(a, b).lo.abs() }
+
+/// The same for `a * b`, and for `a / b`.
+pub fn product_error(a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 { return 0.0 }
+    if plain(a) && plain(b) && plain(a * b) { exact_product(a, b).lo.abs() } else { Exact.of(a).by(b).slip(a * b) }
+}
+
+pub fn quotient_error(a: f64, b: f64) -> f64 {
+    let q = a / b
+    if a == 0.0 { return 0.0 }
+    if !plain(a) || !plain(b) || !plain(q) { return Exact.of(a).over(b).slip(q) }
+    let p = exact_product(q, b)
+    ((a - p.hi) - p.lo).abs() / b.abs()
+}
+
+/// Far enough from the largest and smallest reals.
+priv fn plain(x: f64) -> bool { x.abs() > SMALLEST_PRODUCT && x.abs() < LARGEST_FACTOR }
+
+/// The number that a real of the script stands for: `0.1` is a tenth, which no real
+/// is. A real that was computed is itself.
+pub fn Exact.meant(x: f64) -> Exact {
+    let .Some((m, p)) = format.written(x) else { return Exact.of(x) }
+    let out = Exact.of(m)
+    let left = p.abs()
+    while left > 0 {
+        let step = std.num.min(left, 22)
+        let ten: f64 = 1.0
+        for _ in 0..step { ten *= 10.0 }
+        out = if p > 0 { out.by(ten) } else { out.over(ten) }
+        left -= step
+    }
+    // Beyond the reach of reals only the real is left, with its rounding.
+    if out.lost == 0.0 { out } else { Exact { limbs: [x], den: [], lost: 0.5 * std.f64.EPSILON * x.abs() } }
+}
+
+/// How far a real of unknown origin may be from what it stands for: how short its
+/// digits are in base two says nothing, `0.0009131` has few of them by chance. An
+/// integer is itself.
+pub fn given_error(x: f64) -> f64 {
+    if x.abs() < 9.0e15 && x.trunc() == x { return 0.0 }
+    if format.written(x) is .Some(_) { return Exact.meant(x).plus(Exact.of(-x)).round().abs() }
+    0.5 * std.f64.EPSILON * x.abs()
+}
+
+/// A real of the script and what is known of it: a decimal that was `written` is
+/// that decimal, whatever its real leaves out; a computed one is `x`, at most
+/// `error` away from what the same operations give without rounding. One that shows
+/// few digits by chance, as `1. / 51.`, is not taken for a decimal.
+@derive(Copy)
+pub struct Number { pub x: f64, pub error: f64, pub written: bool, pub tag: u64 = 0 }
+
+/// What the script writes, with 15 digits at most.
+pub fn Number.of(x: f64) -> Number { Number { x, error: 0.0, written: true } }
+
+/// A result that tells nothing of its rounding: a few units of its last digit.
+pub fn Number.computed(x: f64) -> Number { Number { x, error: 8.0 * std.f64.EPSILON * x.abs(), written: false } }
+
+/// A result `error` away at most from its true value.
+pub fn Number.within(x: f64, error: f64) -> Number { Number { x, error, written: false } }
+
+/// How far the real itself is from what it stands for.
+pub fn Number.gap(a: Number) -> f64 { if a.written { given_error(a.x) } else { a.error } }
+
+/// Room for the rounding of the bounds themselves.
+const OUTWARD: f64 = 1.000001
+
+/// `sum` is the rounded `a + b`, and likewise below.
+pub fn Number.plus(a: Number, b: Number, sum: f64) -> Number { Number.within(sum, OUTWARD * (a.gap() + b.gap() + sum_error(a.x, b.x))) }
+
+pub fn Number.minus(a: Number, b: Number, rest: f64) -> Number { a.plus(b.opposite(), rest) }
+
+pub fn Number.opposite(a: Number) -> Number { Number { x: -a.x, error: a.error, written: a.written } }
+
+pub fn Number.times(a: Number, b: Number, product: f64) -> Number {
+    let (p, q) = (a.gap(), b.gap())
+    Number.within(product, OUTWARD * (a.x.abs() * q + b.x.abs() * p + p * q + product_error(a.x, b.x)))
+}
+
+pub fn Number.over(a: Number, b: Number, share: f64) -> Number {
+    let (p, q) = (a.gap(), b.gap())
+    // A divisor that may be zero tells nothing.
+    if q >= b.x.abs() { return Number.within(share, std.f64.INFINITY) }
+    Number.within(share, OUTWARD * ((p + (a.x / b.x).abs() * q) / (b.x.abs() - q) + quotient_error(a.x, b.x)))
+}
+
+/// `x` is the rounded `a ** b`.
+pub fn Number.power(a: Number, b: Number, x: f64) -> Number {
+    let (p, q) = (a.gap(), b.gap())
+    if b.x == 2.0 && q == 0.0 { return a.times(a, x) }
+    if b.x == 0.5 && q == 0.0 { return Number.within(x, OUTWARD * (if a.x == 0.0 { p.sqrt() } else { p / a.x.abs().sqrt() }) + 2.0 * std.f64.EPSILON * x) }
+    if x == 0.0 && p == 0.0 || a.x == 1.0 && p == 0.0 { return Number.within(x, 0.0) }
+    let own = 8.0 * std.f64.EPSILON * x.abs()
+    if p == 0.0 && q == 0.0 { return Number.within(x, own) }
+    // Relative errors: once they are small, twice the slope bounds the change.
+    let share = if a.x == 0.0 { std.f64.INFINITY } else { b.x.abs() * (p / a.x.abs()) + (if q == 0.0 { 0.0 } else { std.f64.ln(a.x.abs()).abs() * q }) }
+    Number.within(x, if share <= 0.1 { own + 2.0 * share * x.abs() } else { std.f64.INFINITY })
+}
+
+/// A list of numbers. `errors` is empty while each one is as the script writes it,
+/// or an integer known to be exact: ten million values then hold in reals alone.
+/// `WRITTEN` marks such a number among computed ones.
+pub struct Reals { pub values: Vec<f64>, errors: Vec<f64> }
+
+const WRITTEN: f64 = -1.0
+
+pub fn Reals.new() -> Reals { Reals { values: [], errors: [] } }
+
+pub fn Reals.len(r: Reals) -> u64 { r.values.len() }
+
+pub fn Reals.at(r: Reals, i: u64) -> Number {
+    let x = r.values[i]
+    if r.errors.is_empty() || r.errors[i] == WRITTEN { Number.of(x) } else { Number.within(x, r.errors[i]) }
+}
+
+/// What the list keeps of the error of a number.
+priv fn Number.mark(a: Number) -> f64 { if a.written || (a.error == 0.0 && a.x.abs() < 1.0e15 && a.x.trunc() == a.x) { WRITTEN } else { a.error } }
+
+/// Room for the errors of all values, once one of them needs it.
+priv fn Reals.widen(mut r: Reals) { if r.errors.is_empty() { r.errors = Vec.filled(r.values.len(), WRITTEN) } }
+
+pub fn Reals.push(mut r: Reals, a: Number) {
+    let mark = a.mark()
+    if mark != WRITTEN { r.widen() }
+    if mark != WRITTEN || !r.errors.is_empty() { r.errors.push(mark) }
+    r.values.push(a.x)
+}
+
+pub fn Reals.append(mut r: Reals, more: Reals) {
+    if !more.errors.is_empty() {
+        r.widen()
+        r.errors.append_copy(more.errors)
+    } else if !r.errors.is_empty() { r.errors.append_copy(Vec.filled(more.values.len(), WRITTEN)) }
+    r.values.append_copy(more.values)
+}
+
+/// Adds `count` numbers a `step` apart after the last one, all integers that reals hold
+/// exactly. False, and nothing added, when they may not be.
+pub fn Reals.count_on(mut r: Reals, step: Number, count: u64) -> bool {
+    if r.values.is_empty() { return false }
+    let from = r.at(r.len() - 1)
+    let (x, by) = (from.x, step.x)
+    if from.gap() != 0.0 || step.gap() != 0.0 || x.trunc() != x || by.trunc() != by || !(x.abs() + by.abs() * count.to_f64() < 1.0e15) { return false }
+    if !r.errors.is_empty() { r.errors.append_copy(Vec.filled(count, WRITTEN)) }
+    for _ in 0..count {
+        x += by
+        r.values.push(x)
+    }
+    true
+}
+
+/// Puts a number at rank `at`, no further than the end.
+pub fn Reals.insert(mut r: Reals, at: u64, a: Number) {
+    r.push(a)
+    let x = r.values.try_pop() ?? 0.0
+    r.values.insert(at, x) catch { _ => {} }
+    if r.errors.is_empty() { return }
+    let mark = r.errors.try_pop() ?? 0.0
+    r.errors.insert(at, mark) catch { _ => {} }
+}
+
+pub fn Reals.remove(mut r: Reals, at: u64) {
+    let _ = r.values.try_remove(at)
+    if !r.errors.is_empty() { let _ = r.errors.try_remove(at) }
+}
+
+/// The reals of the value, for `SAUV`: `limbs`, `den` and `lost`.
+pub fn Exact.parts(a: Exact) -> (Vec<f64>, Vec<f64>, f64) { (a.limbs.clone(), a.den.clone(), a.lost) }
+
+/// The value `parts` gave, for `REST`.
+pub fn Exact.restored(move limbs: Vec<f64>, move den: Vec<f64>, lost: f64) -> Exact { Exact { limbs, den, lost } }
+
+priv fn Exact.slip(a: Exact, rounded: f64) -> f64 { a.plus(Exact.of(-rounded)).round().abs() + a.lost }
+
+pub fn Exact.of(x: f64) -> Exact { Exact { limbs: if x == 0.0 { [] } else { [x] }, den: [], lost: 0.0 } }
+
+/// `x / k` in digits alone, without `den`, and at most about `least` away: long division, where
+/// each remainder is a real. For the sizes that `shared` takes.
+fn Exact.divided_out(x: f64, k: f64, least: f64) -> Exact {
+    let small = x.abs() < 1.0e-100
+    let (up, back): (f64, f64) = if small { (UP, DOWN) } else { (1.0, 1.0) }
+    let down: Vec<f64> = []
+    let left = x * up
+    let lost = 0.0
+    // Under the last size the remainder of a division may not be a real.
+    while left != 0.0 && !((left / k * back).abs() <= least) && left.abs() > 1.0e-250 {
+        let digit = left / k
+        if !digit.is_finite() { return Exact { limbs: [], den: [], lost: std.f64.INFINITY } }
+        if digit * back != 0.0 { down.push(digit * back) }
+        if small { lost += DROPPED }
+        left = std.f64.fma(-digit, k, left)
+    }
+    Exact { limbs: Vec.from_fn(down.len()) { i => down[down.len() - 1 - i] }, den: [], lost: lost + 2.0 * (left / k * back).abs() }
+}
+
+pub fn Exact.of_twin(x: Twin) -> Exact { Exact { limbs: added(Exact.of(x.lo).limbs, Exact.of(x.hi).limbs), den: [], lost: 0.0 } }
+
+/// Rounded to twice the digits of a real.
+pub fn Exact.twin(a: Exact) -> Twin { if a.den.is_empty() { leading(a.limbs) } else { leading(a.limbs).over(leading(a.den)) } }
+
+pub fn Exact.round(a: Exact) -> f64 { a.twin().hi }
+
+/// `limbs / den`, with `slip` lost on `limbs` and `lost` elsewhere.
+priv fn quotient(limbs: Vec<f64>, den: Vec<f64>, slip: f64, lost: f64) -> Exact {
+    let top = limbs.clone()
+    let under = den.clone()
+    let missed = slip
+    let size: f64 = if under.is_empty() { 1.0 } else { under[under.len() - 1].abs() }
+    let step: f64 = if size > STEP { 1.0 / STEP } else if size < 1.0 / STEP { STEP } else { 1.0 }
+    while step != 1.0 && (size > STEP || size < 1.0 / STEP) && size > 0.0 && size.is_finite() {
+        let fell = 0.0
+        top = multiplied(top, step, mut fell)
+        under = multiplied(under, step, mut fell)
+        missed = (if missed == 0.0 { 0.0 } else { missed * step + DROPPED }) + fell
+        size *= step
+    }
+    // What `den` lost counts as much as the whole is large.
+    let all = lost + (if missed == 0.0 { 0.0 } else { 2.0 * missed * (1.0 + leading(top).hi.abs()) / size })
+    Exact { limbs: top, den: if top.is_empty() { [] } else { under }, lost: all }
+}
+
+pub fn Exact.plus(a: Exact, b: Exact) -> Exact {
+    if a.limbs.is_empty() { return Exact { limbs: b.limbs.clone(), den: b.den.clone(), lost: a.lost + b.lost } }
+    if b.limbs.is_empty() { return Exact { limbs: a.limbs.clone(), den: a.den.clone(), lost: a.lost + b.lost } }
+    if same(a.den, b.den) { return quotient(added(a.limbs, b.limbs), a.den, 0.0, a.lost + b.lost) }
+    let slip = 0.0
+    let left = if b.den.is_empty() { a.limbs.clone() } else { crossed(a.limbs, b.den, mut slip) }
+    let right = if a.den.is_empty() { b.limbs.clone() } else { crossed(b.limbs, a.den, mut slip) }
+    let den = if a.den.is_empty() { b.den.clone() } else if b.den.is_empty() { a.den.clone() } else { crossed(a.den, b.den, mut slip) }
+    quotient(added(left, right), den, slip, a.lost + b.lost)
+}
+
+/// `a * k`.
+pub fn Exact.by(a: Exact, k: f64) -> Exact {
+    if same(a.den, [k]) { return Exact { limbs: a.limbs.clone(), den: [], lost: a.lost * k.abs() } }
+    let slip = 0.0
+    let top = multiplied(a.limbs, k, mut slip)
+    quotient(top, a.den, slip, a.lost * k.abs())
+}
+
+pub fn Exact.minus(a: Exact, b: Exact) -> Exact { a.plus(b.by(-1.0)) }
+
+/// `a / k`, for `k` other than zero.
+pub fn Exact.over(a: Exact, k: f64) -> Exact {
+    let inverse = 1.0 / k
+    let one = exact_product(k, inverse)
+    if one.hi == 1.0 && one.lo == 0.0 { return a.by(inverse) }
+    let slip = 0.0
+    let under: Vec<f64> = if a.den.is_empty() { [k] } else { multiplied(a.den, k, mut slip) }
+    quotient(a.limbs, under, slip, a.lost / k.abs())
+}
+
+pub fn Exact.times(a: Exact, b: Exact) -> Exact {
+    let slip = 0.0
+    let den = if a.den.is_empty() { b.den.clone() } else if b.den.is_empty() { a.den.clone() } else { crossed(a.den, b.den, mut slip) }
+    let top = crossed(a.limbs, b.limbs, mut slip)
+    let lost = a.lost * b.round().abs() + b.lost * a.round().abs() + a.lost * b.lost
+    quotient(top, den, slip, lost)
+}
+
+/// `a / b`, for `b` other than zero.
+pub fn Exact.divided(a: Exact, b: Exact) -> Exact {
+    if b.den.is_empty() && b.limbs.len() == 1 { return a.over(b.limbs[0]) }
+    let one: Vec<f64> = [1.0]
+    a.times(Exact { limbs: if b.den.is_empty() { one } else { b.den.clone() }, den: b.limbs.clone(), lost: 0.0 })
+}

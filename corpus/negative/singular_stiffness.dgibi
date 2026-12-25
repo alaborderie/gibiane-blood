@@ -1,0 +1,11 @@
+* Negative case: a Gibiane error must be reported.
+OPTI 'ECHO' 0;
+OPTI 'DIME' 3 'ELEM' 'SEG2';
+P1 = 0. 0. 0.;
+P2 = 1. 0. 0.;
+LI = DROI 2 P1 P2;
+MO = MODE LI 'MECANIQUE' 'ELASTIQUE' 'BARR';
+MA = MATE MO 'YOUN' 210.E9 'NU' 0.3 'SECT' 0.01;
+FO = FORC 'FX' 1. P2;
+U = RESO (RIGI MO MA) FO;
+FIN;

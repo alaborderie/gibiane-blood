@@ -1,0 +1,320 @@
+/// `REDU`, `MANU 'CHPO'` from a LISTREEL, `TRAC` of an MCHAML and real table keys.
+namespace wave6c_tests
+
+priv fn play(dir: Option<str>, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, dir.clone(), dir.clone())?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn run(src: str) -> str {
+    provide { std.sys.MemFs } { play(.None, src) }
+}
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave6c/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "(absent)" }
+}
+
+priv fn count(haystack: str, needle: str) -> u64 { haystack.split(needle).len() - 1 }
+
+/// Two unit squares side by side, nodes numbered 1 to 6.
+priv fn between(all: str, after: str, before: str) -> str {
+    let parts = all.split(after)
+    if parts.len() < 2 { return "(absent)" }
+    parts[1].split(before)[0].clone()
+}
+
+const PLANE: str = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 2. 0.; L = DROI 2 A B; S = L TRAN 1 (0. 1.); "
+/// Nodes come in the order the elements use them: x is 0 1 1 0 2 2, UX is x*x/10.
+const LOADED: str = "M = MODE S MECANIQUE; MA = MATE M 'YOUN' 1.E3 'NU' 0.; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.1 0. 0.4 0.4) 'UY' (PROG 0. 0. 0. 0. 0. 0.); SI = SIGM M MA U; SX = EXCO SI 'SMXX'; D = DEFO S U 1.; "
+
+test "a real key after a blank is a whole number, a glued one stays nested" {
+    assert run("T = TABL; T . 2.5 = 'ok'; MESS (T . 2.5);") == "ok"
+    assert run("T = TABL; T . -0.5 = 'neg'; MESS (T . -0.5);") == "neg"
+    assert run("T = TABL; T . 1.E-3 = 'mil'; MESS (T . 1.E-3) (T . 0.001);") == "mil mil"
+    assert run("T = TABL; T . 2. = 'deux'; MESS (T . 2.0);") == "deux"
+    assert run("T = TABL; T . 1 = TABL; T . 1 . 2 = 7; MESS (T . 1 . 2) (T.1.2);") == "7 7"
+    assert run("T = TABL; T . 'KEY' = 3; V = 'KEY'; MESS (T . 'KEY') (T . V);") == "3 3"
+    // An integer and a real key are different entries, as before.
+    assert run("T = TABL; T . 2 = 'int'; T . 2.5 = 'real'; MESS (T . 2) (T . 2.5);") == "int real"
+    assert run("T = TABL; MESS (T . 2.5);") == "VALEUR indice 2.50000000000000E+00 absent de la table"
+}
+
+test "MANU 'CHPO' takes one value per node from a LISTREEL" {
+    let p = "P = PROG 1. 2. 3. 4. 5. 6.; "
+    let listed = run("$PLANE $p LIST (MANU 'CHPO' S 'SCAL' P);")
+    assert count(listed, "SCAL noeud") == 6
+    assert listed.contains("SCAL noeud 1 : 1.00000000000000E+00")
+    assert listed.contains("SCAL noeud 7 : 6.00000000000000E+00")
+    assert run("$PLANE $p LIST (MANU 'CHPO' S 1 'SCAL' P);") == listed
+    let two = run("$PLANE $p LIST (MANU 'CHPO' S 2 'UX' P 'UY' (PROG 6 * 0.5));")
+    assert count(two, "UX noeud") == 6 && count(two, "UY noeud") == 6
+    assert run("$PLANE LIST (MANU 'CHPO' A 'T' (PROG 7.));").contains("T noeud 1 : 7.00000000000000E+00")
+    // Nodes merged by ELIM count once.
+    let merged = "OPTI DIME 2 ELEM SEG2; L = (DROI 1 (0. 0.) (1. 0.)) ET (DROI 1 (1. 0.) (2. 0.)); ELIM 1.E-6 L; "
+    assert count(run("$merged LIST (MANU 'CHPO' L 'SCAL' (PROG 1. 2. 3.));"), "SCAL noeud") == 3
+    assert run("$merged MANU 'CHPO' L 'SCAL' (PROG 1. 2. 3. 4.);") == "VALEUR MANU : 'SCAL' : LISTREEL de 4 valeurs pour 3 noeuds"
+    assert run("$PLANE MANU 'CHPO' S 'SCAL' (PROG 1. 2.);").starts_with("VALEUR MANU")
+    assert run("$PLANE MANU 'CHPO' S 2 'UX' (PROG 6 * 1.) 'UX' (PROG 6 * 1.);").starts_with("VALEUR MANU : composante 'UX' en double")
+    // Scalars keep working.
+    assert count(run("$PLANE LIST (MANU 'CHPO' S 1 'T' 100.);"), "T noeud") == 6
+}
+
+test "REDU keeps the values of a CHPOINT on the nodes of its support" {
+    let p = "$PLANE C = MANU 'CHPO' S 2 'UX' (PROG 1. 2. 3. 4. 5. 6.) 'UY' 9.; "
+    let line = run("$p LIST (REDU C L);")
+    assert count(line, "UX noeud") == 3 && count(line, "UY noeud") == 3
+    assert line.contains("UX noeud 1 : 1.00000000000000E+00")
+    assert !line.contains("noeud 4 :")
+    let point = run("$p LIST (REDU C B);")
+    assert count(point, " noeud ") == 2
+    assert count(run("$p M = MODE S MECANIQUE; LIST (REDU C M);"), " noeud ") == 12
+    assert run("$p LIST (REDU C (9. 9.));") == "CHPOINT"
+    assert run("$p E = REDU C (MANU 'POI1' (9. 9.)); LIST (REDU E S);") == "CHPOINT"
+    // A point merged into a node of the field is that node.
+    assert count(run("$p Q = 2. 0.; ELIM 1.E-6 B Q; LIST (REDU C Q);"), " noeud ") == 2
+    assert run("$p REDU C;").starts_with("TYPE REDU")
+    assert run("$p REDU S L;") == "TYPE REDU : CHPOINT ou MCHAML attendu"
+}
+
+test "REDU keeps what is not known of a value" {
+    // 1.E14 leaves this 0.01 few digits: cancelling it must be refused after REDU as before.
+    let p = "$PLANE V = (1.E14 + 0.01) - 1.E14; C = MANU 'CHPO' S 'SCAL' (PROG V V V V V V); ONE = MANU 'CHPO' S 'SCAL' 0.01; "
+    let direct = run("$p D = C - ONE; LIST D;")
+    assert direct.starts_with("VALEUR") && direct.contains("precision insuffisante")
+    assert run("$p D = (REDU C L) - (REDU ONE L); LIST D;") == direct
+    // A written 0.01 cancels in full.
+    let written = "$PLANE C = MANU 'CHPO' S 'SCAL' (PROG 6 * 0.01); "
+    assert count(run("$written D = (REDU C L) - (REDU (MANU 'CHPO' S 'SCAL' 0.01) L); LIST D;"), "SCAL noeud") == 3
+}
+
+test "REDU does not let the order of merged nodes decide what is known" {
+    // B, C and D are one node after ELIM. V is 0.015625 with few digits left.
+    let p = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1. 0.; D = 1. 0.; H = 2. 0.; I = 3. 0.; V = (1.E14 + 0.01) - 1.E14; ";
+    let exactFirst = "$p L = (DROI 1 A B) ET (DROI 1 C H); F = MANU 'CHPO' L 'UX' (PROG 1. 0.015625 V 4.); ";
+    let blurredFirst = "$p L = (DROI 1 C H) ET (DROI 1 A B); F = MANU 'CHPO' L 'UX' (PROG V 4. 1. 0.015625); ";
+    let cancel = "ELIM 1.E-6 L; X = (REDU F B) - (MANU 'CHPO' B 'UX' 0.015625); LIST X;"
+    let refused = run("$exactFirst $cancel");
+    assert refused.starts_with("VALEUR") && refused.contains("precision insuffisante")
+    assert run("$blurredFirst $cancel") == refused
+    // Loads add up: only the whole sum is told, however its terms come.
+    let ends = ["A", "H", "I"]
+    let big = ["V", "0.015625", "1.E9"]
+    let sums = Vec.from_fn(3) { first =>
+        let lines: Vec<str> = []
+        let values: Vec<str> = []
+        for k in 0..3 {
+            let at = (first + k) % 3
+            lines.push("(DROI 1 ${["B", "C", "D"][at]} ${ends[at]})")
+            values.push("${big[at]} 4.")
+        }
+        run("$p L = ${lines[0]} ET ${lines[1]} ET ${lines[2]}; F = MANU 'CHPO' L 'FX' (PROG ${values[0]} ${values[1]} ${values[2]}); ELIM 1.E-6 L; LIST (REDU F B);")
+    }
+    assert sums[0].contains("FX noeud 2 : 1.00000000003125E+09")
+    assert sums[1] == sums[0] && sums[2] == sums[0]
+}
+
+test "REDU keeps the elements of an MCHAML that the model or mesh holds" {
+    let p = "$PLANE $LOADED RIGHT = S ELEM 'CONTENANT' B; "
+    let half = run("$p R = REDU SI RIGHT; LIST R;")
+    assert count(half, "QUA4 ") == 4 && count(half, "SMXX=") == 4
+    let model = run("$p N = MODE RIGHT MECANIQUE; LIST (REDU SI N);")
+    assert model == half
+    // The reduced field stands on the reduced model, so it can be used with it.
+    assert run("$p N = MODE RIGHT MECANIQUE; V = VMIS N (REDU SI N); MESS (MAXI (V));").contains("E+02")
+    assert run("$p LIST (REDU SI S);") == run("$p LIST SI;")
+    assert run("$p LIST (REDU SI L);") == "MCHAML"
+    assert run("$p REDU SI A;").starts_with("TYPE REDU")
+    // Two zones: each gives the part the support holds.
+    let zones = "OPTI DIME 2 ELEM QUA4; A = 0. 0.; L = DROI 1 A (1. 0.); S1 = L TRAN 1 (0. 1.); S2 = (L PLUS (3. 0.)) TRAN 1 (0. 1.); W = S1 ET S2; M = MODE W MECANIQUE; MA = MATE (MODE S1 MECANIQUE) 'YOUN' 1. 'NU' 0.; MB = MATE (MODE S2 MECANIQUE) 'YOUN' 2. 'NU' 0.; F = MA ET MB; "
+    let second = run("$zones LIST (REDU F S2);")
+    assert count(second, "YOUN=2.0") == 1 && count(second, "YOUN=1.0") == 0
+    assert count(run("$zones LIST (REDU F M);"), "YOUN=") == 2
+}
+
+test "TRAC colours each element of an MCHAML on the model or its deformed shape" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac")
+        let draw = "OPTI 'TRAC' 'SVG'; TRAC SX M D L 'TITR' 'contrainte'; TRAC 'CACH' SX M;"
+        assert play(.Some(root.clone()), "$PLANE $LOADED $draw") == ""
+        let shaped = text("$root/trace_001.svg")
+        let plain = text("$root/trace_002.svg")
+        for svg in [shaped.clone(), plain.clone()] {
+            assert svg.starts_with("<?xml version=\"1.0\"") && svg.ends_with("</svg>\n")
+            assert count(svg, "<polygon") == 2
+            assert svg.contains(">SMXX</text>")
+            // The stress grows to the right: the left element is blue, the right red.
+            // The left element comes first.
+            assert between(svg, "<polygon", "/>").contains("fill=\"rgb(0,0,255)\"")
+            assert svg.contains("fill=\"rgb(255,0,0)\" stroke")
+        }
+        assert shaped.contains(">contrainte</text>")
+        // The outline mesh is drawn over the faces.
+        assert count(shaped, "<polyline") == 2
+        assert shaped != plain
+        assert play(.Some(root.clone()), "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC SI M D;") == "VALEUR TRAC : MCHAML a 4 composantes (SMXX, SMYY, SMZZ, SMXY) : en extraire une seule avec EXCO"
+        assert play(.Some(root.clone()), "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC SX D;") == "TYPE TRAC : MMODEL attendu avec le MCHAML"
+        assert play(.Some(root.clone()), "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC M D;").starts_with("NON SUPPORTE TRAC : dessin d'un MMODEL")
+        assert play(.Some(root.clone()), "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC (REDU SX L) M;") == "VALEUR TRAC : le MCHAML n'a aucun element du MMODEL"
+        assert play(.Some(root.clone()), "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC SX M (DEFO L U);") == "VALEUR TRAC : le MCHAML n'a aucun element du maillage dessine"
+        assert text("$root/trace_003.svg") == "(absent)"
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "TRAC of an MCHAML on a volume colours its outer faces" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac3d")
+        let solid = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; L = DROI 1 A (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 2 'TRAN' (0. 0. 2.); M = MODE V MECANIQUE; MA = MATE M 'YOUN' 5. 'NU' 0.; OPTI 'TRAC' 'SVG'; TRAC (EXCO MA 'YOUN') M;"
+        assert play(.Some(root.clone()), solid) == ""
+        let svg = text("$root/trace_001.svg")
+        // Ten outer faces of two stacked cubes, all with the one value.
+        assert count(svg, "<polygon") == 10
+        assert count(svg, "fill=\"rgb(0,255,0)\" stroke") == 10
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+test "TRAC draws once the volumes ELIM made one, and refuses unequal values" {
+    let p = "OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; L = DROI 1 A (1. 0. 0.); S = L TRAN 1 (0. 1. 0.); V = S VOLU 1 'TRAN' (0. 0. 1.); W = V PLUS (0. 0. 0.); "
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac-overlap")
+        // A cube twice over, then with a neighbour: 6 outer faces, then 10.
+        for (more, faces) in [("", 6u64), ("ET (V PLUS (1. 0. 0.))", 10u64)] {
+            let deck = "$p B = V ET W $more; M = MODE B MECANIQUE; MA = MATE M 'YOUN' 5. 'NU' 0.; ELIM 1.E-6 B; Y = REDU (EXCO MA 'YOUN') M; OPTI 'TRAC' 'SVG'; TRAC Y M; TRAC B;"
+            assert play(.Some(root.clone()), deck) == ""
+            let painted = text("$root/trace_001.svg")
+            assert count(painted, "<polygon") == faces
+            assert count(painted, "fill=\"rgb(0,255,0)\" stroke") == faces
+            // The mesh alone, without values.
+            assert count(text("$root/trace_002.svg"), "<polygon") == faces
+        }
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+    // Two models, one value each.
+    let two = "M1 = MODE V MECANIQUE; M2 = MODE W MECANIQUE; MA1 = MATE M1 'YOUN' 5. 'NU' 0.; MA2 = MATE M2 'YOUN' 7. 'NU' 0.; ELIM 1.E-6 (V ET W); OPTI 'TRAC' 'SVG'; "
+    for deck in ["TRAC (EXCO (MA1 ET MA2) 'YOUN') (M1 ET M2);", "TRAC (EXCO (MA2 ET MA1) 'YOUN') (M2 ET M1);"] {
+        assert run("$p $two $deck") == "VALEUR TRAC : MCHAML : deux valeurs sur un meme element"
+    }
+    // One model over both cubes, stretched by 1 and by 2.
+    let one = "M = MODE Q MECANIQUE; MA = MATE M 'YOUN' 5. 'NU' 0.; U = MANU 'CHPO' Q 3 'UX' (PROG 0. 1. 1. 0. 0. 1. 1. 0. 0. 2. 2. 0. 0. 2. 2. 0.) 'UY' 0. 'UZ' 0.; SX = EXCO (SIGM M MA U) 'SMXX'; ELIM 1.E-6 (V ET W); OPTI 'TRAC' 'SVG'; TRAC SX M;"
+    let refused = run("$p Q = V ET W; $one")
+    assert refused.starts_with("VALEUR REDU : valeurs differentes de 'SMXX' sur des elements CUB8 confondus")
+    assert run("$p Q = W ET V; $one") == refused
+}
+
+test "TRAC of an MCHAML writes nothing without OPTI 'TRAC' 'SVG' or --out-dir" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("trac-headless")
+        assert play(.Some(root.clone()), "$PLANE $LOADED TRAC SX M D; MESS 'fin';") == "fin"
+        assert play(.None, "$PLANE $LOADED TRAC SX M D; MESS 'fin';") == "fin"
+        assert play(.None, "$PLANE $LOADED OPTI 'TRAC' 'SVG'; TRAC SX M D;").starts_with("ENTREE-SORTIE SORTIE : ecriture de 'trace_001.svg' refusee")
+        assert text("$root/trace_001.svg") == "(absent)"
+        std.sys.Fs.remove_tree(root) catch { _ => {} }
+    }
+}
+
+/// Stresses that differ at every Gauss point of two elements.
+const SHEARED: str = "M = MODE S MECANIQUE; MA = MATE M 'YOUN' 1.E3 'NU' 0.3; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.1 0. 0.4 0.4) 'UY' (PROG 0. 0. 0.02 0.05 0. 0.09); SI = SIGM M MA U; "
+/// The model `N` on other elements, and what the reduced field is held against:
+/// the same stresses computed there.
+const AGAINST: str = "MB = MATE N 'YOUN' 1.E3 'NU' 0.3; R = REDU SI N; D = SIGM N MB U; E = R - D; MESS (((MAXI (E)) < 1.E-9) ET ((MINI (E)) > -1.E-9)); P = PRIN R N; "
+
+priv fn same_after_redu(setup: str) {
+    let out = run("$setup $AGAINST LIST (CHAN 'CHPO' N (VMIS N R));")
+    assert out.split("\n")[0] == "VRAI"
+    assert count(out, "SCAL noeud") == 6
+}
+
+test "REDU puts an MCHAML on the node order of an inverted model" {
+    same_after_redu("$PLANE $SHEARED Q = INVE S; N = MODE Q MECANIQUE;")
+    // By hand: the first element of the inverted mesh swaps its second and fourth
+    // nodes, so its second and third Gauss points swap too.
+    let p = "$PLANE $SHEARED N = MODE (INVE S) MECANIQUE; R = REDU SI N; "
+    assert run("$p MESS (EGA (EXTR R 'SMXY' 1 1 2) (EXTR SI 'SMXY' 1 1 3) 1.E-9) (EGA (EXTR R 'SMXY' 1 1 3) (EXTR SI 'SMXY' 1 1 2) 1.E-9);") == "VRAI VRAI"
+}
+
+test "REDU puts an MCHAML on the elements of a model merged by ELIM" {
+    same_after_redu("$PLANE $SHEARED Q = S PLUS (0. 0.); N = MODE Q MECANIQUE; ELIM 1.E-6 S Q;")
+}
+
+test "REDU follows elements numbered from another corner, of several shapes" {
+    let turned = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 2. 0.; C = 2. 1.; D = 0. 1.3; S = MANU 'QUA4' A B C D; T = MANU 'QUA4' C D A B; M = MODE S MECANIQUE; MA = MATE M 'YOUN' 1.E3 'NU' 0.3; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.3 0.) 'UY' (PROG 0. 0. 0.02 0.05); SI = SIGM M MA U; N = MODE T MECANIQUE; MB = MATE N 'YOUN' 1.E3 'NU' 0.3; E = (REDU SI N) - (SIGM N MB U); MESS (((MAXI (E)) < 1.E-9) ET ((MINI (E)) > -1.E-9)); "
+    assert run(turned) == "VRAI"
+    for elem in ["TRI3", "TRI6", "QUA8"] {
+        let p = "OPTI DIME 2 ELEM $elem MODE PLAN CONT; A = 0. 0.; B = 2. 0.; L = DROI 2 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE; MA = MATE M 'YOUN' 1.E3 'NU' 0.3; X = COOR 1 S; Y = COOR 2 S; U = (NOMC 'UX' ((PSCA X X (MOTS 'SCAL') (MOTS 'SCAL')) * 0.1)) ET (NOMC 'UY' ((PSCA X Y (MOTS 'SCAL') (MOTS 'SCAL')) * 0.05)); SI = SIGM M MA U; N = MODE (INVE S) MECANIQUE; "
+        assert run("$p $AGAINST MESS (MAXI (VMIS N R));").split("\n")[0] == "VRAI"
+    }
+}
+
+test "REDU refuses to renumber a beam, whose axes turn with its nodes" {
+    let p = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; M = MODE L MECANIQUE POUTRE; MA = MATE M 'YOUN' 1.E3 'NU' 0.3 'SECT' 1. 'INRZ' 1.; U = (MANU 'CHPO' L 'UX' 0.) ET (MANU 'CHPO' L 'UY' (PROG 0. 0.1)) ET (MANU 'CHPO' L 'RZ' 0.); SI = SIGM M MA U; N = MODE (INVE L) MECANIQUE POUTRE; "
+    assert run("$p R = REDU SI N;") == "NON SUPPORTE REDU : composantes en repere local et element SEG2 numerote autrement"
+    // The material is the same whichever way the beam runs.
+    assert count(run("$p LIST (REDU MA N);"), "YOUN=") == 1
+    assert run("$p LIST (REDU SI M);") == run("$p LIST SI;")
+}
+
+test "REDU keeps one value on points merged by ELIM, adding loads" {
+    let p = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1. 0.; H = 2. 0.; L = (DROI 1 A B) ET (DROI 1 C H); "
+    assert run("$p F = MANU 'CHPO' L 'UX' (PROG 1. 2. 3. 4.); ELIM 1.E-6 L; R = REDU F B;") == "VALEUR REDU : valeurs differentes de 'UX' sur des noeuds confondus au noeud 2 : 2.00000000000000E+00 et 3.00000000000000E+00"
+    let equal = run("$p F = MANU 'CHPO' L 'T' (PROG 1. 2. 2. 4.); ELIM 1.E-6 L; LIST (REDU F L);")
+    assert count(equal, "T noeud") == 3 && equal.contains("T noeud 2 : 2.00000000000000E+00")
+    // The conflict matters only where the support looks.
+    assert count(run("$p F = MANU 'CHPO' L 'T' (PROG 1. 2. 3. 4.); ELIM 1.E-6 L; LIST (REDU F A);"), "T noeud") == 1
+    // RESO adds the two loads of the merged point, and so does REDU.
+    let load = run("$p F = MANU 'CHPO' L 'FX' (PROG 1. 2. 3. 4.); ELIM 1.E-6 L; LIST (REDU F L);")
+    assert count(load, "FX noeud") == 3 && load.contains("FX noeud 2 : 5.00000000000000E+00")
+    let pulled = "$p F = MANU 'CHPO' L 'FX' (PROG 0. 2. 3. 0.); ELIM 1.E-6 L; M = MODE L MECANIQUE BARR; K = (RIGI M (MATE M 'YOUN' 10. 'SECT' 1.)) ET (BLOQ 'UX' A) ET (BLOQ 'UY' L); "
+    let direct = run("$pulled MESS (EXTR (RESO K F) 'UX' B);")
+    assert direct.starts_with("5.0000")
+    assert run("$pulled MESS (EXTR (RESO K (REDU F L)) 'UX' B);") == direct
+}
+
+test "REDU refuses unequal elements that ELIM made one, in either order" {
+    let p = "OPTI DIME 2 ELEM QUA4 MODE PLAN CONT; A = 0. 0.; B = 1. 0.; C = 1. 1.; D = 0. 1.; E = 0. 0.; F = 1. 0.; G = 1. 1.; H = 0. 1.; S1 = MANU 'QUA4' A B C D; S2 = MANU 'QUA4' E F G H; "
+    let solve = "M = MODE S MECANIQUE; MA = MATE M 'YOUN' 1.E3 'NU' 0.; SX = EXCO (SIGM M MA U) 'SMXX'; ELIM 1.E-6 S; "
+    let low = "$p S = S1 ET S2; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.1 0. 0. 0.4 0.4 0.) 'UY' 0.; $solve"
+    let high = "$p S = S2 ET S1; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.4 0.4 0. 0. 0.1 0.1 0.) 'UY' 0.; $solve"
+    for on in ["S1", "(MODE S1 MECANIQUE)"] {
+        let refused = run("$low R = REDU SX $on;")
+        assert refused.starts_with("VALEUR REDU : valeurs differentes de 'SMXX' sur des elements QUA4 confondus")
+        assert run("$high R = REDU SX $on;") == refused
+    }
+    assert run("$low OPTI 'TRAC' 'SVG'; TRAC SX M;").starts_with("VALEUR REDU : valeurs differentes")
+    // Equal values collapse to one element.
+    let same = "$p S = S1 ET S2; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.1 0. 0. 0.1 0.1 0.) 'UY' 0.; $solve"
+    let swapped = "$p S = S2 ET S1; U = MANU 'CHPO' S 2 'UX' (PROG 0. 0.1 0.1 0. 0. 0.1 0.1 0.) 'UY' 0.; $solve"
+    for on in ["S1", "(MODE S1 MECANIQUE)"] {
+        let one = run("$same LIST (REDU SX $on);")
+        assert count(one, "SMXX=") == 4
+        assert run("$swapped LIST (REDU SX $on);") == one
+    }
+}
+
+test "REDU adds huge loads of merged nodes the same in every order" {
+    let p = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; C = 1. 0.; D = 1. 0.; H = 2. 0.; I = 3. 0.; "
+    let lines = ["(DROI 1 B A)", "(DROI 1 C H)", "(DROI 1 D I)"]
+    let values = ["1.E308", "1.E308", "-1.E308"]
+    for order in [[0u64, 1, 2], [0u64, 2, 1], [1u64, 0, 2], [1u64, 2, 0], [2u64, 0, 1], [2u64, 1, 0]] {
+        let out = run("$p L = ${lines[order[0]]} ET ${lines[order[1]]} ET ${lines[order[2]]}; F = MANU 'CHPO' L 'FX' (PROG ${values[order[0]]} 4. ${values[order[1]]} 4. ${values[order[2]]} 4.); ELIM 1.E-6 L; LIST (REDU F B);")
+        assert out == "CHPOINT\n  FX noeud 2 : 1.00000000000000E+308"
+    }
+}

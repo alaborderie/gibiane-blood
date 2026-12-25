@@ -1,0 +1,49 @@
+/// `VIDE` makes empty objects and tells whether an object is empty. `INVE`
+/// reverses the orientation of a mesh.
+namespace run
+
+/// `VIDE 'TYPE' …` gives one empty object per type; `VIDE object` gives a LOGIQUE.
+pub fn Machine.void(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    if a.items.len() == 1 && !(a.items[0] is .Word(_)) { return [.Bool(m.is_void(a.any()?, a)?)] }
+    let out: Vec<Value> = []
+    loop {
+        let name = std.text.ascii_upper_str(a.word()?)
+        let made: Value = match name {
+            "MAILLAGE" => .Mesh(mesh.empty("DEFA")),
+            "CHPOINT" => .Nodal(fem.NodalField { parts: [] }),
+            "MCHAML" => .Element(fem.ElementField { zones: [] }),
+            "RIGIDITE" => .Stiffness(fem.Stiffness { blocks: [], constraints: [] }),
+            "LISTREEL" => .Reals(algebra.Reals.new()),
+            "LISTENTI" => .Ints([]),
+            "LISTMOTS" => .Words([]),
+            _ => fail a.error(.Unsupported, "objet vide de type '$name'"),
+        }
+        out.push(made)
+        if a.items.is_empty() { break }
+    }
+    out
+}
+
+priv fn Machine.is_void(m: Machine, v: Value, a: Args) -> bool fails { fault.Fault } {
+    match v {
+        .Mesh(q) => q.count() == 0,
+        .Nodal(f) => f.parts.all { p => p.nodes.is_empty() },
+        .Element(f) => f.zones.is_empty(),
+        .Stiffness(k) => k.blocks.is_empty() && k.constraints.is_empty() && k.relations.is_empty(),
+        .Reals(x) => x.len() == 0,
+        .Ints(x) => x.is_empty(),
+        .Words(x) => x.is_empty(),
+        .Table(t) => m.tables[t].is_empty(),
+        _ => fail a.error(.Type, "un ${v.type_name()} ne peut pas etre vide"),
+    }
+}
+
+/// `INVE mesh`: lines are run the other way, surfaces show their other side.
+pub fn invert(mut a: Args) -> Value fails { fault.Fault } {
+    let v = a.any()?
+    let .Mesh(q) = v else { fail a.error(.Unsupported, "inversion d'un objet ${v.type_name()} (MAILLAGE seulement)") }
+    for p in q.parts {
+        if p.shape.dim() == 3 { fail a.error(.Unsupported, "inversion d'elements volumiques ${p.shape.name()}") }
+    }
+    .Mesh(mesh.inverted(q))
+}

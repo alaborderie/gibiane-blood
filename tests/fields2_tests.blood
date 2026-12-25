@@ -1,0 +1,117 @@
+/// Stresses, nodal values and vector operators.
+namespace fields2_tests
+
+/// The reals a script prints, or an empty list when it fails.
+priv fn numbers(src: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            for w in std.sys.Stdio.Capture.stdout_text()?.replace("\n", " ").split(" ") {
+                if !w.is_empty() { out.push(std.num.parse_f64(w)?) }
+            }
+        } catch { _ => { out.clear() } }
+    }
+    out
+}
+
+priv fn failure(src: str) -> str {
+    provide { std.sys.Stdio.Capture } {
+        try {
+            app.execute(src)?
+            ""
+        } catch { fault.Fault { kind, .. } => kind.label() }
+    }
+}
+
+/// Absolute agreement, relative to the largest expected value.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * largest) { return false } }
+    true
+}
+
+/// One element under the displacement `x = (a x + b y, c y)`, E = 1, nu = 0.25.
+priv fn strained(mode: str, tail: str) -> Vec<f64> {
+    numbers("OPTI DIME 2 ELEM QUA4 MODE PLAN $mode; A = 0. 0.; B = 1. 0.; C = 1. 1.; D0 = 0. 1.; S = MANU QUA4 A B C D0; M = MODE S MECANIQUE ELASTIQUE; P = MATE M YOUN 1. NU 0.25; X = COOR 1 S; Y = COOR 2 S; U = (NOMC 'UX' ((3. * X) + (2. * Y))) ET (NOMC 'UY' (-1. * Y)); G = SIGM M P U; $tail")
+}
+
+test "von Mises, invariants and principal values in the plane" {
+    // Strains 3, -1, shear 2.
+    let k = 1.0 / (1.0 - 0.0625)
+    let sx = k * (3.0 - 0.25)
+    let sy = k * (-1.0 + 0.75)
+    let t = 0.4 * 2.0
+    let vm = std.f64.sqrt(sx * sx - sx * sy + sy * sy + 3.0 * t * t)
+    assert agree(strained("CONT", "MESS (MAXI (VMIS M G P)) (MINI (VMIS M G P)) (EXTR G SMZZ 1 1 1);"), [vm, vm, 0.0], 1.0e-13)
+    let r = std.f64.sqrt(0.25 * (sx - sy) * (sx - sy) + t * t)
+    let mean = 0.5 * (sx + sy)
+    assert agree(strained("CONT", "Q = PRIN G M; MESS (EXTR Q SI11 1 1 1) (EXTR Q SI22 1 1 1) (EXTR Q SI33 1 1 1); I J K = INVA M G; MESS (MAXI I) (MAXI J) (MAXI K);"), [mean + r, mean - r, 0.0, sx + sy, sx * sy - t * t, 0.0], 1.0e-13)
+    // The direction of SI11 is an eigenvector: its first row gives back SI11.
+    let d = strained("CONT", "Q = PRIN G M; MESS (EXTR Q COX1 1 1 1) (EXTR Q COY1 1 1 1);")
+    assert d.len() == 2 && (sx * d[0] + t * d[1] - (mean + r) * d[0]).abs() < 1.0e-13 && (d[0] * d[0] + d[1] * d[1] - 1.0).abs() < 1.0e-13
+
+    // Plane strain: lambda = 0.4, 2G = 0.8.
+    let tx = 0.4 * 2.0 + 0.8 * 3.0
+    let ty = 0.4 * 2.0 - 0.8
+    let tz = 0.25 * (tx + ty)
+    let full = std.f64.sqrt(0.5 * ((tx - ty) * (tx - ty) + (ty - tz) * (ty - tz) + (tz - tx) * (tz - tx)) + 3.0 * t * t)
+    assert agree(strained("DEFO", "MESS (MAXI (VMIS M G)) (EXTR G SMZZ 1 1 1);"), [full, tz], 1.0e-13)
+    // 'TRID' sorts the stress across the thickness with the others.
+    assert agree(strained("DEFO", "Q = PRIN G M; R = PRIN G M 'TRID'; MESS (EXTR Q SI33 1 1 1) (EXTR R SI22 1 1 1);"), [tz, tz], 1.0e-13)
+    // Invariants of strains use half the shear angle.
+    assert agree(strained("DEFO", "I J K = INVA M (EPSI M U); MESS (MAXI I) (MAXI J);"), [2.0, -4.0], 1.0e-13)
+}
+
+test "principal stresses in space keep trace and determinant" {
+    let u = "X = COOR 1 V; Y = COOR 2 V; Z = COOR 3 V; U = (NOMC 'UX' (X + (2. * Y))) ET (NOMC 'UY' (Z - Y)) ET (NOMC 'UZ' ((3. * X) + (2. * Z)));"
+    let got = numbers("OPTI DIME 3 ELEM CUB8; A = 0. 0. 0.; B = 1. 0. 0.; S = (DROI 1 A B) TRAN 1 (0. 1. 0.); V = S VOLU 1 TRAN (0. 0. 1.); M = MODE V MECANIQUE ELASTIQUE; P = MATE M YOUN 1. NU 0.25; $u G = SIGM M P U; Q = PRIN G M; MESS (EXTR Q SI11 1 1 1) (EXTR Q SI22 1 1 1) (EXTR Q SI33 1 1 1); I J K = INVA M G; MESS (EXTR I SCAL 1 1 1) (EXTR J SCAL 1 1 1) (EXTR K SCAL 1 1 1) (EXTR (VMIS M G) SCAL 1 1 1);")
+    assert got.len() == 7
+    let (a, b, c) = (got[0], got[1], got[2])
+    assert a >= b && b >= c && a > c
+    assert agree([a + b + c, a * b + b * c + c * a, a * b * c, std.f64.sqrt(0.5 * ((a - b) * (a - b) + (b - c) * (b - c) + (c - a) * (c - a)))], got.slice(3, 7), 1.0e-12)
+}
+
+test "Gauss values extended to the nodes are exact for a linear field" {
+    // UX = x y / 2 makes EPXX = y / 2; the mean at shared nodes keeps it.
+    for shape in ["QUA4", "QUA8"] {
+        let got = numbers("OPTI DIME 2 ELEM $shape; A = 0. 0.; B = 2. 0.; L = DROI 3 A B; S = L TRAN 2 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; U = (NOMC 'UX' (0.5 * (PSCA (COOR 1 S) (COOR 2 S) (MOTS SCAL) (MOTS SCAL)))) ET (NOMC 'UY' (0. * (COOR 1 S))); E = EPSI M U; N = CHAN 'NOEUD' M E; H = CHAN 'CHPO' M N; T = S POIN 'PROC' (1.3 1.); W = S POIN 'PROC' (0. 0.5); MESS (EXTR H EPXX T) (EXTR H EPXX W) (EXTR H EPXX A) (EXTR N EPXX 1 1 1) (EXTR (CHAN 'CHPO' M E) EPXX T) (MAXI (EXCO E EPXX));")
+        assert got.len() == 6 && agree(got.slice(0, 5), [0.5, 0.25, 0.0, 0.0, 0.5], 1.0e-13) && got[5] < 0.5
+    }
+    // The sum counts the elements around a point; a constant field stays so.
+    let tri = numbers("OPTI DIME 2 ELEM TRI3; A = 0. 0.; B = 2. 0.; L = DROI 2 A B; S = L TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; U = (NOMC 'UX' (COOR 1 S)) ET (NOMC 'UY' (COOR 2 S)); E = EPSI M U; H = CHAN 'CHPO' M E; K = CHAN 'CHPO' M E 'SOMM'; MESS (MINI (EXCO H EPXX)) (MAXI (EXCO H EPXX)) (EXTR K EPXX A) (EXTR K EPXX B);")
+    assert agree(tri, [1.0, 1.0, 2.0, 1.0], 1.0e-13)
+}
+
+test "vectors" {
+    assert agree(numbers("OPTI DIME 3; A = 1. 2. 2.; B = 0. 1. 0.; C = A PVEC B; MESS (PSCA A B) (NORM A) (COOR 1 C) (COOR 2 C) (COOR 3 C);"), [2.0, 3.0, -2.0, 0.0, 1.0], 1.0e-15)
+    assert agree(numbers("OPTI DIME 2; A = 3. 1.; C = PVEC A; MESS (COOR 1 C) (COOR 2 C);"), [-1.0, 3.0], 1.0e-15)
+}
+
+test "nodal fields: renamed, combined, summed and multiplied" {
+    let f = "OPTI DIME 2; A = 0. 0.; B = 1. 0.; G = A ET B; F = MANU CHPO G 2 FX 1. FY 2.; U = (MANU CHPO A 2 UX 3. UY 4.) ET (MANU CHPO B 2 UX 5. UY 6.); "
+    // F.U = 1*3 + 2*4 + 1*5 + 2*6
+    assert agree(numbers("$f MESS (XTY F U (MOTS FX FY) (MOTS UX UY)) (EXTR (PSCA F U (MOTS FX FY) (MOTS UX UY)) SCAL B) (EXTR (NORM U) SCAL A);"), [28.0, 17.0, 5.0], 1.0e-15)
+    assert agree(numbers("$f R = RESU U; MESS (MAXI (EXCO UX R)) (MAXI (EXCO UY R)) (NBNO (EXTR R 'MAIL')) (RESU (PROG 1. 2.)) (RESU (LECT 3 4));"), [8.0, 10.0, 1.0, 3.0, 7.0], 1.0e-15)
+    assert agree(numbers("$f C = COLI U 2. U -1. F 10.; MESS (EXTR C UX B) (EXTR C FY A); T = TABL; T . 1 = U; T . 2 = F; D0 = COLI T (PROG 0.5 3.); MESS (EXTR D0 UY A) (EXTR D0 FX B);"), [5.0, 20.0, 2.0, 3.0], 1.0e-15)
+    assert agree(numbers("$f N = NOMC (MOTS UY) (MOTS T) U; MESS (EXTR N T A) (EXTR N UX A) (DIME (EXTR (ENLE U UX) 'COMP')); W = NOMC 'Q' (EXCO UX U) 'NATU' 'DISCRET'; MESS (EXTR W Q B);"), [4.0, 3.0, 1.0, 5.0], 1.0e-15)
+    assert agree(numbers("$f V = PVEC U (MOTS UX UY) (MOTS VX VY); MESS (EXTR V VX A) (EXTR V VY A);"), [-4.0, 3.0], 1.0e-15)
+    assert failure("$f N = NOMC 'T' U;") == "TYPE"
+    // A new name may take over one that leaves, never one that stays.
+    assert agree(numbers("$f V = NOMC (MOTS UX UY) (MOTS UY UX) U; MESS (EXTR V UY A) (EXTR V UX A) (XTY V V (MOTS UY) (MOTS UY));"), [3.0, 4.0, 34.0], 1.0e-15)
+    for names in ["(MOTS UX) (MOTS UY)", "(MOTS UX UY) (MOTS T T)", "(MOTS UX UX) (MOTS P Q)"] { assert failure("$f V = NOMC $names U;") == "VALEUR" }
+    assert failure("$f V = MANU CHPO A 2 UX 3. UX 4.;") == "VALEUR"
+    assert failure("$f V = PVEC U (MOTS UX UY) (MOTS VX VX);") == "VALEUR"
+    let space = "OPTI DIME 3; A = 0. 0. 0.; U = MANU CHPO A 3 UX 1. UY 2. UZ 3.; C = MOTS UX UY UZ;"
+    for names in ["VX VX VZ", "VX VY VX", "VX VY VY"] { assert failure("$space V = PVEC U U C C (MOTS $names);") == "VALEUR" }
+    assert failure("$space V = PVEC U U C C (MOTS VX VY VZ);") == ""
+    // Repeated forces add up in one component.
+    assert agree(numbers("$f F = FORC FX 1. FX 2. A; MESS (EXTR F FX A) (DIME (EXTR F 'COMP'));"), [3.0, 1.0], 1.0e-15)
+    let g = "OPTI DIME 2 ELEM QUA4; S = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); M = MODE S MECANIQUE ELASTIQUE; E = EPSI M (MANU CHPO S 2 UX 0. UY 0.);"
+    assert failure("$g V = NOMC (MOTS EPXX) (MOTS EPYY) E;") == "VALEUR"
+    assert failure("$g V = NOMC (MOTS EPXX) (MOTS TOTO) E;") == ""
+    assert failure("$f N = NOMC (MOTS UZ) (MOTS T) U;") == "VALEUR"
+    assert failure("$f N = COLI U 2. F;") == "TYPE"
+}

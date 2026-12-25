@@ -1,0 +1,101 @@
+/// `LIRE`: data read from a file. Only the `'CSV'` form is supported.
+namespace run
+
+/// `LIRE 'CSV' name ('DEBU' n) ('FIN' n) ('SEPA' c) ('LIGN');` gives a TABLE
+/// indexed from 1 of LISTREELs: one per column, or one per line with `'LIGN'`.
+pub fn Machine.read_file(mut m: Machine, mut a: Args) -> Value needs { std.sys.Fs } fails { fault.Fault } {
+    let form: str = match a.items.try_remove(0) {
+        .Some(.Word(w)) => std.text.ascii_upper_str(w),
+        _ => fail a.error(.Unsupported, "seule la forme LIRE 'CSV' est prise en charge"),
+    }
+    if syntax.four(form) != "CSV" { fail a.error(.Unsupported, "format '$form' (seul 'CSV' est pris en charge)") }
+    // The name is the word right after the format, whatever it spells: options
+    // are matched on four characters, which `colonnes.csv` shares with `'COLO'`.
+    let file: str = match a.items.try_remove(0) {
+        .Some(.Word(w)) => w,
+        _ => fail a.error(.Type, "nom du fichier attendu apres 'CSV'"),
+    }
+    let first: u64 = 1
+    let last: Option<u64> = .None
+    let separator = ";"
+    let by_line = false
+    while !a.items.is_empty() {
+        let .Word(word) = a.any()? else { fail a.error(.Type, "option attendue") }
+        match syntax.four(std.text.ascii_upper_str(word)) {
+            "DEBU" => first = a.positive()?,
+            "FIN" => last = .Some(a.positive()?),
+            "SEPA" => {
+                separator = a.word()?
+                if separator.char_count() != 1 { fail a.error(.Unsupported, "separateur '$separator' (un seul caractere attendu)") }
+                if "0123456789+-.eEdD\n\r".contains(separator) { fail a.error(.Value, "separateur '$separator' ambigu avec un nombre") }
+            },
+            "LIGN" => by_line = true,
+            "COLO" => fail a.error(.Unsupported, "option 'COLO'"),
+            _ => fail a.error(.Type, "argument non utilisable : '$word'"),
+        }
+    }
+    let rows = csv_rows(app.decode(data_bytes(m.data_dir, file)?), file, separator, first, last)?
+    let lists = if by_line { rows } else { transposed(rows) }
+    let table: Map<Key, Value> = Map.new()
+    for i in 0..lists.len() { table.insert(.Int(i.to_i64() + 1), .Reals(lists[i].clone())) }
+    m.tables.push(table)
+    .Table(m.tables.len() - 1)
+}
+
+/// The numbers of lines `first` to `last` (counted from 1, blank ones
+/// included in the count and skipped). Every row has the same width.
+priv fn csv_rows(text: str, file: str, separator: str, first: u64, last: Option<u64>) -> Vec<algebra.Reals> fails { fault.Fault } {
+    let lines: Vec<str> = []
+    let body = if text.starts_with("\u{FEFF}") { text[3..text.len()].clone() } else { text }
+    for l in body.split("\n") { lines.push(l.clone()) }
+    // The newline that ends the file does not start a line.
+    if !lines.is_empty() && lines[lines.len() - 1].is_empty() { let _ = lines.try_pop() }
+    let until = last ?? lines.len()
+    if until > lines.len() || first > until {
+        fail fault.of(.Value, "LIRE : '$file' a ${lines.len()} ligne(s), lignes $first a $until demandees")
+    }
+    let rows: Vec<algebra.Reals> = []
+    let total: u64 = 0
+    for n in first..(until + 1) {
+        let line = lines[n - 1].trim().clone()
+        if line.is_empty() { continue }
+        let fields: Vec<str> = []
+        for f in line.split(separator) { fields.push(f.trim().clone()) }
+        // A separator may end the line. Runs of blanks count as one.
+        if separator == " " || separator == "\t" {
+            fields = fields.filter { f => !f.is_empty() }
+        } else if fields.len() > 1 && fields[fields.len() - 1].is_empty() {
+            let _ = fields.try_pop()
+        }
+        let row = algebra.Reals.new()
+        for i in 0..fields.len() { row.push(number(fields[i], file, n, i + 1)?) }
+        if !rows.is_empty() && row.len() != rows[0].len() {
+            fail fault.of(.Value, "LIRE : '$file' ligne $n : ${row.len()} valeur(s) au lieu de ${rows[0].len()}")
+        }
+        total += row.len()
+        check_room(total, 0)?
+        rows.push(row)
+    }
+    if rows.is_empty() { fail fault.of(.Value, "LIRE : '$file' : aucune valeur des lignes $first a $until") }
+    rows
+}
+
+/// A decimal number with a point, `E` or `D` exponent. It counts as one the script writes.
+priv fn number(field: str, file: str, line: u64, column: u64) -> algebra.Number fails { fault.Fault } {
+    let plain = field.replace("D", "E").replace("d", "e")
+    let value = std.num.parse_f64(plain) catch { std.Malformed { .. } => std.f64.NAN }
+    if !value.is_finite() {
+        fail fault.of(.Value, "LIRE : '$file' ligne $line, colonne $column : nombre attendu, lu '$field'")
+    }
+    syntax.literal(value, std.text.ascii_lower_str(plain).replace("-", "").replace("+", ""))
+}
+
+priv fn transposed(rows: Vec<algebra.Reals>) -> Vec<algebra.Reals> {
+    let out: Vec<algebra.Reals> = []
+    for c in 0..rows[0].len() {
+        let column = algebra.Reals.new()
+        for r in rows { column.push(r.at(c)) }
+        out.push(column)
+    }
+    out
+}

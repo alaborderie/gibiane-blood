@@ -1,0 +1,116 @@
+/// Numbers held as the exact sum of two reals, some 32 digits in all. A stiff
+/// element sees differences between displacements that one real cannot hold:
+/// next to 0.0015, a stiffness of 1e14 turns the last digit into a force of 1e-5.
+namespace algebra
+
+@derive(Copy)
+pub struct Twin { pub hi: f64, pub lo: f64 }
+
+/// Exact sum of two reals.
+fn exact_sum(a: f64, b: f64) -> Twin {
+    let hi = a + b
+    let part = hi - a
+    Twin { hi, lo: (a - (hi - part)) + (b - part) }
+}
+
+/// Exact product of two reals whose size stays between 1e-120 and 1e150.
+fn exact_product(a: f64, b: f64) -> Twin {
+    let split: f64 = 134_217_729.0
+    let hi = a * b
+    let ta = split * a
+    let a1 = ta - (ta - a)
+    let a2 = a - a1
+    let tb = split * b
+    let b1 = tb - (tb - b)
+    let b2 = b - b1
+    Twin { hi, lo: ((a1 * b1 - hi) + a1 * b2 + a2 * b1) + a2 * b2 }
+}
+
+pub fn Twin.of(x: f64) -> Twin { Twin { hi: x, lo: 0.0 } }
+
+pub fn Twin.plus(a: Twin, b: Twin) -> Twin {
+    let s = exact_sum(a.hi, b.hi)
+    let t = exact_sum(a.lo, b.lo)
+    let r = exact_sum(s.hi, s.lo + t.hi)
+    exact_sum(r.hi, r.lo + t.lo)
+}
+
+pub fn Twin.minus(a: Twin, b: Twin) -> Twin { a.plus(Twin { hi: -b.hi, lo: -b.lo }) }
+
+pub fn Twin.times(a: Twin, b: Twin) -> Twin {
+    let p = exact_product(a.hi, b.hi)
+    exact_sum(p.hi, p.lo + a.hi * b.lo + a.lo * b.hi)
+}
+
+/// `k x`, with what its rounding leaves, for sizes that `exact_product` cannot take.
+@inline
+fn scaled(k: f64, x: Twin) -> Twin {
+    let hi = k * x.hi
+    Twin { hi, lo: std.f64.fma(k, x.hi, -hi) + k * x.lo }
+}
+
+/// `x / k`, with what its rounding leaves, for the sizes that `scaled` takes. What is left of a
+/// very small `x` would round to nothing: it is found on a larger one.
+fn shared(x: f64, k: f64) -> Twin {
+    let small = x.abs() < 1.0e-200
+    let (up, back): (f64, f64) = if small { (UP, DOWN) } else { (1.0, 1.0) }
+    let hi = x * up / k
+    Twin { hi: hi * back, lo: std.f64.fma(-hi, k, x * up) / k * back }
+}
+
+/// `a s t` for two scales; `s` and `t` may be far from 1, each by about the size of `a`.
+fn Twin.by(a: Twin, s: f64, t: f64) -> Twin { scaled(t, scaled(s, a)) }
+
+/// The size of a term in the units of its last digits as a `Twin`. Sizes are added up in these:
+/// the sum of a few large ones would not be a real.
+@inline
+fn faint(x: f64) -> f64 { x.abs() * (std.f64.EPSILON * std.f64.EPSILON) }
+
+/// What each term of a sum of `Twin` may round off, for every `faint` unit of the sizes of all:
+/// twice over for the terms, which `scaled` and products leave with last digits not yet carried.
+const CARRIED: f64 = 4.0
+
+/// How far a sum of `count` terms, whose `faint` sizes make `sizes`, may be from the true one,
+/// whatever its order and however they cancel. What sinks under the smallest real is apart.
+@inline
+fn sum_blur(count: f64, sizes: f64) -> f64 { CARRIED * (count + 4.0) * sizes }
+
+pub fn Twin.over(a: Twin, b: Twin) -> Twin {
+    let first = a.hi / b.hi
+    let rest = a.minus(b.times(Twin.of(first)))
+    exact_sum(first, rest.hi / b.hi)
+}
+
+/// Powers of two that bring extreme units back to a safe size, and undo it.
+const DOWN: f64 = 2.409919865102884e-181
+const UP: f64 = 4.149515568880993e180
+
+/// `sum row[from + j] x[j] - less`, rounded once at the end.
+pub fn dot_less(row: Vec<f64>, from: u64, x: Vec<Twin>, less: f64) -> f64 { dot_twin(row, from, x, less).round() }
+
+pub fn Twin.round(a: Twin) -> f64 { a.hi + a.lo }
+
+/// The same sum with all its digits. No factor is scaled for its size: a small one beside
+/// large ones would sink, and may meet a large `x`. Only a sum that no real holds on the way is
+/// taken again, on terms brought down by their larger factor.
+pub fn dot_twin(row: Vec<f64>, from: u64, x: Vec<Twin>, less: f64) -> Twin {
+    let sum = dot_scaled(row, from, x, less, 1.0)
+    if sum.hi.is_finite() && sum.lo.is_finite() { return sum }
+    let low = dot_scaled(row, from, x, less, 1.0 / STEP)
+    Twin { hi: low.hi * STEP, lo: low.lo * STEP }
+}
+
+/// The sum times `by`, a power of two that is 1 or less.
+@inline
+priv fn dot_scaled(row: Vec<f64>, from: u64, x: Vec<Twin>, less: f64, by: f64) -> Twin {
+    let sum = Twin.of(-less * by)
+    for j in 0..x.len() {
+        let a = row[from + j]
+        if a == 0.0 { continue }
+        sum = sum.plus(if a.abs() > x[j].hi.abs() { scaled(a * by, x[j]) } else { scaled(a, Twin { hi: x[j].hi * by, lo: x[j].lo * by }) })
+    }
+    sum
+}
+
+/// What `dot_twin` may lose under the smallest real for each term, when `faint` sizes make `sizes`.
+fn dot_sunk(sizes: f64) -> f64 { if sizes < faint(LARGEST_FACTOR) { DROPPED } else { DROPPED * STEP } }

@@ -1,0 +1,115 @@
+/// Where the doubt of a coordinate comes from. Each tag is one unknown real, the
+/// same wherever it stands, and a coordinate holds a signed amount of some of
+/// them: rotating, moving or averaging points combines those amounts, so that
+/// two readings can tell what they share from what they do not. What is left of
+/// a doubt, its rounding, has no tag.
+namespace mesh
+
+@derive(Copy)
+pub struct Term { pub tag: u64, pub amount: f64 }
+
+/// The terms of each coordinate, by tag. Only points whose doubt comes from a
+/// number the script computed or wrote hold any. `told` is how much of the doubt
+/// of the point the terms answer for, added as that doubt is, without signs:
+/// what terms of one tag cancel is not thereby rounding. Never less than the
+/// size of the terms of a coordinate, where that size is finite.
+pub struct Origin { pub x: Vec<Term>, pub y: Vec<Term>, pub z: Vec<Term>, pub told: Vec3 }
+
+pub fn Origin.none() -> Origin { Origin { x: [], y: [], z: [], told: Vec3 { x: 0.0, y: 0.0, z: 0.0 } } }
+
+/// One unknown for each coordinate that has a tag.
+pub fn Origin.own(tags: Vec<u64>, off: Vec3) -> Origin {
+    let out = Vec.from_fn(3) { a =>
+        let axis: Vec<Term> = []
+        if tags[a] != 0 && off.axis(a) != 0.0 { axis.push(Term { tag: tags[a], amount: off.axis(a) }) }
+        axis
+    }
+    let told = Vec3 { x: if tags[0] == 0 { 0.0 } else { off.x }, y: if tags[1] == 0 { 0.0 } else { off.y }, z: if tags[2] == 0 { 0.0 } else { off.z } }
+    Origin { x: out[0].clone(), y: out[1].clone(), z: out[2].clone(), told }
+}
+
+/// Terms that cancel leave `told` behind, which still counts.
+pub fn Origin.is_empty(o: Origin) -> bool {
+    o.x.is_empty() && o.y.is_empty() && o.z.is_empty() && o.told.x == 0.0 && o.told.y == 0.0 && o.told.z == 0.0
+}
+
+pub fn Origin.axis(o: Origin, a: u64) -> Vec<Term> { match a { 0 => o.x.clone(), 1 => o.y.clone(), _ => o.z.clone() } }
+
+/// Adds `k` times `more` to `out`, which stays ordered by tag.
+priv fn gather(mut out: Vec<Term>, more: Vec<Term>, k: f64) {
+    if k == 0.0 { return }
+    for t in more {
+        let amount = k * t.amount
+        let at: u64 = 0
+        while at < out.len() && out[at].tag < t.tag { at += 1 }
+        if at < out.len() && out[at].tag == t.tag {
+            out[at] = Term { tag: t.tag, amount: out[at].amount + amount }
+            continue
+        }
+        out.push(Term { tag: t.tag, amount })
+        let k = out.len() - 1
+        while k > at {
+            out.swap(k, k - 1)
+            k -= 1
+        }
+    }
+}
+
+/// An unknown that cancels is not held.
+priv fn nonzero(all: Vec<Term>) -> Vec<Term> {
+    let out: Vec<Term> = []
+    for t in all { if t.amount != 0.0 { out.push(t) } }
+    out
+}
+
+/// `told`, raised to the size of the terms where rounding left it short. The two
+/// are rounded apart, and among the smallest reals one step can double the ratio.
+/// Summed in the order `REST` reads them; a sum that overflows raises nothing.
+priv fn covering(told: f64, terms: Vec<Term>) -> f64 {
+    let sum = 0.0
+    for t in terms { sum += t.amount.abs() }
+    if sum > told && sum.is_finite() { sum } else { told }
+}
+
+/// The origin of these terms, which `told` answers for.
+priv fn Origin.covered(move out: Vec<Vec<Term>>, told: Vec3) -> Origin {
+    let told = Vec3 { x: covering(told.x, out[0]), y: covering(told.y, out[1]), z: covering(told.z, out[2]) }
+    Origin { x: out[0].clone(), y: out[1].clone(), z: out[2].clone(), told }
+}
+
+/// The sum of each origin times its weight.
+pub fn Origin.sum(parts: Vec<(Origin, f64)>) -> Origin {
+    let out = Vec.from_fn(3) { a =>
+        let axis: Vec<Term> = []
+        for (o, k) in parts { gather(mut axis, o.axis(a), k) }
+        nonzero(axis)
+    }
+    let told = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for (o, k) in parts { told = told.plus(o.told.times(k.abs())) }
+    Origin.covered(move out, told)
+}
+
+/// The origin of `columns[0] * x + columns[1] * y + columns[2] * z`.
+pub fn Origin.mapped(o: Origin, columns: Vec<Vec3>) -> Origin {
+    let out = Vec.from_fn(3) { a =>
+        let axis: Vec<Term> = []
+        for b in 0..3 { gather(mut axis, o.axis(b), columns[b].axis(a)) }
+        nonzero(axis)
+    }
+    let told = columns[0].abs().times(o.told.x).plus(columns[1].abs().times(o.told.y)).plus(columns[2].abs().times(o.told.z))
+    Origin.covered(move out, told)
+}
+
+/// Marks a number the script wrote with more digits than a real holds. It is in
+/// doubt, but it is the same real wherever it is written, so it names no unknown:
+/// like every decimal, it goes together with what is written alike.
+pub const LITERAL: u64 = 0x8000000000000000
+
+/// The tag of the `n`th unknown of those `salt` sets apart.
+pub fn own_tag(salt: u64, n: u64) -> u64 { mixed_tag(salt, n) >> 1u32 | 1u64 }
+
+/// Never zero.
+pub fn mixed_tag(a: u64, b: u64) -> u64 {
+    let h = (a ^ b.wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0xbf58476d1ce4e5b9)
+    (h ^ (h >> 31u32)) | 1u64
+}

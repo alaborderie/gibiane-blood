@@ -1,0 +1,232 @@
+/// Heat loads, inertia, vibration modes, thermal stresses and `PASAPAS`.
+namespace run
+
+/// Constants of the elements, as `MATE` and `CARA` give them.
+priv fn Args.material(mut a: Args) -> fem.ElementField fails { fault.Fault } {
+    let out = a.element_fields()
+    if out.zones.is_empty() { fail a.error(.Type, "materiau (MCHAML) attendu") }
+    out
+}
+
+/// A CHPOINT if there is one, otherwise a number.
+priv fn Args.intensity(mut a: Args) -> fem.Intensity fails { fault.Fault } {
+    if a.opt_nodal() is .Some(f) { return .ByPoint(f) }
+    .Uniform(a.number()?)
+}
+
+/// `SOUR`, `FLUX`, `CONV`, `CAPA`, `MASS`, `THET` and `BSIG`.
+pub fn Machine.physics(mut m: Machine, op: Operator, mut a: Args) -> Value fails { fault.Fault } {
+    let model = a.model()?
+    match op {
+        .Sour => {
+            let q = a.intensity()?
+            .Nodal(fem.source(m.geo, model, q, a.opt_mesh())?)
+        },
+        .Flux => {
+            let q = a.intensity()?
+            .Nodal(fem.flux(m.geo, model, q, a.support()?)?)
+        },
+        .Conv => {
+            let material = a.material()?
+            let _ = a.flag("T")
+            let done = fem.convection(m.geo, model, material, a.intensity()?)?
+            if done.reached.contains(false) { fail a.error(.Value, "temperature exterieure absente d'un point de la surface d'echange") }
+            .Nodal(done.heat)
+        },
+        .Capa | .Mass => .Stiffness(fem.storage(m.geo, model, a.material()?, op == .Capa)?),
+        .Thet => {
+            let material = a.material()?
+            .Element(fem.thermal_stresses(m.geo, model, material, a.nodal()?)?)
+        },
+        _ => {
+            // Material and stresses are both MCHAML: their components tell which.
+            let fields = a.material()?
+            .Nodal(fem.internal_forces(m.geo, model, fields, fields)?)
+        },
+    }
+}
+
+/// `VIBR PROCHE (PROG f ...) (LECT n ...) K M`, `VIBR SIMULTANE f n K M` or
+/// `VIBR INTERVALLE f1 f2 (n) K M`, with or without `TBAS`: always a modal base.
+pub fn Machine.vibrations(mut m: Machine, mut a: Args) -> Value needs { std.sys.Stdio, std.tasks.Tasks } fails { fault.Fault } {
+    let _ = a.flag("TBAS")
+    let word = a.word()?
+    let k = a.stiffness()?
+    let mass = a.stiffness()?
+    let searches: Vec<fem.Search> = []
+    let most: Option<u64> = .None
+    match syntax.four(std.text.ascii_upper_str(word)) {
+        "PROC" | "SIMU" => {
+            let at: Vec<f64> = if a.opt_reals() is .Some(list) { list.values.clone() } else { [a.real()?] }
+            let counts: Vec<i64> = if a.opt_ints() is .Some(list) { list } else { Vec.filled(at.len(), a.opt_int() ?? 1) }
+            if at.is_empty() { fail a.error(.Value, "liste de frequences vide") }
+            if at.len() != counts.len() { fail a.error(.Value, "autant de nombres de modes que de frequences attendus (${counts.len()} et ${at.len()})") }
+            for i in 0..at.len() {
+                if !(at[i] >= 0.0) { fail a.error(.Value, "frequence negative (${at[i]})") }
+                if counts[i] < 1 { fail a.error(.Value, "nombre de modes ${counts[i]} : entier strictement positif attendu") }
+                searches.push(.Near { frequency: at[i], count: counts[i].to_u64() })
+            }
+        },
+        "INTE" => {
+            let low = a.real()?
+            let high = a.real()?
+            if !(low >= 0.0) || !(high > low) { fail a.error(.Value, "intervalle de frequences invalide ($low a $high)") }
+            if !a.items.is_empty() { most = .Some(a.positive()?) }
+            searches.push(.Within { low, high })
+        },
+        _ => fail a.error(.Unsupported, "option '$word' (disponibles : PROCHE, SIMULTANE, INTERVALLE)"),
+    }
+    let all = fem.vibrations(m.geo, k, mass, searches)?
+    if all.error > algebra.DOUBTFUL { std.sys.Stdio.eprintln("*** AVERTISSEMENT : VIBR : probleme mal conditionne, erreur relative estimee a ${format.exponent(all.error, 1, 1)}") }
+    let found = all.modes.clone()
+    if most is .Some(n) { found.truncate(n) }
+
+    let nodes: Vec<u64> = []
+    for b in k.blocks { nodes.append_copy(b.nodes) }
+    let list: Map<Key, Value> = Map.new()
+    for i in 0..found.len() {
+        let one: Map<Key, Value> = Map.new()
+        one.insert(.Word("SOUSTYPE"), .Word("MODE"))
+        one.insert(.Word("NUMERO_MODE"), .Int(found[i].number.to_i64()))
+        one.insert(.Word("FREQUENCE"), .Real(algebra.Number.computed(found[i].frequency)))
+        one.insert(.Word("MASSE_GENERALISEE"), .Real(algebra.Number.computed(found[i].mass)))
+        one.insert(.Word("DEFORMEE_MODALE"), .Nodal(found[i].shape.clone()))
+        list.insert(.Int(i.to_i64() + 1), m.new_table(move one))
+    }
+    list.insert(.Word("SOUSTYPE"), .Word("BASE_DE_MODES"))
+    list.insert(.Word("MAILLAGE"), .Mesh(mesh.of_part(.Poi1, mesh.of_part(.Poi1, move nodes).nodes(m.geo))))
+    let base: Map<Key, Value> = Map.new()
+    base.insert(.Word("SOUSTYPE"), .Word("BASE_MODALE"))
+    base.insert(.Word("MODES"), m.new_table(move list))
+    m.new_table(move base)
+}
+
+priv fn Machine.new_table(mut m: Machine, move content: Map<Key, Value>) -> Value {
+    m.tables.push(content)
+    .Table(m.tables.len() - 1)
+}
+
+/// `CHAR 'MECA' field curve`
+pub fn loading(mut a: Args) -> Value fails { fault.Fault } {
+    let word = a.word()?
+    let kind = syntax.four(std.text.ascii_upper_str(word))
+    if kind == "T" { kind = "THER" }
+    if !(kind is "MECA" | "DIMP" | "THER" | "TECO" | "Q" | "FLUX" | "TIMP") {
+        fail a.error(.Unsupported, "chargement '$word' (disponibles : MECA, DIMP, THER, TECO, Q, FLUX, TIMP)")
+    }
+    let field = a.nodal()?
+    let .Some(e) = a.opt_evolution() else { fail a.error(.Type, "EVOLUTIO attendu") }
+    if e.curves.len() != 1 { fail a.error(.Value, "EVOLUTIO a une seule courbe attendue") }
+    let history = e.curves[0].clone()
+    check_curve(history.xs, history.ys, a)?
+    if kind is "DIMP" | "TIMP" {
+        for p in field.parts { if p.comp != fem.IMPOSED { fail a.error(.Type, "'$word' attend un CHPOINT issu de DEPI") } }
+    } else {
+        for p in field.parts { if p.comp == fem.IMPOSED { fail a.error(.Type, "valeurs imposees (DEPI) a donner par DIMP ou TIMP") } }
+    }
+    .Loads(fem.Loads { items: [fem.Loading { kind, field, history }] })
+}
+
+const MAX_STEPS: u64 = 100_000
+
+/// Data `PASAPAS` reads, then the tables it writes.
+const STEP_DATA: [str; 8] = ["SOUSTYPE", "MODELE", "CARACTERISTIQUES", "CHARGEMENT", "TEMPS_CALCULES", "BLOCAGES_MECANIQUES", "BLOCAGES_THERMIQUES", "RELAXATION_THETA"]
+const STEP_RESULTS: [str; 7] = ["TEMPS", "TEMPERATURES", "DEPLACEMENTS", "CONTRAINTES", "VARIABLES_INTERNES", "DEFORMATIONS_INELASTIQUES", "REACTIONS"]
+
+priv fn listed(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+priv fn Machine.entry(m: Machine, t: u64, name: str) -> Option<Value> { m.tables[t].lookup(.Word(name.clone())) }
+
+priv fn absent(a: Args, name: str, wanted: str, got: Option<Value>) -> fault.Fault {
+    if got is .Some(v) { a.error(.Type, "indice '$name' : $wanted attendu, pas ${v.type_name()}") } else { a.error(.Value, "indice '$name' ($wanted) absent de la table") }
+}
+
+/// Supports, none when the entry is absent.
+priv fn Machine.supports(m: Machine, t: u64, name: str, a: Args) -> fem.Stiffness fails { fault.Fault } {
+    let got = m.entry(t, name)
+    if got is .None { return fem.Stiffness { blocks: [], constraints: [] } }
+    let .Some(.Stiffness(k)) = got else { fail absent(a, name, "RIGIDITE", got) }
+    if !k.blocks.is_empty() || !k.relations.is_empty() { fail a.error(.Unsupported, "indice '$name' : seuls des blocages (BLOQ) sont acceptes") }
+    k.clone()
+}
+
+/// Writes `TAB . name . i = values[i]`.
+priv fn Machine.record(mut m: Machine, t: u64, name: str, move values: Vec<Value>) {
+    let content: Map<Key, Value> = Map.new()
+    for i in 0..values.len() { content.insert(.Int(i.to_i64()), values[i].clone()) }
+    let made = m.new_table(move content)
+    m.tables[t].insert(.Word(name.clone()), made)
+}
+
+/// `PASAPAS tab;` computes every time of `TEMPS_CALCULES` and writes the results
+/// in the table it was given. Nothing is written when it fails.
+pub fn Machine.march(mut m: Machine, mut a: Args) needs { std.tasks.Tasks } fails { fault.Fault } {
+    let t = a.table()?
+    for k in m.tables[t].keys_view() {
+        match k {
+            .Word(w) => if !listed(STEP_DATA, w) && !listed(STEP_RESULTS, w) { fail a.error(.Unsupported, "indice '$w' de la table") },
+            _ => fail a.error(.Unsupported, "indice de la table qui n'est pas un MOT"),
+        }
+    }
+    let law = m.entry(t, "MODELE")
+    let .Some(.Model(model)) = law else { fail absent(a, "MODELE", "MMODEL", law) }
+    let constants = m.entry(t, "CARACTERISTIQUES")
+    let .Some(.Element(material)) = constants else { fail absent(a, "CARACTERISTIQUES", "MCHAML", constants) }
+    let instants = m.entry(t, "TEMPS_CALCULES")
+    let .Some(.Reals(moments)) = instants else { fail absent(a, "TEMPS_CALCULES", "LISTREEL", instants) }
+    let times = moments.values.clone()
+    let loads = fem.Loads { items: [] }
+    let charge = m.entry(t, "CHARGEMENT")
+    if charge is .Some(_) {
+        let .Some(.Loads(given)) = charge else { fail absent(a, "CHARGEMENT", "CHARGEME", charge) }
+        loads = given.clone()
+    }
+    if times.is_empty() { fail a.error(.Value, "TEMPS_CALCULES est vide") }
+    if times.len() > MAX_STEPS { fail a.error(.Limit, "plus de $MAX_STEPS temps a calculer") }
+    for i in 1..times.len() { if !(times[i] > times[i - 1]) { fail a.error(.Value, "TEMPS_CALCULES doit croitre strictement (${times[i - 1]} puis ${times[i]})") } }
+    let thermal: u64 = 0
+    for z in model.zones { if z.law.is_thermal() { thermal += 1 } }
+    if model.zones.is_empty() { fail a.error(.Value, "modele vide") }
+    if thermal > 0 && thermal < model.zones.len() { fail a.error(.Unsupported, "modeles THERMIQUE et MECANIQUE dans un meme calcul") }
+
+    if thermal > 0 {
+        if m.entry(t, "BLOCAGES_MECANIQUES") is .Some(_) { fail a.error(.Type, "BLOCAGES_MECANIQUES donnes a un calcul THERMIQUE") }
+        let supports = m.supports(t, "BLOCAGES_THERMIQUES", a)?
+        let theta = 0.5
+        let relaxation = m.entry(t, "RELAXATION_THETA")
+        if relaxation is .Some(v) {
+            let .Some(given) = v.known() else { fail absent(a, "RELAXATION_THETA", "FLOTTANT", relaxation) }
+            let x = given.x
+            fem.sure(x, given.gap(), "RELAXATION_THETA")?
+            // Below one half the scheme is only stable for small steps.
+            if !(x >= 0.5 && x <= 1.0) { fail a.error(.Value, "RELAXATION_THETA doit etre compris entre 0.5 et 1 (valeur : $x)") }
+            theta = x
+        }
+        let history = m.entry(t, "TEMPERATURES")
+        let .Some(.Table(warm)) = history else { fail absent(a, "TEMPERATURES", "TABLE", history) }
+        let start = m.tables[warm].lookup(.Int(0))
+        let .Some(.Nodal(initial)) = start else { fail absent(a, "TEMPERATURES . 0", "CHPOINT", start) }
+        let fields = fem.conduct(m.geo, model, material, supports, loads, initial, moments, theta)?
+        // The same table, without the times of an earlier run.
+        let content: Map<Key, Value> = Map.new()
+        content.insert(.Int(0), .Nodal(initial.clone()))
+        m.tables[warm] = content
+        for i in 0..fields.len() { m.tables[warm].insert(.Int(i.to_i64() + 1), .Nodal(fields[i].clone())) }
+    } else {
+        for name in ["BLOCAGES_THERMIQUES", "RELAXATION_THETA", "TEMPERATURES"] {
+            if m.entry(t, name) is .Some(_) { fail a.error(.Type, "$name donne a un calcul MECANIQUE") }
+        }
+        if m.entry(t, "DEPLACEMENTS") is .Some(_) && m.entry(t, "TEMPS") is .None { fail a.error(.Unsupported, "etat initial donne par DEPLACEMENTS") }
+        let supports = m.supports(t, "BLOCAGES_MECANIQUES", a)?
+        let steps = fem.deform(m.geo, model, material, supports, loads, moments)?
+        m.record(t, "DEPLACEMENTS", steps.map { s => Value.Nodal(s.displacement.clone()) })
+        m.record(t, "REACTIONS", steps.map { s => Value.Nodal(s.reaction.clone()) })
+        m.record(t, "CONTRAINTES", steps.map { s => Value.Element(s.stress.clone()) })
+        m.record(t, "VARIABLES_INTERNES", steps.map { s => Value.Element(s.internal.clone()) })
+        m.record(t, "DEFORMATIONS_INELASTIQUES", steps.map { s => Value.Element(s.plastic_strain.clone()) })
+    }
+    m.record(t, "TEMPS", Vec.from_fn(moments.len()) { i => Value.Real(moments.at(i)) })
+}

@@ -1,0 +1,365 @@
+/// Infix operators, by operand types.
+namespace run
+
+priv fn finite(x: f64, op: syntax.Infix) -> f64 fails { fault.Fault } {
+    if !x.is_finite() { fail fault.of(.Value, "resultat non fini pour l'operation '${op.symbol()}'") }
+    x
+}
+
+priv fn integers(op: syntax.Infix, a: i64, b: i64) -> Value fails { fault.Fault } {
+    try {
+        match op {
+            .Add => .Int(a.checked_add(b)?),
+            .Sub => .Int(a.checked_sub(b)?),
+            .Mul => .Int(a.checked_mul(b)?),
+            .Div => .Int(a.checked_div(b)?),
+            .Pow => .Int(integer_power(a, b)?),
+            .Lt => .Bool(a < b),
+            .Gt => .Bool(a > b),
+            .Le => .Bool(a <= b),
+            .Ge => .Bool(a >= b),
+            .Eq => .Bool(a == b),
+            .Ne => .Bool(a != b),
+            .And | .Or => fail fault.of(.Type, "'${op.symbol()}' entre deux ENTIER"),
+        }
+    } catch {
+        std.DivByZero { .. } => fail fault.of(.DivByZero, "division entiere de $a par zero"),
+        std.Overflow { .. } => fail fault.of(.Value, "depassement de capacite entiere : $a ${op.symbol()} $b"),
+        _ => ?,
+    }
+}
+
+/// Fortran rules: a negative exponent gives the integer part of the inverse.
+priv fn integer_power(a: i64, b: i64) -> i64 fails { std.DivByZero, std.Overflow } {
+    if b < 0 {
+        if a == 1 { return 1 }
+        if a == -1 { return if b % 2 == 0 { 1 } else { -1 } }
+        let one: i64 = 1
+        return one.checked_div(a)?
+    }
+    let out: i64 = 1
+    let base = a
+    let left = b
+    while left > 0 {
+        if left % 2 == 1 { out = out.checked_mul(base)? }
+        left /= 2
+        if left > 0 { base = base.checked_mul(base)? }
+    }
+    out
+}
+
+/// `+ - * / **` on reals.
+priv fn arithmetic(op: syntax.Infix, a: f64, b: f64) -> f64 fails { fault.Fault } {
+    let x = match op {
+        .Add => a + b,
+        .Sub => a - b,
+        .Mul => a * b,
+        .Div => {
+            if b == 0.0 { fail fault.of(.DivByZero, "division de $a par zero") }
+            a / b
+        },
+        .Pow => {
+            if a == 0.0 && b < 0.0 { fail fault.of(.DivByZero, "zero a la puissance $b") }
+            if a < 0.0 && b.trunc() != b { fail fault.of(.Value, "puissance non entiere d'un nombre negatif : $a ** $b") }
+            if b == 2.0 { a * a } else if b == 0.5 { a.sqrt() } else { a.pow(b) }
+        },
+        _ => fail fault.of(.Type, "'${op.symbol()}' n'est pas une operation arithmetique"),
+    }
+    finite(x, op)?
+}
+
+/// The same on numbers of the script, with the error of the result.
+priv fn compute(op: syntax.Infix, a: algebra.Number, b: algebra.Number) -> algebra.Number fails { fault.Fault } {
+    let x = arithmetic(op, a.x, b.x)?
+    match op {
+        .Add => a.plus(b, x),
+        .Sub => a.minus(b, x),
+        .Mul => a.times(b, x),
+        .Div => a.over(b, x),
+        _ => a.power(b, x),
+    }
+}
+
+priv fn reals(op: syntax.Infix, p: algebra.Number, q: algebra.Number) -> Value fails { fault.Fault } {
+    let (a, b) = (p.x, q.x)
+    match op {
+        .Lt => .Bool(a < b),
+        .Gt => .Bool(a > b),
+        .Le => .Bool(a <= b),
+        .Ge => .Bool(a >= b),
+        .Eq => .Bool(a == b),
+        .Ne => .Bool(a != b),
+        .And | .Or => fail fault.of(.Type, "'${op.symbol()}' entre deux nombres"),
+        _ => .Real(compute(op, p, q)?),
+    }
+}
+
+pub fn Value.number(v: Value) -> Option<f64> { v.known().map { move n => n.x } }
+
+/// The number with what is known of it.
+pub fn Value.known(v: Value) -> Option<algebra.Number> {
+    match v {
+        .Int(n) => .Some(if n.unsigned_abs() < 1_000_000_000_000_000 { algebra.Number.of(n.to_f64()) } else { algebra.Number.computed(n.to_f64()) }),
+        .Real(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+priv fn mismatch(op: syntax.Infix, a: Value, b: Value) -> fault.Fault {
+    fault.of(.Type, "operation '${op.symbol()}' impossible entre ${a.type_name()} et ${b.type_name()}")
+}
+
+priv fn map_element(f: fem.ElementField, op: syntax.Infix, k: algebra.Number) -> fem.ElementField fails { fault.Fault } {
+    let out = f.clone()
+    let one = algebra.Number.of(1.0)
+    let factor = if op == .Mul { k } else { one.over(k, arithmetic(op, 1.0, k.x)?) }
+    for z in mut out.zones {
+        let sizes = z.sizes()
+        for x in mut z.data { x = arithmetic(op, x, k.x)? }
+        if factor.gap() > std.f64.EPSILON * factor.x.abs() || !z.offs.is_empty() { z.offs = Vec.from_fn(sizes.len()) { c => z.off(c) * (factor.x.abs() + factor.gap()) + sizes[c] * (factor.gap() + std.f64.EPSILON * factor.x.abs()) } }
+    }
+    out
+}
+
+/// A field times or over a number.
+priv fn map_nodal(f: fem.NodalField, op: syntax.Infix, k: algebra.Number) -> fem.NodalField fails { fault.Fault } {
+    let out = f.clone()
+    for p in mut out.parts {
+        for x in p.values { let _ = arithmetic(op, x, k.x)? }
+        p.scale(fem.Fine.of(k), op == .Div)?
+    }
+    out
+}
+
+priv fn unlike(op: syntax.Infix) -> fault.Fault { fault.of(.Type, "'${op.symbol()}' entre deux MCHAML de supports ou composantes differents") }
+
+priv fn same_names(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for name in a { if !b.contains(name) { return false } }
+    true
+}
+
+/// Sum or difference of two element fields on the same elements, with the same
+/// components at the same points. The order of zones and components is free.
+priv fn add_elements(op: syntax.Infix, a: fem.ElementField, b: fem.ElementField) -> fem.ElementField fails { fault.Fault } {
+    let out = a.clone()
+    let used: Vec<bool> = Vec.filled(b.zones.len(), false)
+    for z in mut out.zones {
+        let host: Option<u64> = .None
+        for j in 0..b.zones.len() {
+            let q = b.zones[j].clone()
+            if !used[j] && host is .None && q.part == z.part && q.points == z.points && q.place == z.place && same_names(z.comps, q.comps) { host = .Some(j) }
+        }
+        let .Some(j) = host else { fail unlike(op) }
+        used[j] = true
+        if z.traction is .Some(_) || b.zones[j].traction is .Some(_) { fail fault.of(.Value, "'${op.symbol()}' entre des materiaux qui portent une courbe TRAC") }
+        let width = z.comps.len()
+        let (own, others) = (z.sizes(), b.zones[j].sizes())
+        let offs = Vec.from_fn(width) { c => z.off(c) + std.f64.EPSILON * own[c] }
+        for c in 0..width {
+            for d in 0..width {
+                if b.zones[j].comps[d] != z.comps[c] { continue }
+                offs[c] += b.zones[j].off(d) + std.f64.EPSILON * others[d]
+                for k in 0..(z.data.len() / width) { z.data[k * width + c] = arithmetic(op, z.data[k * width + c], b.zones[j].data[k * width + d])? }
+            }
+        }
+        z.offs = offs
+    }
+    if used.contains(false) { fail unlike(op) }
+    out
+}
+
+/// `a op b`; `None` when the types do not go together.
+priv fn joined(mut g: mesh.Geometry, a: Value, b: Value) -> Option<Value> fails { fault.Fault } {
+    match (a.clone(), b.clone()) {
+        (.Bool(x), .Bool(y)) => .Some(.Bool(x && y)),
+        (.Word(x), .Word(y)) => .Some(.Word("$x$y")),
+        (.Point(x), .Point(y)) => .Some(.Mesh(mesh.of_part(.Poi1, [x]).join(mesh.of_part(.Poi1, [y])))),
+        (.Mesh(x), .Point(y)) => .Some(.Mesh(x.join(mesh.of_part(.Poi1, [y])))),
+        (.Point(x), .Mesh(y)) => .Some(.Mesh(mesh.of_part(.Poi1, [x]).join(y))),
+        (.Mesh(x), .Mesh(y)) => .Some(.Mesh(x.join(y))),
+        (.Model(x), .Model(y)) => {
+            for z in y.zones { x.zones.push(z.clone()) }
+            .Some(.Model(x))
+        },
+        (.Element(x), .Element(y)) => {
+            for z in y.zones { x.zones.push(z.clone()) }
+            .Some(.Element(x))
+        },
+        (.Nodal(x), .Nodal(y)) => .Some(.Nodal(x.plus(1.0, y, g)?)),
+        (.Evolution(x), .Evolution(y)) => {
+            for c in y.curves { x.curves.push(c.clone()) }
+            .Some(.Evolution(x))
+        },
+        (.Loads(x), .Loads(y)) => {
+            for l in y.items { x.items.push(l.clone()) }
+            .Some(.Loads(x))
+        },
+        (.Stiffness(x), .Stiffness(y)) => {
+            for k in y.blocks { x.blocks.push(k.clone()) }
+            for c in y.constraints { x.constraints.push(c) }
+            for r in y.relations { x.relations.push(r.clone()) }
+            .Some(.Stiffness(x))
+        },
+        (.Deformed(x), .Deformed(y)) => {
+            for l in y { x.push(l.clone()) }
+            .Some(.Deformed(x))
+        },
+        (.Vectors(x), .Vectors(y)) => {
+            for s in y { x.push(s.clone()) }
+            .Some(.Vectors(x))
+        },
+        _ => .None,
+    }
+}
+
+priv fn Value.is_list(v: Value) -> bool { v is .Reals(_) | .Ints(_) | .Words(_) }
+
+/// `a ET b` for lists, which may be too large to copy more than once. One item
+/// joins a list at either end.
+priv fn longer(move a: Value, b: Value) -> Value fails { fault.Fault } {
+    match (move a, b) {
+        (.Reals(x), .Reals(y)) => {
+            check_room(x.len(), y.len())?
+            x.append(y)
+            .Reals(x)
+        },
+        (.Ints(x), .Ints(y)) => {
+            check_room(x.len(), y.len())?
+            x.append_copy(y)
+            .Ints(x)
+        },
+        (.Words(x), .Words(y)) => {
+            check_room(x.len(), y.len())?
+            for w in y { x.push(w.clone()) }
+            .Words(x)
+        },
+        (.Reals(x), y) => {
+            let .Some(v) = y.known() else { fail mismatch(.And, .Reals(x), y) }
+            check_room(x.len(), 1)?
+            x.push(v)
+            .Reals(x)
+        },
+        (.Ints(x), .Int(v)) => {
+            check_room(x.len(), 1)?
+            x.push(v)
+            .Ints(x)
+        },
+        (.Words(x), .Word(v)) => {
+            check_room(x.len(), 1)?
+            x.push(v.clone())
+            .Words(x)
+        },
+        (x, .Reals(y)) => {
+            let .Some(v) = x.known() else { fail mismatch(.And, x, b) }
+            check_room(y.len(), 1)?
+            let out = algebra.Reals.new()
+            out.push(v)
+            out.append(y)
+            .Reals(out)
+        },
+        (.Int(v), .Ints(y)) => {
+            check_room(y.len(), 1)?
+            let out: Vec<i64> = [v]
+            out.append_copy(y)
+            .Ints(out)
+        },
+        (.Word(v), .Words(y)) => {
+            check_room(y.len(), 1)?
+            let out: Vec<str> = [v]
+            for w in y { out.push(w.clone()) }
+            .Words(out)
+        },
+        (x, y) => fail mismatch(.And, x, y),
+    }
+}
+
+pub fn combine(mut g: mesh.Geometry, op: syntax.Infix, move a: Value, b: Value) -> Value fails { fault.Fault } {
+    if op == .And && (a.is_list() || b.is_list()) { return longer(a, b)? }
+    if a is .Int(x) && b is .Int(y) { return integers(op, x, y)? }
+    if a.known() is .Some(x) && b.known() is .Some(y) { return reals(op, x, y)? }
+    if op == .And {
+        let .Some(v) = joined(mut g, a, b)? else { fail mismatch(op, a, b) }
+        return v
+    }
+    let additive = op is .Add | .Sub
+    let scaling = op is .Mul | .Div
+    match (a.clone(), b.clone()) {
+        (.Bool(x), .Bool(y)) => match op {
+            .Or => return .Bool(x || y),
+            .Eq => return .Bool(x == y),
+            .Ne => return .Bool(x != y),
+            _ => {},
+        },
+        (.Word(x), .Word(y)) => match op {
+            .Eq => return .Bool(x == y),
+            .Ne => return .Bool(x != y),
+            _ => {},
+        },
+        (.Point(x), .Point(y)) => match op {
+            .Eq => return .Bool(g.rep(x) == g.rep(y)),
+            .Ne => return .Bool(g.rep(x) != g.rep(y)),
+            .Add | .Sub => {
+                let (at, gap) = g.moved(x, g.at(y).times(if op == .Add { 1.0 } else { -1.0 }), g.blur(y))
+                let made = g.add_blurred(at, g.size_at(x), gap)
+                let sign: f64 = if op == .Add { 1.0 } else { -1.0 }
+                g.set_origin(made, g.weighted([(x, 1.0), (y, sign)]))
+                return .Point(made)
+            },
+            _ => {},
+        },
+        (.Reals(x), .Reals(y)) => if additive || scaling {
+            if x.len() != y.len() { fail fault.of(.Value, "LISTREEL de longueurs differentes (${x.len()} et ${y.len()})") }
+            let out = algebra.Reals.new()
+            for i in 0..x.len() { out.push(compute(op, x.at(i), y.at(i))?) }
+            return .Reals(out)
+        },
+        (.Nodal(x), .Nodal(y)) => if additive { return .Nodal(x.plus(if op == .Add { 1.0 } else { -1.0 }, y, g)?) },
+        (.Element(x), .Element(y)) => if additive { return .Element(add_elements(op, x, y)?) },
+        _ => {},
+    }
+    // object op number, or number * object
+    let (what, k, reversed) = match (a.known(), b.known()) {
+        (_, .Some(y)) => (a.clone(), y, false),
+        (.Some(x), _) => (b.clone(), x, true),
+        _ => fail mismatch(op, a, b),
+    }
+    if what is .Reals(xs) && op is .Add | .Sub | .Mul | .Div | .Pow {
+        let out = algebra.Reals.new()
+        for i in 0..xs.len() { out.push(if reversed { compute(op, k, xs.at(i))? } else { compute(op, xs.at(i), k)? }) }
+        return .Reals(out)
+    }
+    if op == .Mul || (op == .Div && !reversed) {
+        match what {
+            .Point(p) => {
+                let factor = if op == .Mul { k.x } else { arithmetic(.Div, 1.0, k.x)? }
+                let (from, off, to) = (g.at(p), g.blur(p), g.at(p).times(factor))
+                let gap = Vec.from_fn(3) { i =>
+                    let (one, y) = (algebra.Number.within(from.axis(i), off.axis(i)), to.axis(i))
+                    if op == .Mul { one.times(k, y).gap() } else { one.over(k, y).gap() + 2.0 * std.f64.EPSILON * y.abs() }
+                }
+                let made = g.add_blurred(to, g.size_at(p), mesh.Vec3 { x: gap[0], y: gap[1], z: gap[2] })
+                // The factor's doubt is one unknown for every point it scales.
+                let written = k.written || k.tag == mesh.LITERAL
+                let by = if k.gap() == 0.0 { 0 } else if written { mesh.mixed_tag(1, k.x.to_bits()) } else if k.tag != 0 { k.tag } else { g.mint() }
+                let amounts = if op == .Mul { from.times(k.gap()) } else { to.times(-k.gap() / k.x) }
+                let own = mesh.Origin.own([by, by, by], amounts)
+                own.told = amounts.abs()
+                g.set_origin(made, mesh.Origin.sum([(g.origin(p), factor), (own, 1.0)]))
+                return .Point(made)
+            },
+            .Nodal(f) => return .Nodal(map_nodal(f, op, k)?),
+            .Element(f) => return .Element(map_element(f, op, k)?),
+            .Stiffness(s) => {
+                let out = s.clone()
+                fem.sure(k.x, k.gap(), "facteur d'une RIGIDITE")?
+                for block in mut out.blocks {
+                    for x in mut block.k { x = arithmetic(op, x, k.x)? }
+                }
+                return .Stiffness(out)
+            },
+            _ => {},
+        }
+    }
+    fail mismatch(op, a, b)
+}

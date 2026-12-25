@@ -1,0 +1,166 @@
+/// Von Mises plasticity with isotropic hardening: the hardening curve and the
+/// return to the yield surface.
+namespace fem
+
+/// Yield stress against the cumulated plastic strain, from the first yield on.
+/// Beyond the last point the yield stress stays constant.
+pub struct Hardening { strain: Vec<f64>, stress: Vec<f64> }
+
+/// Relative gap allowed between `YOUN` and the first slope of `TRAC`.
+const SLOPE_GAP: f64 = 1.0e-3
+
+/// Reads a tension curve: (0, 0), the yield point, then stresses that never
+/// fall. `young` is checked against its first slope when known.
+pub fn hardening(c: curve.Curve, young: Option<f64>) -> Hardening fails { fault.Fault } {
+    let (xs, ys) = (c.xs.values.clone(), c.ys.values.clone())
+    let n = xs.len()
+    if n != ys.len() || n < 2 { fail fault.of(.Value, "courbe TRAC : au moins deux points attendus") }
+    if xs[0] != 0.0 || ys[0] != 0.0 { fail fault.of(.Value, "courbe TRAC : le premier point doit etre (0, 0)") }
+    for i in 1..n {
+        if !(xs[i] > xs[i - 1]) || !xs[i].is_finite() { fail fault.of(.Value, "courbe TRAC : les deformations doivent croitre strictement") }
+        if !(ys[i] >= ys[i - 1]) || !ys[i].is_finite() { fail fault.of(.Value, "courbe TRAC : les contraintes ne doivent pas decroitre") }
+    }
+    for i in 1..n {
+        sure(xs[i], c.xs.at(i).gap(), "courbe TRAC")?
+        sure(ys[i], c.ys.at(i).gap(), "courbe TRAC")?
+    }
+    if !(ys[1] > 0.0) { fail fault.of(.Value, "courbe TRAC : limite d'elasticite strictement positive attendue") }
+    let slope = ys[1] / xs[1]
+    if young is .Some(e) && !((slope - e).abs() <= SLOPE_GAP * e) {
+        fail fault.of(.Value, "courbe TRAC : la premiere pente ($slope) n'est pas le module d'Young ($e)")
+    }
+    let out = Hardening { strain: [0.0], stress: [ys[1]] }
+    for i in 2..n {
+        let plastic = xs[i] - xs[1] - (ys[i] - ys[1]) / slope
+        if !(plastic > out.strain[out.strain.len() - 1]) { fail fault.of(.Value, "courbe TRAC : pente superieure au module d'Young apres le seuil") }
+        out.strain.push(plastic)
+        out.stress.push(ys[i])
+    }
+    out
+}
+
+fn Hardening.yield_at(h: Hardening, p: f64) -> f64 { curve.interpolate(p, h.strain, h.stress) }
+
+/// Plastic strain added so that `trial - modulus * dp` meets the yield stress
+/// at `p + dp`, and the slope of the hardening curve there.
+priv fn Hardening.increment(h: Hardening, p: f64, trial: f64, modulus: f64) -> (f64, f64) {
+    let from = p
+    let stress = h.yield_at(p)
+    for i in 0..h.strain.len() {
+        if h.strain[i] <= p { continue }
+        let slope = (h.stress[i] - stress) / (h.strain[i] - from)
+        if trial - modulus * (h.strain[i] - p) <= h.stress[i] {
+            return ((trial - modulus * (from - p) - stress) / (modulus + slope) + from - p, slope)
+        }
+        from = h.strain[i]
+        stress = h.stress[i]
+    }
+    ((trial - stress) / modulus, 0.0)
+}
+
+/// Memory of one point: six plastic strains (engineering shears), the cumulated
+/// plastic strain, and the strain across the thickness in plane stress.
+const MEMORY: u64 = 8
+
+/// Stress, tangent operator (`rows x rows`) and updated memory.
+struct Response { stress: Vec<f64>, tangent: Vec<f64>, memory: Vec<f64> }
+
+/// Yield is reached only above this relative overshoot, which is rounding.
+const OVERSHOOT: f64 = 1.0e-12
+
+/// Response of a point to a trial elastic strain: the total one less the thermal
+/// and plastic ones, which the caller subtracts before any rounding. With
+/// `elastic`, the tangent is the elastic one; the stress does not change.
+fn respond(z: Zone, m: Props, h: Hardening, strain: Vec<f64>, memory: Vec<f64>, elastic: bool) -> Response fails { fault.Fault } {
+    let e = m.positive("YOUN")?
+    if z.law == .Bar { return pulled(e, m.positive("SECT")?, h, strain[0], memory, elastic) }
+    let nu = m.poisson()?
+    let full: Vec<f64> = Vec.filled(6, 0.0)
+    for i in 0..strain.len() { full[i] = strain[i] }
+    if z.space.dim == 3 { return solid_return(e, nu, h, full, memory, elastic) }
+    if !z.space.is_thin() { return in_plane(solid_return(e, nu, h, full, memory, elastic)) }
+    // Plane stress: find the strain across the thickness that frees it. The
+    // stress grows with it, at a slope between those of the elastic solid.
+    full[2] = memory[7] - memory[2]
+    let steepest = e * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    let tries: u64 = 0
+    let r = solid_return(e, nu, h, full, memory, false)
+    // One correction at least: far below yield, `h` says nothing of rounding.
+    while tries == 0 || !(r.stress[2].abs() <= 1.0e-11 * h.stress[0]) {
+        if tries == 400 { fail fault.of(.Value, "PASAPAS : pas de convergence, contrainte plane non atteinte en un point de Gauss") }
+        full[2] -= r.stress[2] / if tries < 30 { r.tangent[14] } else { steepest }
+        r = solid_return(e, nu, h, full, memory, false)
+        tries += 1
+    }
+    let stress = r.stress.clone()
+    let updated = r.memory.clone()
+    updated[7] = full[2] + memory[2]
+    let d = if elastic { solid_return(e, nu, h, full, memory, true).tangent } else { r.tangent.clone() }
+    let tangent = Vec.from_fn(36) { k => d[k] - d[k / 6 * 6 + 2] * (d[12 + k % 6] / d[14]) }
+    for i in 0..6 {
+        tangent[12 + i] = 0.0
+        tangent[i * 6 + 2] = 0.0
+    }
+    stress[2] = 0.0
+    in_plane(Response { stress, tangent, memory: updated })
+}
+
+/// Keeps xx, yy, zz and xy.
+priv fn in_plane(r: Response) -> Response {
+    Response { stress: r.stress.slice(0, 4), tangent: Vec.from_fn(16) { k => r.tangent[k / 4 * 6 + k % 4] }, memory: r.memory.clone() }
+}
+
+/// A bar of the given section, in axial force.
+priv fn pulled(e: f64, section: f64, h: Hardening, strain: f64, memory: Vec<f64>, elastic: bool) -> Response {
+    let updated = memory.clone()
+    let stress = e * strain
+    let slope = e
+    if stress.abs() > h.yield_at(memory[6]) * (1.0 + OVERSHOOT) {
+        let sign = if stress < 0.0 { -1.0 } else { 1.0 }
+        let (dp, hard) = h.increment(memory[6], stress.abs(), e)
+        stress -= sign * e * dp
+        updated[0] += sign * dp
+        updated[6] += dp
+        if !elastic { slope = e * (hard / (e + hard)) }
+    }
+    Response { stress: [stress * section], tangent: [slope * section], memory: updated }
+}
+
+/// Length of a symmetric tensor whose shears are stored once.
+priv fn tensor_norm(s: Vec<f64>) -> f64 { algebra.norm([s[0], s[1], s[2], s[3], s[4], s[5], s[3], s[4], s[5]]) }
+
+/// Radial return in 3D with the tangent consistent with it.
+priv fn solid_return(e: f64, nu: f64, h: Hardening, elastic_strain: Vec<f64>, memory: Vec<f64>, elastic: bool) -> Response {
+    let g = e / (2.0 * (1.0 + nu))
+    let bulk = e / (3.0 * (1.0 - 2.0 * nu))
+    let trace = elastic_strain[0] + elastic_strain[1] + elastic_strain[2]
+    let s = Vec.from_fn(6) { i => if i < 3 { 2.0 * g * (elastic_strain[i] - trace / 3.0) } else { g * elastic_strain[i] } }
+    let size = tensor_norm(s)
+    let root: f64 = 1.5
+    let mises = root.sqrt() * size
+    let updated = memory.clone()
+    let kept = 1.0
+    let along = 0.0
+    if mises > h.yield_at(memory[6]) * (1.0 + OVERSHOOT) {
+        let (dp, hard) = h.increment(memory[6], mises, 3.0 * g)
+        let shrink = 1.0 - 3.0 * g * dp / mises
+        for i in 0..6 { updated[i] += (if i < 3 { 1.5 } else { 3.0 }) * dp * s[i] / mises }
+        updated[6] += dp
+        for i in 0..6 { s[i] *= shrink }
+        if !elastic {
+            kept = shrink
+            along = 1.0 / (1.0 + hard / (3.0 * g)) - (1.0 - shrink)
+        }
+    }
+    // Direction of flow, unchanged by the return.
+    let now = tensor_norm(s)
+    let n = s.map { x => if now > 0.0 { x / now } else { 0.0 } }
+    let tangent = Vec.from_fn(36) { k =>
+        let i = k / 6
+        let j = k % 6
+        let normal = i < 3 && j < 3
+        let same = if i != j { 0.0 } else if i < 3 { 2.0 } else { 1.0 }
+        (if normal { bulk - 2.0 / 3.0 * g * kept } else { 0.0 }) + g * kept * same - 2.0 * g * along * n[i] * n[j]
+    }
+    Response { stress: Vec.from_fn(6) { i => s[i] + if i < 3 { bulk * trace } else { 0.0 } }, tangent, memory: updated }
+}

@@ -1,0 +1,524 @@
+{
+  "schema": "gibiane-corpus/v1",
+  "units": "SI: m, Pa, N, rad",
+  "tolerance_rationale": "Bar, beam and CUB8 decks are exact at the nodes, so rtol 1e-4 only absorbs print rounding. The QUA4 bending decks carry a discretisation error bounded by (h/H)^2.",
+  "oracle_validation": "No case has been run on real Cast3M yet.",
+  "cases": [
+    {
+      "id": "bench_bar_n20",
+      "family": "bar",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_bar_n20.dgibi",
+      "sha256": "ba1986bcc5c637617167816c2c57ec435a199879ce86371cc3303eee98327129",
+      "mesh": {
+        "n": 20
+      },
+      "h": 0.1,
+      "dofs": {
+        "nodes": 21,
+        "per_node": 3,
+        "total": 63,
+        "free": 20
+      },
+      "parameters": {
+        "L": 2.0,
+        "A": 0.01,
+        "E": 210000000000.0,
+        "F": 10000.0
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        }
+      }
+    },
+    {
+      "id": "bench_bar_n100",
+      "family": "bar",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_bar_n100.dgibi",
+      "sha256": "23fbb281352504a9c8191ecf015198267c01076905e71e9c6e367e950b57b99c",
+      "mesh": {
+        "n": 100
+      },
+      "h": 0.02,
+      "dofs": {
+        "nodes": 101,
+        "per_node": 3,
+        "total": 303,
+        "free": 100
+      },
+      "parameters": {
+        "L": 2.0,
+        "A": 0.01,
+        "E": 210000000000.0,
+        "F": 10000.0
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        }
+      }
+    },
+    {
+      "id": "bench_bar_n400",
+      "family": "bar",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_bar_n400.dgibi",
+      "sha256": "ea844df7d521cdbf52ddfadc920f67e5d3beecb59d7356d7f1970c8ed67aafb2",
+      "mesh": {
+        "n": 400
+      },
+      "h": 0.005,
+      "dofs": {
+        "nodes": 401,
+        "per_node": 3,
+        "total": 1203,
+        "free": 400
+      },
+      "parameters": {
+        "L": 2.0,
+        "A": 0.01,
+        "E": 210000000000.0,
+        "F": 10000.0
+      },
+      "quantities": {
+        "RESULT_U_TIP": {
+          "value": 9.523809523809523e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(E*A)"
+        },
+        "RESULT_U_MID": {
+          "value": 4.7619047619047615e-06,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L/(2*E*A)"
+        }
+      }
+    },
+    {
+      "id": "bench_beam_n20",
+      "family": "beam",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_beam_n20.dgibi",
+      "sha256": "e59a06fc92742f6039f0c85df610f9f5f3892138dd9bef124aaa1ec849192a7e",
+      "mesh": {
+        "n": 20
+      },
+      "h": 0.1,
+      "dofs": {
+        "nodes": 21,
+        "per_node": 6,
+        "total": 126,
+        "free": 120
+      },
+      "parameters": {
+        "L": 2.0,
+        "E": 210000000000.0,
+        "I": 8e-06,
+        "F": 1000.0
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3EI)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2EI)"
+        }
+      }
+    },
+    {
+      "id": "bench_beam_n100",
+      "family": "beam",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_beam_n100.dgibi",
+      "sha256": "6017300c23794627f3a9785f217efee0779a964c5f27687dbf1adf8703ab8dc8",
+      "mesh": {
+        "n": 100
+      },
+      "h": 0.02,
+      "dofs": {
+        "nodes": 101,
+        "per_node": 6,
+        "total": 606,
+        "free": 600
+      },
+      "parameters": {
+        "L": 2.0,
+        "E": 210000000000.0,
+        "I": 8e-06,
+        "F": 1000.0
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3EI)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2EI)"
+        }
+      }
+    },
+    {
+      "id": "bench_beam_n400",
+      "family": "beam",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_beam_n400.dgibi",
+      "sha256": "c8e79a9dd5190ba1f776845a6c63c9da2c620f4644e84a435c90981635c3f6b8",
+      "mesh": {
+        "n": 400
+      },
+      "h": 0.005,
+      "dofs": {
+        "nodes": 401,
+        "per_node": 6,
+        "total": 2406,
+        "free": 2400
+      },
+      "parameters": {
+        "L": 2.0,
+        "E": 210000000000.0,
+        "I": 8e-06,
+        "F": 1000.0
+      },
+      "quantities": {
+        "RESULT_W_TIP": {
+          "value": 0.0015873015873015873,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^3/(3EI)"
+        },
+        "RESULT_THETA_TIP": {
+          "value": 0.0011904761904761906,
+          "unit": "rad",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "F*L^2/(2EI)"
+        }
+      }
+    },
+    {
+      "id": "bench_2d_bend_8x2",
+      "family": "2d_bend",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_2d_bend_8x2.dgibi",
+      "sha256": "7cd49ce135fe1b1981ef78c3c5ac2c2963e13c33697d040f8abb3fd625db96c9",
+      "mesh": {
+        "nx": 8,
+        "ny": 2
+      },
+      "h": 0.5,
+      "dofs": {
+        "nodes": 27,
+        "per_node": 2,
+        "total": 54,
+        "free": 50
+      },
+      "convergence": {
+        "quantity": "RESULT_UY_TIP",
+        "expected_order": 2.0,
+        "tolerance": 0.3
+      },
+      "parameters": {
+        "L": 4.0,
+        "H": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UY_TIP": {
+          "value": -0.0007619047619047619,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.25,
+          "formula": "-M*L^2/(2EI), M=sigma*H^2/6; rtol = (h/H)^2 = 1/4, bilinear QUA4 locking"
+        },
+        "RESULT_UX_TOP": {
+          "value": 0.00019047619047619048,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.25,
+          "formula": "sigma*L/E; rtol = (h/H)^2 = 1/4, bilinear QUA4 locking"
+        }
+      }
+    },
+    {
+      "id": "bench_2d_bend_16x4",
+      "family": "2d_bend",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_2d_bend_16x4.dgibi",
+      "sha256": "eff1d96e8d974d0faab8a198a3ef2ab995f3eb9d294c977361d66424ff86e0f6",
+      "mesh": {
+        "nx": 16,
+        "ny": 4
+      },
+      "h": 0.25,
+      "dofs": {
+        "nodes": 85,
+        "per_node": 2,
+        "total": 170,
+        "free": 164
+      },
+      "convergence": {
+        "quantity": "RESULT_UY_TIP",
+        "expected_order": 2.0,
+        "tolerance": 0.3
+      },
+      "parameters": {
+        "L": 4.0,
+        "H": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UY_TIP": {
+          "value": -0.0007619047619047619,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0625,
+          "formula": "-M*L^2/(2EI), M=sigma*H^2/6; rtol = (h/H)^2 = 1/16, bilinear QUA4 locking"
+        },
+        "RESULT_UX_TOP": {
+          "value": 0.00019047619047619048,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0625,
+          "formula": "sigma*L/E; rtol = (h/H)^2 = 1/16, bilinear QUA4 locking"
+        }
+      }
+    },
+    {
+      "id": "bench_2d_bend_32x8",
+      "family": "2d_bend",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_2d_bend_32x8.dgibi",
+      "sha256": "145badffb83108345a2bf371c7269f4940d7f32f3eefe7a3049df65d7ebded39",
+      "mesh": {
+        "nx": 32,
+        "ny": 8
+      },
+      "h": 0.125,
+      "dofs": {
+        "nodes": 297,
+        "per_node": 2,
+        "total": 594,
+        "free": 584
+      },
+      "convergence": {
+        "quantity": "RESULT_UY_TIP",
+        "expected_order": 2.0,
+        "tolerance": 0.3
+      },
+      "parameters": {
+        "L": 4.0,
+        "H": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UY_TIP": {
+          "value": -0.0007619047619047619,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.015625,
+          "formula": "-M*L^2/(2EI), M=sigma*H^2/6; rtol = (h/H)^2 = 1/64, bilinear QUA4 locking"
+        },
+        "RESULT_UX_TOP": {
+          "value": 0.00019047619047619048,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.015625,
+          "formula": "sigma*L/E; rtol = (h/H)^2 = 1/64, bilinear QUA4 locking"
+        }
+      }
+    },
+    {
+      "id": "bench_3d_cub8_2",
+      "family": "3d_cub8",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_3d_cub8_2.dgibi",
+      "sha256": "b1dd7126e3c55fdf2665fc179508aeeee011b9e6fa6cbbb63291aa2877e1cf1a",
+      "mesh": {
+        "nx": 2,
+        "ny": 2,
+        "nz": 2
+      },
+      "h": 0.5,
+      "dofs": {
+        "nodes": 27,
+        "per_node": 3,
+        "total": 81,
+        "free": 54
+      },
+      "parameters": {
+        "L": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UX_END": {
+          "value": 4.761904761904762e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E"
+        },
+        "RESULT_UY_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*b/E"
+        },
+        "RESULT_UZ_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*h/E"
+        }
+      }
+    },
+    {
+      "id": "bench_3d_cub8_4",
+      "family": "3d_cub8",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_3d_cub8_4.dgibi",
+      "sha256": "094e2c9450ddc718dd9a70a1467d1795ad231ececcfb2d8cbb7b369ad0919525",
+      "mesh": {
+        "nx": 4,
+        "ny": 4,
+        "nz": 4
+      },
+      "h": 0.25,
+      "dofs": {
+        "nodes": 125,
+        "per_node": 3,
+        "total": 375,
+        "free": 300
+      },
+      "parameters": {
+        "L": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UX_END": {
+          "value": 4.761904761904762e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E"
+        },
+        "RESULT_UY_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*b/E"
+        },
+        "RESULT_UZ_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*h/E"
+        }
+      }
+    },
+    {
+      "id": "bench_3d_cub8_6",
+      "family": "3d_cub8",
+      "kind": "analytical",
+      "file": "corpus/bench/bench_3d_cub8_6.dgibi",
+      "sha256": "05b2ecda36b1a5d2b067cd8c1a0d647530a76b31b957464e7d924fb17c8085c4",
+      "mesh": {
+        "nx": 6,
+        "ny": 6,
+        "nz": 6
+      },
+      "h": 0.16666666666666666,
+      "dofs": {
+        "nodes": 343,
+        "per_node": 3,
+        "total": 1029,
+        "free": 882
+      },
+      "parameters": {
+        "L": 1.0,
+        "E": 210000000000.0,
+        "nu": 0.3,
+        "sigma": 10000000.0
+      },
+      "quantities": {
+        "RESULT_UX_END": {
+          "value": 4.761904761904762e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "sigma*L/E"
+        },
+        "RESULT_UY_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*b/E"
+        },
+        "RESULT_UZ_END": {
+          "value": -1.4285714285714285e-05,
+          "unit": "m",
+          "atol": 1e-12,
+          "rtol": 0.0001,
+          "formula": "-nu*sigma*h/E"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,358 @@
+/// Quantities derived from fields: nodal values, equivalent and principal
+/// stresses, invariants, and the nodal forces of a pressure.
+namespace fem
+
+/// Values of `f` at the nodes of each element.
+pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
+    let zones: Vec<FieldZone> = []
+    for z in f.zones {
+        let size = z.part.shape.size()
+        // Beams give their results at both ends, which are the nodes.
+        let ends = z.part.shape == .Seg2 && z.points == 2
+        if z.place == .Nodes || ends {
+            zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data: z.data.clone(), offs: z.offs.clone() })
+            continue
+        }
+        let weights: Vec<Vec<f64>> = if z.points == 1 { Vec.filled(size, [1.0]) } else {
+            node_weights(z.part.shape) catch { algebra.Singular { .. } => fail fault.of(.Unsupported, "extrapolation aux noeuds d'un ${z.part.shape.name()}") }
+        }
+        let data: Vec<f64> = []
+        let widest = 0.0
+        for w in weights {
+            let sum = 0.0
+            for x in w { sum += x.abs() }
+            widest = std.f64.max(widest, sum)
+        }
+        for e in 0..z.part.count() {
+            for w in weights {
+                for c in 0..z.comps.len() {
+                    let sum = 0.0
+                    for p in 0..z.points { sum += w[p] * z.value(e, p, c) }
+                    data.push(sum)
+                }
+            }
+        }
+        zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data, offs: z.offs.map { x => widest * x } })
+    }
+    ElementField { zones }
+}
+
+/// Mean (or sum) at each point of the values its elements give there.
+pub fn averaged(g: mesh.Geometry, f: ElementField, sum: bool) -> NodalField fails { fault.Fault } {
+    let out = NodalField { parts: [] }
+    let counts: Vec<Vec<f64>> = []
+    let ranks: Vec<Map<u64, u64>> = []
+    let doubts: Vec<Vec<f64>> = []
+    for z in at_nodes(f)?.zones {
+        for c in 0..z.comps.len() {
+            let host = out.parts.len()
+            for i in 0..out.parts.len() {
+                if out.parts[i].comp == z.comps[c] { host = i }
+            }
+            if host == out.parts.len() {
+                out.parts.push(NodalPart { comp: z.comps[c].clone(), nodes: [], values: [] })
+                counts.push([])
+                ranks.push(Map.new())
+                doubts.push([])
+            }
+            for k in 0..z.part.conn.len() {
+                let node = g.rep(z.part.conn[k])
+                let rank = ranks[host].lookup(node) ?? out.parts[host].nodes.len()
+                if rank == out.parts[host].nodes.len() {
+                    ranks[host].insert(node, rank)
+                    out.parts[host].nodes.push(node)
+                    out.parts[host].values.push(0.0)
+                    counts[host].push(0.0)
+                    doubts[host].push(0.0)
+                }
+                out.parts[host].values[rank] += z.data[k * z.comps.len() + c]
+                counts[host][rank] += 1.0
+                doubts[host][rank] += z.off(c)
+            }
+        }
+    }
+    if !sum {
+        for i in 0..out.parts.len() {
+            for k in 0..out.parts[i].values.len() {
+                out.parts[i].values[k] /= counts[i][k]
+                doubts[i][k] /= counts[i][k]
+            }
+        }
+    }
+    let shown = out.computed()
+    for i in 0..shown.parts.len() { for k in 0..doubts[i].len() { shown.parts[i].slipped(k, shown.parts[i].slip(k) + doubts[i][k]) } }
+    shown
+}
+
+fn index_of(names: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..names.len() {
+        if names[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Zones of `f` on the elements of `model` that hold component `first`.
+fn zones_with(f: ElementField, model: Model, first: str) -> Vec<FieldZone> {
+    let out: Vec<FieldZone> = []
+    for z in model.zones {
+        for q in zones_on(f, z.part) {
+            if index_of(q.comps, first) is .Some(_) { out.push(q.clone()) }
+        }
+    }
+    out
+}
+
+/// A symmetric tensor: xx, yy, zz, xy, xz, yz.
+struct Tensor { m: Vec<f64> }
+
+/// Reads stresses, or strains whose shear components are engineering ones.
+priv fn tensor_columns(z: FieldZone) -> Option<Vec<(Option<u64>, f64)>> {
+    let turned = index_of(z.comps, "SMTT") is .Some(_) || index_of(z.comps, "EPTT") is .Some(_)
+    let stress = index_of(z.comps, "SMXX") is .Some(_) || index_of(z.comps, "SMRR") is .Some(_)
+    if !stress && index_of(z.comps, "EPXX") is .None && index_of(z.comps, "EPRR") is .None { return .None }
+    // In revolution the hoop direction stands where z does in the plane.
+    let names: Vec<str> = match (stress, turned) {
+        (true, false) => ["SMXX", "SMYY", "SMZZ", "SMXY", "SMXZ", "SMYZ"],
+        (false, false) => ["EPXX", "EPYY", "EPZZ", "GAXY", "GAXZ", "GAYZ"],
+        (true, true) => ["SMRR", "SMZZ", "SMTT", "SMRZ", "", ""],
+        (false, true) => ["EPRR", "EPZZ", "EPTT", "GARZ", "", ""],
+    }
+    let out: Vec<(Option<u64>, f64)> = []
+    for i in 0..6 { out.push((index_of(z.comps, names[i]), if stress || i < 3 { 1.0 } else { 0.5 })) }
+    .Some(out)
+}
+
+priv fn read_tensor(z: FieldZone, columns: Vec<(Option<u64>, f64)>, e: u64, p: u64) -> Tensor {
+    let m: Vec<f64> = []
+    for (column, factor) in columns { m.push(match column { .Some(c) => factor * z.value(e, p, c), .None => 0.0 }) }
+    Tensor { m }
+}
+
+/// Von Mises stress of solids (from the stress across the thickness too), and
+/// the axial stress of bars, as component `SCAL`.
+pub fn von_mises(model: Model, f: ElementField) -> ElementField fails { fault.Fault } {
+    let zones: Vec<FieldZone> = []
+    for zone in model.zones {
+        let one = Model { zones: [zone.clone()] }
+        let of_bar = zone.law == .Bar
+        if !(zone.law is .Bar | .Solid) { fail fault.of(.Unsupported, "VMIS : modele autre que massif ou BARR") }
+        let found = zones_with(f, one, zone.stress_names()[0])
+        if found.is_empty() { fail fault.of(.Type, "VMIS : contraintes absentes sur une zone du modele") }
+        let z = found[0].clone()
+        let data: Vec<f64> = []
+        let doubt = z.total_off() * 2.0
+        if of_bar {
+            let sections = zones_with(f, one, "SECT")
+            if sections.is_empty() { fail fault.of(.Value, "VMIS : SECT absent, donner aussi les caracteristiques") }
+            let column = index_of(sections[0].comps, "SECT") ?? 0
+            ElementField { zones: [sections[0].clone()] }.sure()?
+            let least = std.f64.INFINITY
+            for e in 0..z.part.count() { least = std.f64.min(least, sections[0].value(e, 0, column).abs()) }
+            doubt = z.off(0) / least + z.sizes()[0] / least * (sections[0].off(column) / least)
+            for e in 0..z.part.count() {
+                for p in 0..z.points { data.push((z.value(e, p, 0) / sections[0].value(e, 0, column)).abs()) }
+            }
+        } else {
+            let columns = tensor_columns(z) ?? []
+            for e in 0..z.part.count() {
+                for p in 0..z.points {
+                    let s = read_tensor(z, columns, e, p).m
+                    let xy = s[0] - s[1]
+                    let yz = s[1] - s[2]
+                    let zx = s[2] - s[0]
+                    data.push((0.5 * (xy * xy + yz * yz + zx * zx) + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])).sqrt())
+                }
+            }
+        }
+        zones.push(FieldZone { part: z.part.clone(), comps: ["SCAL"], points: z.points, place: z.place, data, offs: [doubt] })
+    }
+    ElementField { zones }
+}
+
+priv fn tensor_zones(model: Model, f: ElementField, op: str) -> Vec<FieldZone> fails { fault.Fault } {
+    if model.zones.is_empty() { fail fault.of(.Value, "$op : modele vide") }
+    let axis = model.zones[0].space.is_axis()
+    let out = zones_with(f, model, if axis { "SMRR" } else { "SMXX" })
+    if out.is_empty() { out = zones_with(f, model, if axis { "EPRR" } else { "EPXX" }) }
+    if out.len() != model.zones.len() { fail fault.of(.Type, "$op : contraintes ou deformations de massif attendues sur tout le modele") }
+    out
+}
+
+/// Trace, second invariant and determinant.
+pub fn invariants(model: Model, f: ElementField) -> Vec<ElementField> fails { fault.Fault } {
+    let out: Vec<ElementField> = [ElementField { zones: [] }, ElementField { zones: [] }, ElementField { zones: [] }]
+    for z in tensor_zones(model, f, "INVA")? {
+        let columns = tensor_columns(z) ?? []
+        let data: Vec<Vec<f64>> = [[], [], []]
+        for e in 0..z.part.count() {
+            for p in 0..z.points {
+                let s = read_tensor(z, columns, e, p).m
+                data[0].push(s[0] + s[1] + s[2])
+                data[1].push(s[0] * s[1] + s[1] * s[2] + s[2] * s[0] - s[3] * s[3] - s[4] * s[4] - s[5] * s[5])
+                data[2].push(s[0] * (s[1] * s[2] - s[5] * s[5]) - s[3] * (s[3] * s[2] - s[5] * s[4]) + s[4] * (s[3] * s[5] - s[1] * s[4]))
+            }
+        }
+        // The slopes of the three are 1, a stress and a product of two at most.
+        let largest = largest_of(z.sizes()) + z.total_off()
+        let slope: Vec<f64> = [1.0, 2.0 * largest, 4.0 * largest * largest]
+        for i in 0..3 { out[i].zones.push(FieldZone { part: z.part.clone(), comps: ["SCAL"], points: z.points, place: z.place, data: data[i].clone(), offs: [slope[i] * z.total_off()] }) }
+    }
+    out
+}
+
+struct Principal { values: Vec<f64>, axes: Vec<mesh.Vec3> }
+
+/// The same direction with its largest component positive: averaging the
+/// directions of neighbouring points must not cancel them.
+priv fn aligned(a: mesh.Vec3) -> mesh.Vec3 {
+    let lead = a.x
+    if a.y.abs() > lead.abs() { lead = a.y }
+    if a.z.abs() > lead.abs() { lead = a.z }
+    if lead < 0.0 { a.times(-1.0) } else { a }
+}
+
+/// Eigenvalues and a right-handed frame of unit eigenvectors. The first
+/// `sorted` (2 or 3) come largest first; with 2 the third keeps its place, along
+/// z when nothing couples z to the plane. The rotations run on the tensor
+/// divided by its largest component.
+priv fn Tensor.principal(t: Tensor, sorted: u64) -> Principal {
+    let unit = 0.0
+    for x in t.m { unit = std.f64.max(unit, x.abs()) }
+    if unit == 0.0 { unit = 1.0 }
+    let s = t.m.map { x => x / unit }
+    let found = algebra.symmetric_modes([[s[0], s[3], s[4]], [s[3], s[1], s[5]], [s[4], s[5], s[2]]])
+    let v = found.vectors
+    let order: Vec<u64> = []
+    for i in 0..sorted { order.push(i) }
+    order.sort_by { a, b => found.values[b].cmp(found.values[a]) }
+    if sorted == 2 { order.push(2) }
+    let axis = Vec.from_fn(2) { k => aligned(v3(v[0][order[k]], v[1][order[k]], v[2][order[k]])) }
+    Principal { values: order.map { i => found.values[i] * unit }, axes: [axis[0], axis[1], axis[0].cross(axis[1])] }
+}
+
+/// Principal values, largest first, and their directions. In the plane the
+/// third one stays across the thickness unless `all_sorted`.
+pub fn principal(model: Model, f: ElementField, all_sorted: bool) -> ElementField fails { fault.Fault } {
+    let zones: Vec<FieldZone> = []
+    for z in tensor_zones(model, f, "PRIN")? {
+        let columns = tensor_columns(z) ?? []
+        let sorted: u64 = if z.part.shape.dim() == 3 || all_sorted { 3 } else { 2 }
+        let off = 2.0 * z.total_off()
+        let turned = 0.0
+        let data: Vec<f64> = []
+        for e in 0..z.part.count() {
+            for p in 0..z.points {
+                let found = read_tensor(z, columns, e, p).principal(sorted)
+                // Axes turn by the error over what sets their values apart.
+                for i in 0..3 {
+                    let apart = (found.values[i] - found.values[(i + 1) % 3]).abs()
+                    if off > 0.0 { turned = std.f64.max(turned, if apart > 2.0 * off { 2.0 * off / apart } else { 2.0 }) }
+                }
+                data.append_copy(found.values)
+                for a in found.axes { data.append_copy([a.x, a.y, a.z]) }
+            }
+        }
+        let comps: Vec<str> = ["SI11", "SI22", "SI33", "COX1", "COY1", "COZ1", "COX2", "COY2", "COZ2", "COX3", "COY3", "COZ3"]
+        zones.push(FieldZone { part: z.part.clone(), comps, points: z.points, place: z.place, data, offs: Vec.from_fn(12) { i => if i < 3 { off } else { turned } } })
+    }
+    ElementField { zones }
+}
+
+/// What all components together may be off by.
+priv fn FieldZone.total_off(z: FieldZone) -> f64 {
+    let sum = 0.0
+    for x in z.offs { sum += x }
+    sum
+}
+
+/// A pressure, flux, source or temperature: one value, or one per point.
+pub enum Intensity { Uniform(algebra.Number), ByPoint(NodalField) }
+
+/// The values by point; empty for a uniform intensity.
+fn Intensity.table(p: Intensity, g: mesh.Geometry, op: str) -> Map<u64, algebra.Number> fails { fault.Fault } {
+    let values: Map<u64, algebra.Number> = Map.new()
+    if p is .ByPoint(f) {
+        if f.parts.len() != 1 { fail fault.of(.Type, "$op : CHPOINT a une seule composante attendu") }
+        for i in 0..f.parts[0].nodes.len() { values.insert(g.rep(f.parts[0].nodes[i]), f.parts[0].number(i)) }
+    }
+    values
+}
+
+/// Value at a point of the table; `None` where the CHPOINT says nothing.
+fn Intensity.at(p: Intensity, table: Map<u64, algebra.Number>, node: u64) -> Option<algebra.Number> {
+    match p { .Uniform(v) => .Some(v), .ByPoint(_) => table.lookup(node) }
+}
+
+/// Nodal forces equivalent to a pressure on `on`, edges in the plane or faces
+/// in space. A positive pressure pushes into the elements of the model.
+pub fn pressure(g: mesh.Geometry, model: Model, p: Intensity, on: mesh.Mesh) -> NodalField fails { fault.Fault } {
+    if model.zones.is_empty() { fail fault.of(.Value, "PRES : modele vide") }
+    let dim = model.zones[0].space.dim
+    let parts: Vec<mesh.Part> = []
+    for z in model.zones {
+        if z.law != .Solid || dim < 2 { fail fault.of(.Type, "PRES 'MASS' demande un modele MECANIQUE massif en dimension 2 ou 3") }
+        // The sides belong to these elements, so none can be beyond the axis.
+        let inside = rule_of(z.part.shape)
+        for e in 0..z.part.count() { check_radius(z.space, inside, node_points(g, z.part, e))? }
+        parts.push(z.part.clone())
+    }
+    let known = mesh.facets(g, parts, dim)
+    let values = p.table(g, "PRES")?
+    let nodes: Vec<u64> = []
+    let rank: Map<u64, u64> = Map.new()
+    let forces: Vec<mesh.Vec3> = []
+    // A pressure that is off pushes no axis that its side does not face.
+    let doubts: Vec<mesh.Vec3> = []
+    for part in on.parts {
+        if part.shape.dim() != dim - 1 { fail fault.of(.Type, "PRES : elements ${part.shape.name()} inutilisables comme bord en dimension $dim") }
+        let rule = load_rule(part.shape)
+        let size = part.shape.size()
+        for e in 0..part.count() {
+            let conn = part.conn.slice(e * size, (e + 1) * size)
+            let .Some(facet) = mesh.facet_of(g, known, part.shape, conn) else { fail fault.of(.Value, "PRES : un element ${part.shape.name()} n'est pas un cote du modele") }
+            if facet.twice { fail fault.of(.Value, "PRES : un element ${part.shape.name()} est a l'interieur du modele") }
+            let x = node_points(g, part, e)
+            let local: Vec<algebra.Number> = []
+            let middle = v3(0.0, 0.0, 0.0)
+            for k in 0..size {
+                middle = middle.plus(x[k].times(1.0 / size.to_f64()))
+                let node = g.rep(conn[k])
+                if !rank.contains(node) {
+                    rank.insert(node, nodes.len())
+                    nodes.push(node)
+                    forces.push(v3(0.0, 0.0, 0.0))
+                    doubts.push(v3(0.0, 0.0, 0.0))
+                }
+                local.push(p.at(values, node) ?? algebra.Number.of(0.0))
+            }
+            for q in 0..rule.points.len() {
+                let a = v3(0.0, 0.0, 0.0)
+                let b = v3(0.0, 0.0, 0.0)
+                let here = 0.0
+                let off = 0.0
+                let around = turn(model.zones[0].space, x, rule.nodes[q])
+                for k in 0..size {
+                    let n = rule.nodes[q][k]
+                    a = a.plus(x[k].times(n.d.x))
+                    b = b.plus(x[k].times(n.d.y))
+                    here += n.v * local[k].x
+                    off += n.v.abs() * local[k].gap()
+                }
+                let normal = if dim == 2 { v3(-a.y, a.x, 0.0) } else { a.cross(b) }
+                let inward = if normal.dot(facet.inside.minus(middle)) < 0.0 { -1.0 } else { 1.0 }
+                for k in 0..size {
+                    let at = rank.lookup(g.rep(conn[k])) ?? 0
+                    doubts[at] = doubts[at].plus(normal.abs().times(around * off * (rule.points[q].w * rule.nodes[q][k].v).abs()))
+                    forces[at] = forces[at].plus(normal.times(around * inward * here * rule.points[q].w * rule.nodes[q][k].v))
+                }
+            }
+        }
+    }
+    if nodes.is_empty() { fail fault.of(.Value, "PRES : support vide") }
+    let out = NodalField { parts: [] }
+    let along = model.zones[0].dofs()
+    for axis in 0..dim { out.parts.push(NodalPart { comp: along[axis].dual(), nodes: nodes.clone(), values: forces.map { v => v.axis(axis) } }) }
+    let shown = out.computed()
+    for axis in 0..dim { for i in 0..doubts.len() { shown.parts[axis].slipped(i, shown.parts[axis].slip(i) + doubts[i].axis(axis)) } }
+    shown
+}

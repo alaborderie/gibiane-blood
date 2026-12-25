@@ -1,0 +1,1372 @@
+/// Points, typed element groups and the geometric operators on them.
+namespace mesh
+
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.times(a: Vec3, k: f64) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.norm(a: Vec3) -> f64 { a.dot(a).sqrt() }
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+pub fn Vec3.abs(a: Vec3) -> Vec3 { Vec3 { x: a.x.abs(), y: a.y.abs(), z: a.z.abs() } }
+
+/// The largest component, which squares nothing.
+pub fn Vec3.most(a: Vec3) -> f64 { std.f64.max(a.x.abs(), std.f64.max(a.y.abs(), a.z.abs())) }
+
+priv fn both(a: Vec3, b: Vec3, f: fn(f64, f64) -> f64) -> Vec3 { Vec3 { x: f(a.x, b.x), y: f(a.y, b.y), z: f(a.z, b.z) } }
+
+/// What rounding leaves out of each coordinate of `a + b`.
+pub fn Vec3.slip(a: Vec3, b: Vec3) -> Vec3 { both(a, b, algebra.sum_error) }
+
+/// The same for `a * k`.
+priv fn Vec3.cut(a: Vec3, k: f64) -> Vec3 { Vec3 { x: algebra.product_error(a.x, k), y: algebra.product_error(a.y, k), z: algebra.product_error(a.z, k) } }
+
+/// How far `a x b` may be when `a` and `b` are off by `p` and `q`.
+pub fn Vec3.cross_gap(a: Vec3, p: Vec3, b: Vec3, q: Vec3) -> Vec3 {
+    let (u, v) = (a.abs(), b.abs())
+    let lost = u.crossed(v).times(4.0 * std.f64.EPSILON)
+    u.crossed(q).plus(p.crossed(v)).plus(p.crossed(q)).plus(lost)
+}
+
+/// The cross product with every term counted positive.
+priv fn Vec3.crossed(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z + a.z * b.y, y: a.z * b.x + a.x * b.z, z: a.x * b.y + a.y * b.x }
+}
+
+pub fn Vec3.axis(a: Vec3, i: u64) -> f64 {
+    match i { 0 => a.x, 1 => a.y, _ => a.z }
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Poi1, Seg2, Tri3, Qua4, Tet4, Pri6, Cub8, Seg3, Tri6, Qua8, Te10, Pr15, Cu20 }
+
+const SHAPES: [Shape; 13] = [.Poi1, .Seg2, .Tri3, .Qua4, .Tet4, .Pri6, .Cub8, .Seg3, .Tri6, .Qua8, .Te10, .Pr15, .Cu20]
+
+/// Shape from the first four characters of its name.
+pub fn Shape.parse(name: str) -> Option<Shape> {
+    if name == "TET1" { return .Some(.Te10) }
+    for s in SHAPES {
+        if s.name() == name { return .Some(s) }
+    }
+    .None
+}
+
+pub fn Shape.name(s: Shape) -> str {
+    match s {
+        .Poi1 => "POI1",
+        .Seg2 => "SEG2",
+        .Tri3 => "TRI3",
+        .Qua4 => "QUA4",
+        .Tet4 => "TET4",
+        .Pri6 => "PRI6",
+        .Cub8 => "CUB8",
+        .Seg3 => "SEG3",
+        .Tri6 => "TRI6",
+        .Qua8 => "QUA8",
+        .Te10 => "TE10",
+        .Pr15 => "PR15",
+        .Cu20 => "CU20",
+    }
+}
+
+/// The shape with the same corners and no mid-side node.
+pub fn Shape.linear(s: Shape) -> Shape {
+    match s {
+        .Seg3 => .Seg2,
+        .Tri6 => .Tri3,
+        .Qua8 => .Qua4,
+        .Te10 => .Tet4,
+        .Pr15 => .Pri6,
+        .Cu20 => .Cub8,
+        _ => s,
+    }
+}
+
+/// The shape with the same corners and one node on each side.
+pub fn Shape.quadratic(s: Shape) -> Shape {
+    match s {
+        .Seg2 => .Seg3,
+        .Tri3 => .Tri6,
+        .Qua4 => .Qua8,
+        .Tet4 => .Te10,
+        .Pri6 => .Pr15,
+        .Cub8 => .Cu20,
+        _ => s,
+    }
+}
+
+pub fn Shape.is_quadratic(s: Shape) -> bool { s.linear() != s }
+
+pub fn Shape.corners(s: Shape) -> u64 {
+    match s.linear() { .Poi1 => 1, .Seg2 => 2, .Tri3 => 3, .Qua4 | .Tet4 => 4, .Pri6 => 6, _ => 8 }
+}
+
+/// Node order of the element: each node stands midway between two corners, a
+/// corner between itself and itself. Quadratic shapes list the nodes of a face
+/// in turn around it, bottom face first.
+pub fn Shape.layout(s: Shape) -> Vec<(u64, u64)> {
+    match s {
+        .Seg3 => [(0, 0), (0, 1), (1, 1)],
+        .Tri6 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0)],
+        .Qua8 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0)],
+        .Te10 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0), (0, 3), (1, 3), (2, 3), (3, 3)],
+        .Pr15 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 0), (0, 3), (1, 4), (2, 5), (3, 3), (3, 4), (4, 4), (4, 5), (5, 5), (5, 3)],
+        .Cu20 => [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (3, 0), (0, 4), (1, 5), (2, 6), (3, 7), (4, 4), (4, 5), (5, 5), (5, 6), (6, 6), (6, 7), (7, 7), (7, 4)],
+        _ => Vec.from_fn(s.corners()) { k => (k, k) },
+    }
+}
+
+/// Local number of the node between corners `a` and `b`.
+pub fn Shape.between(s: Shape, a: u64, b: u64) -> u64 {
+    let nodes = s.layout()
+    for k in 0..nodes.len() {
+        let (i, j) = nodes[k]
+        if (i == a && j == b) || (i == b && j == a) { return k }
+    }
+    0
+}
+
+pub fn Shape.size(s: Shape) -> u64 {
+    match s {
+        .Seg3 => 3,
+        .Tri6 => 6,
+        .Qua8 => 8,
+        .Te10 => 10,
+        .Pr15 => 15,
+        .Cu20 => 20,
+        _ => s.corners(),
+    }
+}
+
+/// Topological dimension.
+pub fn Shape.dim(s: Shape) -> u64 {
+    match s.linear() { .Poi1 => 0, .Seg2 => 1, .Tri3 | .Qua4 => 2, _ => 3 }
+}
+
+/// One side of an element, seen from outside.
+pub struct Side {
+    pub shape: Shape
+    /// Local numbers of its nodes in the element.
+    pub nodes: Vec<u64>
+}
+
+/// The edges of a surface element or the faces of a volume element.
+pub fn Shape.sides(s: Shape) -> Vec<Side> {
+    let corners: Vec<Vec<u64>> = match s.linear() {
+        .Tri3 => [[0, 1], [1, 2], [2, 0]],
+        .Qua4 => [[0, 1], [1, 2], [2, 3], [3, 0]],
+        .Tet4 => [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        .Pri6 => [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]],
+        .Cub8 => [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]],
+        _ => [],
+    }
+    let out: Vec<Side> = []
+    for c in corners {
+        let plain: Shape = match c.len() { 2 => .Seg2, 3 => .Tri3, _ => .Qua4 }
+        let shape = if s.is_quadratic() { plain.quadratic() } else { plain }
+        let nodes: Vec<u64> = []
+        for (i, j) in shape.layout() { nodes.push(s.between(c[i], c[j])) }
+        out.push(Side { shape, nodes })
+    }
+    out
+}
+
+/// Elements of one shape; `conn` lists `shape.size()` points per element.
+@derive(Eq)
+pub struct Part {
+    pub shape: Shape
+    pub conn: Vec<u64>
+}
+
+pub fn Part.count(p: Part) -> u64 { p.conn.len() / p.shape.size() }
+
+pub struct Mesh {
+    pub parts: Vec<Part>
+    pub color: str
+    /// The lines around a surface built from lines, in order around it (`COTE`).
+    pub borders: Vec<Mesh>
+}
+
+pub fn empty(color: str) -> Mesh { Mesh { parts: [], color: color.clone(), borders: [] } }
+
+/// Every point ever created. Merging (`ELIM`) redirects `alias` instead of
+/// rewriting the objects that already hold a point number.
+pub struct Geometry {
+    pub coords: Vec<Vec3>
+    /// Read through `size_at`: a merged point has the density of its survivor.
+    density: Vec<f64>
+    alias: Vec<u64>
+    /// How far each coordinate of each point may be from what the script means.
+    grains: Vec<Grain>
+    /// The same for the few points that are off by more than a `Grain` can tell.
+    blurs: Map<u64, Vec3>
+    /// Where that doubt comes from, for the few points that can tell.
+    origins: Map<u64, Origin>
+    /// Tags handed out so far.
+    minted: u64 = 0
+}
+
+/// How far each coordinate of a point may be, in steps of `STEP` times that coordinate.
+/// Zero is exact. Big meshes hold one per point, hence two bytes each.
+@derive(Copy)
+struct Grain { x: u16, y: u16, z: u16 }
+
+/// A fraction of the last digit, so that rounding up adds next to nothing.
+pub const STEP: f64 = std.f64.EPSILON / 256.0
+
+pub fn Geometry.new() -> Geometry { Geometry { coords: [], density: [], alias: [], grains: [], blurs: Map.new(), origins: Map.new() } }
+
+pub fn Geometry.origin(g: Geometry, id: u64) -> Origin {
+    if g.origins.is_empty() { return Origin.none() }
+    match g.origins.lookup(g.rep(id)) { .Some(o) => o.clone(), .None => Origin.none() }
+}
+
+pub fn Geometry.set_origin(mut g: Geometry, id: u64, move o: Origin) {
+    let r = g.rep(id)
+    if o.is_empty() { let _ = g.origins.remove(r) } else { g.origins.insert(r, o) }
+}
+
+/// What the next `mint` will give, without handing it out.
+pub fn Geometry.next_tag(g: Geometry) -> u64 { own_tag(2, g.minted + 1) }
+
+/// A tag like no other of this run.
+pub fn Geometry.mint(mut g: Geometry) -> u64 {
+    g.minted += 1
+    own_tag(2, g.minted)
+}
+
+/// The origin of the sum of the points, each times its weight.
+pub fn Geometry.weighted(g: Geometry, points: Vec<(u64, f64)>) -> Origin {
+    if g.origins.is_empty() { return Origin.none() }
+    let parts: Vec<(Origin, f64)> = []
+    for (n, k) in points { parts.push((g.origin(n), k)) }
+    Origin.sum(parts)
+}
+
+/// Tags point `id`, the mean of `points` with these weights.
+priv fn Geometry.blend(mut g: Geometry, id: u64, points: Vec<(u64, f64)>) {
+    if g.origins.is_empty() { return }
+    g.set_origin(id, g.weighted(points))
+}
+
+pub fn Geometry.blur(g: Geometry, id: u64) -> Vec3 {
+    let r = g.rep(id)
+    if !g.blurs.is_empty() && g.blurs.lookup(r) is .Some(off) { return off }
+    let (at, n) = (g.coords[r].abs().times(STEP), g.grains[r])
+    Vec3 { x: n.x.to_f64() * at.x, y: n.y.to_f64() * at.y, z: n.z.to_f64() * at.z }
+}
+
+/// The same as `add`, for a point whose coordinates are off by `gap` at most.
+pub fn Geometry.add_blurred(mut g: Geometry, at: Vec3, density: f64, gap: Vec3) -> u64 {
+    let id = g.add(at, density)
+    g.doubt(id, gap)
+    id
+}
+
+/// Replaces what is known of point `id`. Nothing is too small to keep: the point may
+/// come back from far away, where its last digit was large.
+priv fn Geometry.doubt(mut g: Geometry, id: u64, gap: Vec3) {
+    // Not a number comes from zero times what is not known at all.
+    let off = Vec3 { x: if gap.x >= 0.0 { gap.x } else { std.f64.INFINITY }, y: if gap.y >= 0.0 { gap.y } else { std.f64.INFINITY }, z: if gap.z >= 0.0 { gap.z } else { std.f64.INFINITY } }
+    let at = g.coords[id]
+    if steps(off.x, at.x) is .Some(x) && steps(off.y, at.y) is .Some(y) && steps(off.z, at.z) is .Some(z) {
+        g.grains[id] = Grain { x, y, z }
+        let _ = g.blurs.remove(id)
+    } else { g.blurs.insert(id, off) }
+}
+
+/// The fewest steps of `STEP * |x|` that cover `off`, when a `Grain` can hold them.
+priv fn steps(off: f64, x: f64) -> Option<u16> {
+    if off == 0.0 { return .Some(0) }
+    let step = STEP * x.abs()
+    let count = (off / step).ceil()
+    // A coordinate near zero has no step, or one that rounds.
+    if !(count <= 65535.0 && count * step >= off) { return .None }
+    .Some(count.to_u16())
+}
+
+/// Moves a point, which is then off by `gap` at most.
+pub fn Geometry.shift(mut g: Geometry, id: u64, at: Vec3, gap: Vec3) {
+    g.coords[id] = at
+    g.doubt(id, gap)
+}
+
+/// Where point `p` is once moved by `v`, and how far that may be, `v` being off by `off`.
+pub fn Geometry.moved(g: Geometry, p: u64, v: Vec3, off: Vec3) -> (Vec3, Vec3) {
+    let at = g.at(p)
+    (at.plus(v), g.blur(p).plus(off).plus(at.slip(v)))
+}
+
+/// The point at the share `t` of the way from `a` to `b`, and how far it may be.
+priv fn Geometry.between(g: Geometry, a: u64, b: u64, t: f64) -> (Vec3, Vec3) {
+    let (p, q, left) = (g.at(a), g.at(b), 1.0 - t)
+    let at = p.times(left).plus(q.times(t))
+    let lost = p.times(left).slip(q.times(t)).plus(p.abs().times(algebra.sum_error(1.0, -t))).plus(q.minus(p).abs().times(std.f64.EPSILON))
+    let cut = p.cut(left).plus(q.cut(t))
+    (at, g.blur(a).times(left).plus(g.blur(b).times(t)).plus(lost).plus(cut))
+}
+
+pub fn Geometry.add(mut g: Geometry, at: Vec3, density: f64) -> u64 {
+    g.coords.push(at)
+    g.density.push(density)
+    g.alias.push(g.alias.len())
+    g.grains.push(Grain { x: 0, y: 0, z: 0 })
+    g.alias.len() - 1
+}
+
+/// A point saved with exactly the doubt `off`, which `add_blurred` could round up
+/// by one step.
+pub fn Geometry.add_restored(mut g: Geometry, at: Vec3, density: f64, off: Vec3) -> u64 {
+    let id = g.add(at, density)
+    if held(off.x, at.x) is .Some(x) && held(off.y, at.y) is .Some(y) && held(off.z, at.z) is .Some(z) {
+        g.grains[id] = Grain { x, y, z }
+    } else { g.doubt(id, off) }
+    id
+}
+
+/// The steps that give `off` back to the last bit.
+priv fn held(off: f64, x: f64) -> Option<u16> {
+    if off == 0.0 { return .Some(0) }
+    let step = STEP * x.abs()
+    let count = (off / step).round()
+    if !(count >= 0.0 && count <= 65535.0 && count * step == off) { return .None }
+    .Some(count.to_u16())
+}
+
+/// A new point already merged into `of`, which must be a surviving point.
+pub fn Geometry.add_alias(mut g: Geometry, of: u64) -> u64 {
+    let id = g.add(g.coords[of], g.density[of])
+    g.alias[id] = of
+    id
+}
+
+/// The surviving point `id` was merged into.
+pub fn Geometry.rep(g: Geometry, id: u64) -> u64 {
+    let i = id
+    while g.alias[i] != i { i = g.alias[i] }
+    i
+}
+
+pub fn Geometry.at(g: Geometry, id: u64) -> Vec3 { g.coords[g.rep(id)] }
+
+/// Wanted element size at a point (`DENS`).
+pub fn Geometry.size_at(g: Geometry, id: u64) -> f64 { g.density[g.rep(id)] }
+
+pub fn of_part(shape: Shape, move conn: Vec<u64>) -> Mesh { Mesh { parts: [Part { shape, conn }], color: "DEFA", borders: [] } }
+
+pub fn Mesh.count(m: Mesh) -> u64 {
+    let n: u64 = 0
+    for p in m.parts { n += p.count() }
+    n
+}
+
+/// Distinct points in order of first use.
+pub fn Mesh.nodes(m: Mesh, g: Geometry) -> Vec<u64> {
+    let seen: Set<u64> = Set.new()
+    let out: Vec<u64> = []
+    for p in m.parts {
+        for id in p.conn {
+            let r = g.rep(id)
+            if seen.insert(r) { out.push(r) }
+        }
+    }
+    out
+}
+
+/// A volume keeps the two ends of the sweeps that made it, for `FACE`. A surface
+/// has four sides or none, so two borders are always these.
+priv fn Mesh.has_ends(m: Mesh) -> bool { m.borders.len() == 2 && m.parts.all { p => p.shape.dim() == 3 } }
+
+/// The ends of a union: those of both volumes, or none when one of them has none.
+priv fn joined_ends(a: Mesh, b: Mesh) -> Vec<Mesh> {
+    if a.parts.is_empty() && b.has_ends() { return b.borders.map { q => q.clone() } }
+    if !a.has_ends() { return [] }
+    if b.parts.is_empty() { return a.borders.map { q => q.clone() } }
+    if !b.has_ends() { return [] }
+    [Mesh.join(a.borders[0].clone(), b.borders[0].clone()), Mesh.join(a.borders[1].clone(), b.borders[1].clone())]
+}
+
+/// Union: same-shape groups are joined, and a point element is kept once.
+pub fn Mesh.join(move a: Mesh, b: Mesh) -> Mesh {
+    let ends = joined_ends(a, b)
+    a.borders = []
+    // An empty mesh takes the colour of what it receives.
+    if a.parts.is_empty() { a.color = b.color.clone() }
+    for q in b.parts {
+        let host: Option<u64> = .None
+        for i in 0..a.parts.len() {
+            if a.parts[i].shape == q.shape { host = .Some(i) }
+        }
+        match host {
+            .None => a.parts.push(q.clone()),
+            .Some(i) => {
+                for id in q.conn {
+                    if q.shape != .Poi1 || !a.parts[i].conn.contains(id) { a.parts[i].conn.push(id) }
+                }
+            },
+        }
+    }
+    a.borders = move ends
+    a
+}
+
+priv fn Geometry.on_line(mut g: Geometry, a: u64, b: u64, step: Vec3, t: f64) -> u64 {
+    let (from, part) = (g.at(a), step.times(t))
+    let held = g.blur(a).times(1.0 - t).plus(g.blur(b).times(t))
+    let lost = from.slip(part).plus(g.at(b).slip(from.times(-1.0))).plus(part.abs().times(2.0 * std.f64.EPSILON))
+    let da = g.size_at(a)
+    let id = g.add_blurred(from.plus(part), da + (g.size_at(b) - da) * t, held.plus(lost))
+    g.blend(id, [(a, 1.0 - t), (b, t)])
+    id
+}
+
+/// Straight line of `n` SEG2, or SEG3 when `quadratic`, from point `a` to point `b`.
+pub fn line(mut g: Geometry, a: u64, b: u64, n: u64, quadratic: bool) -> Mesh {
+    let step = g.at(b).minus(g.at(a))
+    let conn: Vec<u64> = []
+    let previous = a
+    for i in 1..=n {
+        conn.push(previous)
+        if quadratic {
+            let t = (i.to_f64() - 0.5) / n.to_f64()
+            conn.push(g.on_line(a, b, step, t))
+        }
+        let t = i.to_f64() / n.to_f64()
+        previous = if i == n { b } else { g.on_line(a, b, step, t) }
+        conn.push(previous)
+    }
+    of_part(if quadratic { Shape.Seg3 } else { Shape.Seg2 }, move conn)
+}
+
+/// An arc of `radians` about `center`, turning from the unit vector `e1` towards
+/// `e2`, in `n` SEG2, or SEG3 whose middle point is on the arc. It runs from
+/// point `a` to point `b`, which may be `a`; the radius goes from `from` to `to`.
+pub struct Arc {
+    pub center: Vec3
+    pub e1: Vec3
+    pub e2: Vec3
+    pub from: f64
+    pub to: f64
+    pub radians: f64
+}
+
+pub fn Arc.at(c: Arc, t: f64) -> Vec3 {
+    let angle = c.radians * t
+    c.center.plus(c.e1.times(angle.cos()).plus(c.e2.times(angle.sin())).times(c.from + (c.to - c.from) * t))
+}
+
+/// Where the nodes of `n` elements along `c` go, in order, from `from` to `to`;
+/// a `closed` arc has `to` equal to `from`. `None` when the coordinates cannot
+/// hold them apart: a node is not finite, two neighbours or the two ends of an
+/// element are the same point, or so are the ends of an open arc. Coordinates
+/// are compared one by one, so that no scale underflows the difference.
+pub fn Arc.nodes(c: Arc, from: Vec3, to: Vec3, n: u64, quadratic: bool, closed: bool) -> Option<Vec<Vec3>> {
+    let step: u64 = if quadratic { 2 } else { 1 }
+    let steps = step * n
+    let out: Vec<Vec3> = [from]
+    for k in 1..steps { out.push(c.at(k.to_f64() / steps.to_f64())) }
+    out.push(to)
+    if !closed && from.same(to) { return .None }
+    for k in 0..=steps {
+        let p = out[k]
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) { return .None }
+        if k > 0 && p.same(out[k - 1]) { return .None }
+        if quadratic && k >= 2 && k % 2 == 0 && p.same(out[k - 2]) { return .None }
+    }
+    .Some(out)
+}
+
+priv fn Vec3.same(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+/// SEG2, or SEG3 when `quadratic`, on the `nodes` of an arc, from point `a` to
+/// point `b`, which hold the first and last of them. Each is off by one of `gaps`.
+pub fn arc(mut g: Geometry, nodes: Vec<Vec3>, gaps: Vec<Vec3>, a: u64, b: u64, quadratic: bool) -> Mesh {
+    let da = g.size_at(a)
+    let db = g.size_at(b)
+    let step: u64 = if quadratic { 2 } else { 1 }
+    let steps = nodes.len() - 1
+    let conn: Vec<u64> = []
+    let previous = a
+    for k in 1..=steps {
+        let t = k.to_f64() / steps.to_f64()
+        let id = if k == steps { b } else {
+            let made = g.add_blurred(nodes[k], da + (db - da) * t, gaps[k])
+            g.blend(made, [(a, 1.0 - t), (b, t)])
+            made
+        }
+        if (k - 1) % step == 0 { conn.push(previous) }
+        conn.push(id)
+        previous = id
+    }
+    of_part(if quadratic { Shape.Seg3 } else { Shape.Seg2 }, move conn)
+}
+
+/// The map `p -> x * p.x + y * p.y + z * p.z + shift`. What is not known of it moves
+/// all images by `off` at most, and by `rate` times their distance to `center`.
+pub struct Affine {
+    pub x: Vec3
+    pub y: Vec3
+    pub z: Vec3
+    pub shift: Vec3
+    center: Vec3 = ZERO
+    /// Where the doubt of the centre or of the vector comes from.
+    moved: Origin = Origin.none()
+    off: Vec3 = ZERO
+    rate: f64 = 0.0
+    slides: bool = false
+}
+
+const EX: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+const EY: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const EZ: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+pub fn Affine.at(f: Affine, p: Vec3) -> Vec3 { f.x.times(p.x).plus(f.y.times(p.y)).plus(f.z.times(p.z)).plus(f.shift) }
+
+/// The same without signs nor shift: the most that an error `v` becomes.
+pub fn Affine.spread(f: Affine, v: Vec3) -> Vec3 { f.x.abs().times(v.x).plus(f.y.abs().times(v.y)).plus(f.z.abs().times(v.z)) }
+
+/// How far the image of `p` may be when `p` is off by `gap`.
+pub fn Affine.gap(f: Affine, p: Vec3, gap: Vec3) -> Vec3 {
+    if f.slides { return gap.plus(f.off).plus(p.slip(f.shift)) }
+    let far = f.rate * p.minus(f.center).most() * 2.0
+    let sizes = f.spread(p.abs()).plus(f.spread(f.center.abs())).plus(f.center.abs())
+    f.spread(gap).plus(f.off).plus(if far > 0.0 { Vec3 { x: far, y: far, z: far } } else { ZERO }).plus(sizes.times(8.0 * std.f64.EPSILON))
+}
+
+/// The map when its centre is off by `gap` and its linear part by `rate`.
+pub fn Affine.about(move f: Affine, gap: Vec3, rate: f64) -> Affine {
+    f.off = gap.plus(f.spread(gap))
+    f.rate = rate
+    f
+}
+
+/// Moves by `v`, off by `gap`.
+pub fn translation(v: Vec3, gap: Vec3) -> Affine { Affine { x: EX, y: EY, z: EZ, shift: v, off: gap, slides: true } }
+
+/// The map whose vector is made of the doubts `o`.
+pub fn Affine.from(move f: Affine, move o: Origin) -> Affine {
+    f.moved = o
+    f
+}
+
+/// The same for the centre: the map moves images by it less its own image.
+pub fn Affine.centred(move f: Affine, o: Origin) -> Affine {
+    f.moved = Origin.sum([(o.clone(), 1.0), (o.mapped([f.x, f.y, f.z]), -1.0)])
+    f
+}
+
+/// The origin of the image of a point whose origin is `o`.
+pub fn Affine.tagged(f: Affine, o: Origin) -> Origin { Origin.sum([(o.mapped([f.x, f.y, f.z]), 1.0), (f.moved.clone(), 1.0)]) }
+
+/// A new point at the image of `id`.
+pub fn Geometry.add_image(mut g: Geometry, id: u64, f: Affine) -> u64 {
+    let from = g.at(id)
+    let made = g.add_blurred(f.at(from), g.size_at(id), f.gap(from, g.blur(id)))
+    g.set_origin(made, f.tagged(g.origin(id)))
+    made
+}
+
+/// The map with linear part `x y z` that leaves `center` in place.
+priv fn around(center: Vec3, x: Vec3, y: Vec3, z: Vec3) -> Affine {
+    let f = Affine { x, y, z, shift: ZERO, center }
+    f.shift = center.minus(f.at(center))
+    f
+}
+
+/// Multiplies by `k` along the unit vector `along` and by `across` in the
+/// directions orthogonal to it: homothety, affinity and symmetries.
+pub fn stretching(center: Vec3, along: Vec3, k: f64, across: f64) -> Affine {
+    around(center, along.stretch(EX, k, across), along.stretch(EY, k, across), along.stretch(EZ, k, across))
+}
+
+priv fn Vec3.stretch(along: Vec3, v: Vec3, k: f64, across: f64) -> Vec3 {
+    v.times(across).plus(along.times((k - across) * along.dot(v)))
+}
+
+/// Rotation about the unit vector `axis` through `center`.
+pub fn rotation(center: Vec3, axis: Vec3, cosine: f64, sine: f64) -> Affine {
+    around(center, axis.turn(EX, cosine, sine), axis.turn(EY, cosine, sine), axis.turn(EZ, cosine, sine))
+}
+
+priv fn Vec3.turn(axis: Vec3, v: Vec3, cosine: f64, sine: f64) -> Vec3 {
+    v.times(cosine).plus(axis.cross(v).times(sine)).plus(axis.times(axis.dot(v) * (1.0 - cosine)))
+}
+
+/// Images of meshes under one map; points they share stay shared.
+pub fn images(mut g: Geometry, all: Vec<Mesh>, f: Affine) -> Vec<Mesh> {
+    let known: Map<u64, u64> = Map.new()
+    all.map { m => m.image(mut g, f, mut known) }
+}
+
+priv fn Mesh.image(m: Mesh, mut g: Geometry, f: Affine, mut known: Map<u64, u64>) -> Mesh {
+    for id in m.nodes(g) {
+        if !known.contains(id) {
+            known.insert(id, g.add_image(id, f))
+        }
+    }
+    let out = m.clone()
+    for p in mut out.parts {
+        for id in mut p.conn { id = known.lookup(g.rep(id)) ?? id }
+    }
+    out.borders = []
+    for side in m.borders { out.borders.push(side.image(mut g, f, mut known)) }
+    out
+}
+
+/// How the points of a mesh move from the first to the last layer of a sweep.
+pub enum Motion {
+    /// By `v`, off by `gap`.
+    Shift { v: Vec3, gap: Vec3, from: Origin }
+    /// The centre is off by `gap`, axis and angle by `rate` in all.
+    Turn { center: Vec3, axis: Vec3, radians: f64, gap: Vec3, rate: f64, from: Origin }
+    /// Towards the matching point of another mesh laid out alike.
+    Toward(Mesh)
+}
+
+@derive(Copy)
+pub enum SweepRefusal {
+    NoExtrusion { shape: Shape }
+    /// Two consecutive layers would have a point in the same place.
+    Collapsed
+    /// The two meshes match one point with two different ones.
+    Mismatched
+}
+
+/// Where the layers of a sweep stand, as shares of the way from the source: one
+/// entry per half layer, from 0 to 1, and how far each share may be.
+pub struct Layers {
+    pub at: Vec<f64>
+    off: Vec<f64>
+}
+
+pub fn Layers.count(l: Layers) -> u64 { (l.at.len() - 1) / 2 }
+
+/// `n` layers of equal thickness.
+pub fn Layers.even(n: u64) -> Layers {
+    Layers { at: Vec.from_fn(2 * n + 1) { h => h.to_f64() / (2 * n).to_f64() }, off: Vec.filled(2 * n + 1, 0.0) }
+}
+
+/// `e^x - 1`, keeping its digits when `x` is small.
+priv fn exp_less_one(x: f64) -> f64 {
+    if x.abs() >= 0.5 { return x.exp() - 1.0 }
+    let term = x
+    let sum = x
+    for k in 2u64..=18 {
+        term *= x / k.to_f64()
+        sum += term
+    }
+    sum
+}
+
+/// Share of the way at the end of layer `k` of `n`, each one `e^s` times as
+/// thick as the one before.
+priv fn geometric(k: u64, n: u64, s: f64) -> f64 {
+    if s == 0.0 { return k.to_f64() / n.to_f64() }
+    let (far, near) = (n.to_f64() * s, k.to_f64() * s)
+    if s < 0.0 { return exp_less_one(near) / exp_less_one(far) }
+    ((k.to_f64() - n.to_f64()) * s).exp() * (exp_less_one(-near) / exp_less_one(-far))
+}
+
+/// `n` layers whose thicknesses are in geometric progression, the last one
+/// `last / first` times as thick as the first; `doubt` is what is not known of
+/// the logarithm of that ratio. `None` when two layers cannot be told apart.
+pub fn Layers.graded(n: u64, first: f64, last: f64, doubt: f64) -> Option<Layers> {
+    let steps = if n > 1 { (n - 1).to_f64() } else { 1.0 }
+    let (low, high) = (first.ln(), last.ln())
+    let s = if n > 1 { (high - low) / steps } else { 0.0 }
+    let slack = if n > 1 && (first != last || doubt > 0.0) { (doubt + 2.0 * std.f64.EPSILON * (low.abs() + high.abs())) / steps } else { 0.0 }
+    let out = Layers.even(n)
+    for k in 1..n {
+        let t = geometric(k, n, s)
+        out.at[2 * k] = t
+        let far = std.f64.max((geometric(k, n, s + slack) - t).abs(), (geometric(k, n, s - slack) - t).abs())
+        out.off[2 * k] = far + 8.0 * std.f64.EPSILON * t
+    }
+    for k in 0..n {
+        let (from, to) = (out.at[2 * k], out.at[2 * k + 2])
+        if !(to > from) { return .None }
+        out.at[2 * k + 1] = 0.5 * (from + to)
+        out.off[2 * k + 1] = 0.5 * (out.off[2 * k] + out.off[2 * k + 2])
+    }
+    .Some(out)
+}
+
+/// Points created by a sweep, by base point and half layer.
+struct Trail {
+    motion: Motion
+    /// For `Toward`: the matching point of each base point.
+    partner: Map<u64, u64>
+    halves: u64
+    layers: Layers
+    made: Map<u64, u64>
+}
+
+priv fn Trail.point(mut t: Trail, mut g: Geometry, base: u64, half: u64) -> u64 {
+    if half == 0 { return base }
+    let id = g.rep(base)
+    let key = id * (t.halves + 1) + half
+    if t.made.lookup(key) is .Some(known) { return known }
+    let from = g.at(id)
+    let ratio = t.layers.at[half]
+    let slack = t.layers.off[half]
+    let made: u64 = match t.motion {
+        .Shift { v, gap, from: by } => {
+            let part = v.times(ratio)
+            let (at, off) = g.moved(id, part, gap.times(ratio))
+            if half != t.halves { off = off.plus(part.abs().times(std.f64.EPSILON)).plus(v.abs().times(slack)) }
+            let made = g.add_blurred(at, g.size_at(id), off)
+            g.set_origin(made, Origin.sum([(g.origin(id), 1.0), (by.clone(), ratio)]))
+            made
+        },
+        .Turn { center, axis, radians, gap, rate, from: about } => {
+            let angle = radians * ratio
+            let f = rotation(center, axis, angle.cos(), angle.sin()).about(gap, rate + radians.abs() * slack).centred(about.clone())
+            g.add_image(id, f)
+        },
+        .Toward(_) => {
+            let end = t.partner.lookup(id) ?? id
+            if half == t.halves { end } else {
+                let (at, off) = g.between(id, end, ratio)
+                let made = g.add_blurred(at, g.size_at(id) * (1.0 - ratio) + g.size_at(end) * ratio, off.plus(g.at(end).minus(from).abs().times(slack)))
+                g.blend(made, [(id, 1.0 - ratio), (end, ratio)])
+                made
+            }
+        },
+    }
+    t.made.insert(key, made)
+    made
+}
+
+/// Where `Trail.point` will put half layer `half` of `base`, adding nothing.
+priv fn Trail.place(t: Trail, g: Geometry, base: u64, half: u64) -> Vec3 {
+    let id = g.rep(base)
+    let from = g.at(id)
+    if half == 0 { return from }
+    let ratio = t.layers.at[half]
+    match t.motion {
+        .Shift { v, gap: _ } => from.plus(v.times(ratio)),
+        .Turn { center, axis, radians, gap: _, rate: _ } => {
+            let angle = radians * ratio
+            rotation(center, axis, angle.cos(), angle.sin()).at(from)
+        },
+        .Toward(_) => {
+            let end = t.partner.lookup(id) ?? id
+            if half == t.halves { g.at(end) } else { g.between(id, end, ratio).0 }
+        },
+    }
+}
+
+/// The pairs of nodes next to each other along the sides of a swept element.
+priv fn neighbours(shape: Shape) -> Vec<(u64, u64)> {
+    if shape.is_quadratic() {
+        let out: Vec<(u64, u64)> = []
+        let layout = shape.layout()
+        for k in 0..layout.len() {
+            let (i, j) = layout[k]
+            if i != j {
+                out.push((shape.between(i, i), k))
+                out.push((k, shape.between(j, j)))
+            }
+        }
+        return out
+    }
+    if shape == .Seg2 { return [(0, 1)] }
+    shape.sides().map { side => (side.nodes[0], side.nodes[1]) }
+}
+
+/// False when a layer would close a side that is open in the source, as between
+/// two lines that run opposite ways.
+priv fn Trail.keeps_sides(t: Trail, g: Geometry, m: Mesh, step: u64) -> bool {
+    for p in m.parts {
+        let size = p.shape.size()
+        let pairs = neighbours(p.shape)
+        for e in 0..p.count() {
+            for (i, j) in pairs {
+                let (a, b) = (p.conn[e * size + i], p.conn[e * size + j])
+                if g.at(a).same(g.at(b)) { continue }
+                for k in 1..=(t.halves / step) {
+                    if t.place(g, a, k * step).same(t.place(g, b, k * step)) { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// False when some point would not move from a layer to the next. A point that
+/// two matching lines or surfaces share stays where it is, but not all of them;
+/// two points that only have the same coordinates make collapsed elements.
+priv fn Trail.moves(t: Trail, g: Geometry, m: Mesh, step: u64) -> bool {
+    let towards = t.motion is .Toward(_)
+    let moved = false
+    for id in m.nodes(g) {
+        if towards {
+            let end = t.partner.lookup(id) ?? id
+            if end == id { continue }
+            // Rounding in between must not hide that the two ends are alike.
+            if g.at(id).same(g.at(end)) { return false }
+        }
+        moved = true
+        let before = g.at(id)
+        for k in 1..=(t.halves / step) {
+            let here = t.place(g, id, k * step)
+            if here.same(before) { return false }
+            before = here
+        }
+    }
+    moved
+}
+
+/// One element made by a sweep: for each corner, the base corner and the end (0 or 1) of the layer.
+struct Swept { shape: Shape, corners: Vec<(u64, u64)> }
+
+priv fn swept(shape: Shape, triangles: bool) -> Vec<Swept> fails { SweepRefusal } {
+    let flat: Vec<Swept> = match shape.linear() {
+        .Poi1 => [Swept { shape: .Seg2, corners: [(0, 0), (0, 1)] }],
+        .Seg2 => if triangles {
+            [Swept { shape: .Tri3, corners: [(0, 0), (1, 0), (1, 1)] }, Swept { shape: .Tri3, corners: [(0, 0), (1, 1), (0, 1)] }]
+        } else {
+            [Swept { shape: .Qua4, corners: [(0, 0), (1, 0), (1, 1), (0, 1)] }]
+        },
+        .Tri3 | .Qua4 => {
+            let corners: Vec<(u64, u64)> = []
+            for end in 0..2 { for k in 0..shape.corners() { corners.push((k, end)) } }
+            [Swept { shape: if shape.linear() == .Tri3 { Shape.Pri6 } else { Shape.Cub8 }, corners }]
+        },
+        _ => fail .NoExtrusion { shape },
+    }
+    flat
+}
+
+/// What `sweep` builds where the source leaves a choice.
+@derive(Copy)
+pub struct Wanted { triangles: bool, quadratic: bool }
+
+/// Moves `m` along `motion` through `layers`: points give lines, lines give
+/// surfaces (triangles on request) and surfaces give volumes. Quadratic
+/// elements give quadratic ones, and points do on request.
+pub fn sweep(mut g: Geometry, m: Mesh, motion: Motion, move layers: Layers, wanted: Wanted) -> Mesh fails { SweepRefusal } {
+    let n = layers.count()
+    let trail = Trail { motion: motion.clone(), partner: Map.new(), halves: 2 * n, layers: move layers, made: Map.new() }
+    if motion is .Toward(other) {
+        for k in 0..m.parts.len() {
+            for i in 0..m.parts[k].conn.len() {
+                let (from, to) = (g.rep(m.parts[k].conn[i]), g.rep(other.parts[k].conn[i]))
+                // One point cannot be swept to two: which one would depend on the order.
+                if trail.partner.lookup(from) is .Some(known) && known != to { fail .Mismatched }
+                trail.partner.insert(from, to)
+            }
+        }
+    }
+    // A shape that cannot be swept is said before anything about the layers.
+    let curved_somewhere = false
+    for p in m.parts {
+        let _ = swept(p.shape, wanted.triangles)?
+        if p.shape.is_quadratic() || (wanted.quadratic && p.shape == .Poi1) { curved_somewhere = true }
+    }
+    // Both look at every layer before a point is added.
+    let step: u64 = if curved_somewhere { 1 } else { 2 }
+    if !trail.moves(g, m, step) || !trail.keeps_sides(g, m, step) { fail .Collapsed }
+    let out = empty(m.color)
+    for layer in 0..n {
+        for p in m.parts {
+            let size = p.shape.size()
+            let curved = p.shape.is_quadratic() || (wanted.quadratic && p.shape == .Poi1)
+            for kind in swept(p.shape, wanted.triangles)? {
+                let made = if curved { kind.shape.quadratic() } else { kind.shape }
+                let nodes = made.layout()
+                let conn: Vec<u64> = []
+                for e in 0..p.count() {
+                    for (i, j) in nodes {
+                        let (a, low) = kind.corners[i]
+                        let (b, high) = kind.corners[j]
+                        // Midway along a side, a diagonal or the thickness alike.
+                        conn.push(trail.point(mut g, p.conn[e * size + p.shape.between(a, b)], 2 * layer + low + high))
+                    }
+                }
+                out = Mesh.join(move out, of_part(made, move conn))
+            }
+        }
+    }
+    let lines = m.parts.len() == 1 && m.parts[0].shape.dim() == 1
+    if lines { out.borders = swept_borders(mut g, m.parts[0], mut trail, n) }
+    if !m.parts.is_empty() && (m.parts.all { p => p.shape.dim() == 2 }) { out.borders = swept_ends(mut g, m, mut trail, n) }
+    out
+}
+
+/// Points left by a sweep from one line to another, and whether it was refused.
+priv fn points_after(far: f64, rise: f64) -> (u64, bool) {
+    let g = Geometry.new()
+    for p in [Vec3 { x: 0.0, y: far, z: 0.0 }, Vec3 { x: 1.0, y: far, z: 0.0 }, Vec3 { x: 0.0, y: far + rise, z: 0.0 }, Vec3 { x: 1.0, y: far + 1.0, z: 0.0 }] {
+        let _ = g.add(p, 0.0)
+    }
+    let toward = Motion.Toward(of_part(.Seg2, [2, 3]))
+    let refused = try {
+        let _ = sweep(mut g, of_part(.Seg2, [0, 1]), toward, Layers.even(3), Wanted { triangles: false, quadratic: false })?
+        false
+    } catch { _ => true }
+    (g.coords.len(), refused)
+}
+
+test "a refused sweep adds no point" {
+    // The first pair of points moves, the second one does not: nothing is made.
+    assert points_after(1.0e14, 0.001) == (4, true)
+    assert points_after(1.0, 0.5) == (8, false)
+}
+
+/// The two ends of a volume swept from a surface: the surface and its final position.
+priv fn swept_ends(mut g: Geometry, m: Mesh, mut trail: Trail, n: u64) -> Vec<Mesh> {
+    let base = empty(m.color)
+    let top = empty(m.color)
+    for p in m.parts {
+        let conn: Vec<u64> = []
+        for id in p.conn { conn.push(trail.point(mut g, id, 2 * n)) }
+        base.parts.push(p.clone())
+        top.parts.push(Part { shape: p.shape, conn })
+    }
+    [move base, move top]
+}
+
+/// The four sides of a surface swept from a line: the line, the path of its
+/// last point, its final position and the path of its first point back.
+priv fn swept_borders(mut g: Geometry, p: Part, mut trail: Trail, n: u64) -> Vec<Mesh> {
+    let top: Vec<u64> = []
+    for id in p.conn { top.push(trail.point(mut g, id, 2 * n)) }
+    top.reverse()
+    let paths: Vec<Vec<u64>> = []
+    for end in [p.conn[p.conn.len() - 1], p.conn[0]] {
+        let path: Vec<u64> = []
+        for layer in 0..n {
+            path.push(trail.point(mut g, end, 2 * layer))
+            if p.shape == .Seg3 { path.push(trail.point(mut g, end, 2 * layer + 1)) }
+            path.push(trail.point(mut g, end, 2 * layer + 2))
+        }
+        paths.push(path)
+    }
+    paths[1].reverse()
+    [of_part(p.shape, p.conn.clone()), of_part(p.shape, paths[0].clone()), of_part(p.shape, move top), of_part(p.shape, paths[1].clone())]
+}
+
+/// Merges points of `m` closer than `tol`; the oldest point of each cluster survives.
+pub fn merge(mut g: Geometry, m: Mesh, tol: f64) {
+    let ids = m.nodes(g)
+    ids.sort_by { a, b => g.coords[a].x.cmp(g.coords[b].x) }
+    for i in 0..ids.len() {
+        let p = g.coords[ids[i]]
+        for j in (i + 1)..ids.len() {
+            let q = g.coords[ids[j]]
+            if q.x - p.x > tol { break }
+            let a = g.rep(ids[i])
+            let b = g.rep(ids[j])
+            if a != b && q.minus(p).norm() <= tol { g.alias[std.num.max(a, b)] = std.num.min(a, b) }
+        }
+    }
+}
+
+/// Makes point `drop` the same point as `keep`.
+pub fn fuse(mut g: Geometry, keep: u64, drop: u64) {
+    let a = g.rep(keep)
+    let b = g.rep(drop)
+    if a != b { g.alias[b] = a }
+}
+
+/// Merges each point of `other` into the nearest point of `m` closer than `tol`.
+/// Two points of `m` are never merged, nor two points of `other` that have no
+/// neighbour in `m`.
+pub fn merge_between(mut g: Geometry, m: Mesh, other: Mesh, tol: f64) {
+    let ids = m.nodes(g)
+    ids.sort_by { a, b => g.coords[a].x.cmp(g.coords[b].x) }
+    let kept: Set<u64> = Set.new()
+    for id in ids { let _ = kept.insert(id) }
+    let moving = other.nodes(g)
+    moving.sort_by { a, b => g.coords[a].x.cmp(g.coords[b].x) }
+    let start: u64 = 0
+    for id in moving {
+        if kept.contains(id) { continue }
+        let p = g.coords[id]
+        while start < ids.len() && p.x - g.coords[ids[start]].x > tol { start += 1 }
+        let best: Option<u64> = .None
+        let distance = tol
+        for i in start..ids.len() {
+            let q = g.coords[ids[i]]
+            if q.x - p.x > tol { break }
+            let d = q.minus(p).norm()
+            if d <= distance {
+                best = .Some(ids[i])
+                distance = d
+            }
+        }
+        if best is .Some(keep) { fuse(mut g, keep, id) }
+    }
+}
+
+/// Elements of `m` whose points are all (`strict`) or at least partly in `chosen`.
+pub fn touching(g: Geometry, m: Mesh, chosen: Vec<u64>, strict: bool) -> Mesh {
+    let wanted: Set<u64> = Set.new()
+    for id in chosen { let _ = wanted.insert(g.rep(id)) }
+    let out = empty(m.color)
+    for p in m.parts {
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        for e in 0..p.count() {
+            let hits: u64 = 0
+            for k in 0..size {
+                if wanted.contains(g.rep(p.conn[e * size + k])) { hits += 1 }
+            }
+            if hits == size || (!strict && hits > 0) {
+                for k in 0..size { conn.push(p.conn[e * size + k]) }
+            }
+        }
+        if !conn.is_empty() { out.parts.push(Part { shape: p.shape, conn }) }
+    }
+    out
+}
+
+/// The `index`-th element (from 0) as a one-element mesh.
+pub fn element(m: Mesh, index: u64) -> Option<Mesh> {
+    let left = index
+    for p in m.parts {
+        if left < p.count() {
+            let size = p.shape.size()
+            return .Some(Mesh { parts: [Part { shape: p.shape, conn: p.conn.slice(left * size, (left + 1) * size) }], color: m.color.clone(), borders: [] })
+        }
+        left -= p.count()
+    }
+    .None
+}
+
+/// Cuts every QUA4 into two TRI3 and keeps the rest.
+pub fn split_quads(m: Mesh) -> Mesh {
+    let out = empty(m.color)
+    for p in m.parts {
+        if p.shape == .Qua4 {
+            let conn: Vec<u64> = []
+            for e in 0..p.count() {
+                for k in [0u64, 1, 2, 0, 2, 3] { conn.push(p.conn[4 * e + k]) }
+            }
+            out = Mesh.join(move out, of_part(.Tri3, move conn))
+        } else {
+            out = Mesh.join(move out, Mesh { parts: [p.clone()], color: "DEFA", borders: [] })
+        }
+    }
+    out
+}
+
+/// Elements as text, equal when shape and points are, whatever the order.
+pub fn signature(g: Geometry, shape: Shape, ids: Vec<u64>) -> str {
+    let reps = ids.map { id => g.rep(id) }
+    reps.sort()
+    let out = shape.name()
+    for id in reps { out.push(" $id") }
+    out
+}
+
+/// Elements of both meshes (`shared`), or of exactly one of them.
+pub fn compare(g: Geometry, a: Mesh, b: Mesh, shared: bool) -> Mesh {
+    let out = empty(a.color)
+    let sides: Vec<Mesh> = [a.clone(), b.clone()]
+    let known: Vec<Set<str>> = [Set.new(), Set.new()]
+    for k in 0..2 {
+        for p in sides[k].parts {
+            let size = p.shape.size()
+            for e in 0..p.count() { let _ = known[k].insert(signature(g, p.shape, p.conn.slice(e * size, (e + 1) * size))) }
+        }
+    }
+    for k in 0..(if shared { 1u64 } else { 2u64 }) {
+        for p in sides[k].parts {
+            let size = p.shape.size()
+            let conn: Vec<u64> = []
+            for e in 0..p.count() {
+                let ids = p.conn.slice(e * size, (e + 1) * size)
+                if known[1 - k].contains(signature(g, p.shape, ids)) == shared { conn.append_copy(ids) }
+            }
+            if !conn.is_empty() { out = Mesh.join(move out, of_part(p.shape, move conn)) }
+        }
+    }
+    out
+}
+
+/// Sides of the elements of dimension `dim`, by signature, with the element
+/// they belong to; `twice` marks those between two elements.
+pub struct Facet {
+    pub shape: Shape
+    pub conn: Vec<u64>
+    /// Mean of the corners of the element.
+    pub inside: Vec3
+    pub twice: bool
+}
+
+pub fn facets(g: Geometry, parts: Vec<Part>, dim: u64) -> Map<str, Facet> {
+    let out: Map<str, Facet> = Map.new()
+    for p in parts {
+        if p.shape.dim() != dim { continue }
+        let size = p.shape.size()
+        let sides = p.shape.sides()
+        for e in 0..p.count() {
+            let inside = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            for k in 0..size { inside = inside.plus(g.at(p.conn[e * size + k]).times(1.0 / size.to_f64())) }
+            for side in sides {
+                let conn = side.nodes.map { k => p.conn[e * size + k] }
+                let key = signature(g, side.shape, conn)
+                let twice = out.contains(key)
+                out.insert(key, Facet { shape: side.shape, conn, inside, twice })
+            }
+        }
+    }
+    out
+}
+
+pub fn facet_of(g: Geometry, known: Map<str, Facet>, shape: Shape, conn: Vec<u64>) -> Option<Facet> { known.lookup(signature(g, shape, conn)) }
+
+/// The sides that belong to a single element of dimension `dim`; lines are put
+/// end to end. The first direction met is kept along each closed line.
+pub fn boundary(g: Geometry, m: Mesh, dim: u64) -> Mesh {
+    let out = empty(m.color)
+    let edges: Vec<Vec<u64>> = []
+    for f in facets(g, m.parts, dim).values() {
+        if f.twice { continue }
+        if dim == 2 { edges.push(f.conn.clone()) } else { out = Mesh.join(move out, of_part(f.shape, f.conn.clone())) }
+    }
+    for run in runs(g, edges) {
+        for e in run { out = Mesh.join(move out, of_part(if e.len() == 3 { Shape.Seg3 } else { Shape.Seg2 }, e.clone())) }
+    }
+    out
+}
+
+/// Line elements put end to end, turned round where needed.
+pub fn runs(g: Geometry, edges: Vec<Vec<u64>>) -> Vec<Vec<Vec<u64>>> {
+    let near: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..edges.len() {
+        for id in [edges[i][0], edges[i][edges[i].len() - 1]] {
+            let at = g.rep(id)
+            let list = near.lookup(at) ?? []
+            list.push(i)
+            near.insert(at, list)
+        }
+    }
+    let used: Vec<bool> = Vec.filled(edges.len(), false)
+    let out: Vec<Vec<Vec<u64>>> = []
+    for first in 0..edges.len() {
+        if used[first] { continue }
+        let run: Vec<Vec<u64>> = []
+        let next: Option<u64> = .Some(first)
+        let at = g.rep(edges[first][0])
+        while next is .Some(i) {
+            used[i] = true
+            let e = edges[i].clone()
+            if g.rep(e[0]) != at { e.reverse() }
+            at = g.rep(e[e.len() - 1])
+            run.push(e)
+            next = .None
+            for k in near.lookup(at) ?? [] {
+                if !used[k] && next is .None { next = .Some(k) }
+            }
+        }
+        out.push(run)
+    }
+    out
+}
+
+/// `m` with every line and surface element turned over. Line elements are also
+/// listed last to first, so that a chain is run from its other end. A surface
+/// element keeps its first point. Points are left as they are.
+pub fn inverted(m: Mesh) -> Mesh {
+    let out = empty(m.color)
+    // The groups of a line mesh are walked backwards too.
+    let lines = m.parts.all { p => p.shape.dim() == 1 }
+    for k in 0..m.parts.len() {
+        let p = m.parts[if lines { m.parts.len() - 1 - k } else { k }].clone()
+        let size = p.shape.size()
+        let corners = p.shape.corners()
+        let line = p.shape.dim() == 1
+        let nodes = p.shape.layout()
+        let conn: Vec<u64> = []
+        for n in 0..p.count() {
+            let e = if line { p.count() - 1 - n } else { n }
+            for (i, j) in nodes {
+                let a = if line { 1 - i } else { (corners - i) % corners }
+                let b = if line { 1 - j } else { (corners - j) % corners }
+                let from = if p.shape.dim() == 0 { i } else { p.shape.between(a, b) }
+                conn.push(p.conn[e * size + from])
+            }
+        }
+        out.parts.push(Part { shape: p.shape, conn })
+    }
+    out
+}
+
+/// Line elements of `m`, or `None` when it holds anything else.
+pub fn segments(m: Mesh) -> Option<Vec<Vec<u64>>> {
+    let out: Vec<Vec<u64>> = []
+    for p in m.parts {
+        if p.shape.dim() != 1 { return .None }
+        let size = p.shape.size()
+        for e in 0..p.count() { out.push(p.conn.slice(e * size, (e + 1) * size)) }
+    }
+    .Some(out)
+}
+
+/// Mid-side points by pair of corners, so that neighbours share them.
+pub struct Middles { known: Map<str, u64> }
+
+pub fn Middles.new() -> Middles { Middles { known: Map.new() } }
+
+pub fn Middles.learn(mut m: Middles, g: Geometry, a: u64, b: u64, middle: u64) { m.known.insert(signature(g, .Seg2, [a, b]), middle) }
+
+priv fn Middles.find(mut m: Middles, mut g: Geometry, a: u64, b: u64) -> u64 {
+    let key = signature(g, .Seg2, [a, b])
+    if m.known.lookup(key) is .Some(id) { return id }
+    let (p, q) = (g.at(a), g.at(b))
+    let off = g.blur(a).plus(g.blur(b)).plus(p.slip(q)).times(0.5)
+    let id = g.add_blurred(p.plus(q).times(0.5), 0.5 * (g.size_at(a) + g.size_at(b)), off)
+    g.blend(id, [(a, 0.5), (b, 0.5)])
+    m.known.insert(key, id)
+    id
+}
+
+/// Adds a node on every side of the linear elements.
+pub fn enrich(mut g: Geometry, m: Mesh, mut middles: Middles) -> Mesh {
+    let out = empty(m.color)
+    for p in m.parts {
+        let made = p.shape.quadratic()
+        let size = p.shape.size()
+        let conn: Vec<u64> = []
+        if made == p.shape { conn = p.conn.clone() } else {
+            let nodes = made.layout()
+            for e in 0..p.count() {
+                for (i, j) in nodes {
+                    let a = p.conn[e * size + i]
+                    conn.push(if i == j { a } else { middles.find(mut g, a, p.conn[e * size + j]) })
+                }
+            }
+        }
+        out = Mesh.join(move out, of_part(made, move conn))
+    }
+    out
+}
+
+/// Keeps the corners of every element.
+pub fn linearised(m: Mesh) -> Mesh {
+    let out = empty(m.color)
+    for p in m.parts {
+        let size = p.shape.size()
+        let ranks: Vec<u64> = []
+        for c in 0..p.shape.corners() { ranks.push(p.shape.between(c, c)) }
+        let conn: Vec<u64> = []
+        for e in 0..p.count() { for k in ranks { conn.push(p.conn[e * size + k]) } }
+        out = Mesh.join(move out, of_part(p.shape.linear(), move conn))
+    }
+    out
+}
+
+/// Points along a chain of SEG2 or of SEG3, from one end to the other.
+priv fn chain(g: Geometry, m: Mesh) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let .Some(all) = segments(m) else { return .None }
+    for e in all {
+        if e.len() != all[0].len() { return .None }
+        let a = g.rep(e[0])
+        if out.is_empty() { out.push(a) }
+        if out[out.len() - 1] != a { return .None }
+        for k in 1..e.len() { out.push(g.rep(e[k])) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+@derive(Copy)
+pub enum BadContour { NotALine, Open, Unequal, TooBig }
+
+pub const MAX_ELEMENTS: u64 = 5_000_000
+
+/// Structured surface inside four lines that follow one another around it.
+/// Opposite sides need the same number of elements. SEG3 sides give quadratic
+/// elements.
+pub fn quadrangle(mut g: Geometry, sides: Vec<Mesh>, triangles: bool) -> Mesh fails { BadContour } {
+    let runs: Vec<Vec<u64>> = []
+    for side in sides {
+        let .Some(run) = chain(g, side) else { fail .NotALine }
+        if side.parts[0].shape != sides[0].parts[0].shape { fail .NotALine }
+        runs.push(run)
+    }
+    let shape = sides[0].parts[0].shape
+    let stride = shape.size() - 1
+    // A side may be given backwards; the first is turned if only its start meets the second.
+    let first_end = runs[0][runs[0].len() - 1]
+    if first_end != runs[1][0] && first_end != runs[1][runs[1].len() - 1] { runs[0].reverse() }
+    for k in 1..4 {
+        let corner = runs[k - 1][runs[k - 1].len() - 1]
+        if runs[k][0] != corner { runs[k].reverse() }
+        if runs[k][0] != corner { fail .Open }
+    }
+    if runs[3][runs[3].len() - 1] != runs[0][0] { fail .Open }
+    if runs[0].len() != runs[2].len() || runs[1].len() != runs[3].len() { fail .Unequal }
+    let n = runs[0].len() - 1
+    let m = runs[1].len() - 1
+    if (n / stride) * (m / stride) > MAX_ELEMENTS { fail .TooBig }
+    let c00 = g.at(runs[0][0])
+    let c10 = g.at(runs[1][0])
+    let c11 = g.at(runs[2][0])
+    let c01 = g.at(runs[3][0])
+    let corners = runs.map { run => run[0] }
+    let grid: Vec<u64> = []
+    for j in 0..=m {
+        for i in 0..=n {
+            // The centre of a quadratic quadrangle is a node only once cut in two.
+            let unused = stride == 2 && !triangles && i % 2 == 1 && j % 2 == 1
+            let id: u64 = if unused { 0 } else if j == 0 { runs[0][i] } else if j == m { runs[2][n - i] } else if i == 0 { runs[3][m - j] } else if i == n { runs[1][j] } else {
+                // Coons patch: blend of opposite sides minus the bilinear corners.
+                let u = i.to_f64() / n.to_f64()
+                let v = j.to_f64() / m.to_f64()
+                let along = g.at(runs[0][i]).times(1.0 - v).plus(g.at(runs[2][n - i]).times(v))
+                let across = g.at(runs[3][m - j]).times(1.0 - u).plus(g.at(runs[1][j]).times(u))
+                let low = c00.times((1.0 - u) * (1.0 - v)).plus(c10.times(u * (1.0 - v)))
+                let high = c01.times((1.0 - u) * v).plus(c11.times(u * v))
+                let lost = c00.abs().plus(c10.abs()).plus(c01.abs()).plus(c11.abs()).times(8.0 * std.f64.EPSILON)
+                let gap = g.blur(runs[0][i]).times(1.0 - v).plus(g.blur(runs[2][n - i]).times(v)).plus(g.blur(runs[3][m - j]).times(1.0 - u)).plus(g.blur(runs[1][j]).times(u))
+                let ends = g.blur(corners[0]).times((1.0 - u) * (1.0 - v)).plus(g.blur(corners[1]).times(u * (1.0 - v))).plus(g.blur(corners[3]).times((1.0 - u) * v)).plus(g.blur(corners[2]).times(u * v))
+                let made = g.add_blurred(along.plus(across).minus(low).minus(high), 0.0, gap.plus(ends).plus(lost))
+                g.blend(made, [(runs[0][i], 1.0 - v), (runs[2][n - i], v), (runs[3][m - j], 1.0 - u), (runs[1][j], u), (corners[0], -(1.0 - u) * (1.0 - v)), (corners[1], -u * (1.0 - v)), (corners[3], -(1.0 - u) * v), (corners[2], -u * v)])
+                made
+            }
+            grid.push(id)
+        }
+    }
+    // Corners of the pieces of one cell, in steps of `stride`.
+    let pieces: Vec<Vec<(u64, u64)>> = if triangles { [[(0, 0), (1, 0), (1, 1)], [(0, 0), (1, 1), (0, 1)]] } else { [[(0, 0), (1, 0), (1, 1), (0, 1)]] }
+    let plain = if triangles { Shape.Tri3 } else { Shape.Qua4 }
+    let made = if stride == 2 { plain.quadratic() } else { plain }
+    let nodes = made.layout()
+    let conn: Vec<u64> = []
+    for j in 0..(m / stride) {
+        for i in 0..(n / stride) {
+            for piece in pieces {
+                for (a, b) in nodes {
+                    let (ia, ja) = piece[a]
+                    let (ib, jb) = piece[b]
+                    let column = i * stride + (ia + ib) * stride / 2
+                    let row = j * stride + (ja + jb) * stride / 2
+                    conn.push(grid[row * (n + 1) + column])
+                }
+            }
+        }
+    }
+    let out = of_part(made, move conn)
+    for run in runs {
+        let line: Vec<u64> = []
+        for e in 0..((run.len() - 1) / stride) { for k in 0..=stride { line.push(run[e * stride + k]) } }
+        out.borders.push(of_part(shape, move line))
+    }
+    out
+}

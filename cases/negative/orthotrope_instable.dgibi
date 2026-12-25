@@ -1,0 +1,7 @@
+* Des coefficients de Poisson qui donneraient une energie negative.
+* ERREUR VALEUR 6
+OPTI DIME 2 ELEM QUA4 MODE PLAN DEFO ;
+S = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.) ;
+MO = MODE S MECANIQUE ELASTIQUE ORTHOTROPE ;
+K = RIGI MO (MATE MO DIRECTION (1. 0.) PARALLELE YG1 1. YG2 1. YG3 1. NU12 0.6 NU13 0.6 NU23 0.6 G12 1.) ;
+FIN ;

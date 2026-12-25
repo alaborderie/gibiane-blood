@@ -1,0 +1,6 @@
+* gibiane-blood --data-dir tests/data/lire tests/data/lire/essai.dgibi
+T = LIRE 'CSV' 'grille.csv';
+MESS (DIME T) (DIME (T . 1)) (EXTR (T . 3) 2);
+U = LIRE 'CSV' 'entete.csv' 'DEBU' 3 'FIN' 5 'SEPA' ',';
+MESS (DIME U) (EXTR (U . 1) 2) (EXTR (U . 2) 1);
+FIN;

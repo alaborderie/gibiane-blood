@@ -1,0 +1,301 @@
+/// Sparse-in, banded-inside direct solver: symmetric scaling, reverse
+/// Cuthill-McKee ordering, LU with partial pivoting.
+namespace algebra
+
+@derive(Copy)
+pub struct Entry {
+    pub row: u64
+    pub col: u64
+    pub value: f64
+}
+
+/// Euclidean length. Squares are taken relative to the largest value, so
+/// neither huge nor tiny ones overflow or vanish.
+pub fn norm(v: Vec<f64>) -> f64 {
+    let largest = 0.0
+    for x in v {
+        if x.is_nan() { return x }
+        largest = std.f64.max(largest, x.abs())
+    }
+    if largest == 0.0 || !largest.is_finite() { return largest }
+    let sum = 0.0
+    for x in v { sum += (x / largest) * (x / largest) }
+    largest * sum.sqrt()
+}
+
+/// No trustworthy solution: the elimination broke down at unknown `index`, or
+/// the measured error is above `UNUSABLE`.
+@derive(Copy)
+pub struct Singular {
+    pub index: u64
+    pub pivot: f64
+}
+
+pub struct Solution {
+    pub x: Vec<f64>
+    /// Relative error measured on a problem with the same matrix and a known answer.
+    pub error: f64
+}
+
+/// Measured errors that call for a warning, and for a refusal.
+pub const DOUBTFUL: f64 = 1.0e-6
+const UNUSABLE: f64 = 1.0e-2
+
+/// `a[row][col]` for `|row - col|` inside the band, plus room for pivoting fill-in.
+struct Band {
+    n: u64
+    half: u64
+    width: u64
+    a: Vec<f64>
+}
+
+priv fn Band.at(b: Band, row: u64, col: u64) -> u64 { row * b.width + col + b.half - row }
+
+priv fn neighbours(n: u64, entries: Vec<Entry>) -> Vec<Vec<u64>> {
+    let near: Vec<Vec<u64>> = Vec.from_fn(n) { _ => [] }
+    for e in entries {
+        if e.row != e.col { near[e.row].push(e.col) }
+    }
+    for list in mut near {
+        list.sort()
+        let kept: Vec<u64> = []
+        for v in list {
+            if kept.is_empty() || kept[kept.len() - 1] != v { kept.push(v) }
+        }
+        list = kept
+    }
+    near
+}
+
+/// Breadth-first order from `start`, visiting low-degree neighbours first.
+priv fn sweep(near: Vec<Vec<u64>>, start: u64, mut seen: Vec<bool>, mut order: Vec<u64>) {
+    let head = order.len()
+    seen[start] = true
+    order.push(start)
+    while head < order.len() {
+        let next: Vec<u64> = []
+        for v in near[order[head]] {
+            if !seen[v] {
+                seen[v] = true
+                next.push(v)
+            }
+        }
+        next.sort_by { a, b => near[a].len().cmp(near[b].len()) }
+        for v in next { order.push(v) }
+        head += 1
+    }
+}
+
+/// Reverse Cuthill-McKee: `result[k]` is the unknown eliminated at step `k`.
+pub fn ordering(n: u64, near: Vec<Vec<u64>>) -> Vec<u64> {
+    let seen: Vec<bool> = Vec.filled(n, false)
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if !seen[i] {
+            // The last vertex of a first sweep is far from `i`, hence a good end to start from.
+            let probe = seen.clone()
+            let trial: Vec<u64> = []
+            sweep(near, i, mut probe, mut trial)
+            sweep(near, trial[trial.len() - 1], mut seen, mut order)
+        }
+    }
+    Vec.from_fn(n) { k => order[n - 1 - k] }
+}
+
+/// Solves `A x = rhs`; repeated entries add up.
+pub fn solve(n: u64, entries: Vec<Entry>, rhs: Vec<f64>) -> Solution fails { Singular } {
+    let f = Factors.of(n, entries)?
+    Solution { x: f.solve(rhs), error: f.error }
+}
+
+/// An eliminated matrix, for as many right-hand sides as needed. `order` tells the
+/// unknown of each step, `pivots` the row it took, `error` is that of a `Solution`.
+pub struct Factors { m: Band, order: Vec<u64>, scale: Vec<f64>, pivots: Vec<u64>, pub error: f64 }
+
+pub fn Factors.of(n: u64, entries: Vec<Entry>) -> Factors fails { Singular } {
+    if n == 0 { return Factors { m: Band { n, half: 0, width: 1, a: [] }, order: [], scale: [], pivots: [], error: 0.0 } }
+    let diagonal: Vec<f64> = Vec.filled(n, 0.0)
+    let largest: Vec<f64> = Vec.filled(n, 0.0)
+    for e in entries {
+        if e.row == e.col { diagonal[e.row] += e.value }
+        largest[e.row] = std.f64.max(largest[e.row], e.value.abs())
+    }
+    let scale: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let size = if diagonal[i].abs() > largest[i] * 1.0e-12 { diagonal[i].abs() } else { largest[i] }
+        if !(size > 0.0) || !size.is_finite() { fail Singular { index: i, pivot: 0.0 } }
+        scale[i] = 1.0 / size.sqrt()
+    }
+    let near = neighbours(n, entries)
+    let order = ordering(n, near)
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    for k in 0..n { rank[order[k]] = k }
+    let half: u64 = 0
+    for e in entries {
+        let i = rank[e.row]
+        let j = rank[e.col]
+        half = std.num.max(half, if i > j { i - j } else { j - i })
+    }
+    let width = 3 * half + 1
+    let m = Band { n, half, width, a: Vec.filled(n * width, 0.0) }
+    for e in entries {
+        let at = m.at(rank[e.row], rank[e.col])
+        m.a[at] += e.value * scale[e.row] * scale[e.col]
+    }
+    // The witness has a known answer of scattered +1 and -1, so its error shows
+    // what rounding does to this matrix, which small pivots alone do not. Its
+    // right-hand side also moves each entry by one rounding unit, as assembly did.
+    let known: Vec<f64> = Vec.from_fn(n) { k => if (k * k + k / 3) % 7 < 3 { 1.0 } else { -1.0 } }
+    let witness: Vec<f64> = Vec.filled(n, 0.0)
+    for at in 0..entries.len() {
+        let e = entries[at]
+        let rounding = if (at * at + at / 5) % 11 < 5 { std.f64.EPSILON } else { -std.f64.EPSILON }
+        witness[rank[e.row]] += e.value * (1.0 + rounding) * scale[e.row] * scale[e.col] * known[rank[e.col]]
+    }
+    let pivots: Vec<u64> = []
+    let weakest = eliminate(mut m, mut pivots) catch {
+        Singular { index, pivot } => fail Singular { index: order[index], pivot },
+    }
+    m.replay(pivots, mut witness)
+    let error: f64 = 0.0
+    for k in 0..n {
+        let gap = (witness[k] - known[k]).abs()
+        if !(gap <= UNUSABLE) { fail Singular { index: order[weakest.index], pivot: weakest.pivot } }
+        error = std.f64.max(error, gap)
+    }
+    Factors { m, order, scale, pivots, error }
+}
+
+pub fn Factors.solve(f: Factors, rhs: Vec<f64>) -> Vec<f64> {
+    let y: Vec<f64> = Vec.from_fn(f.m.n) { k => rhs[f.order[k]] * f.scale[f.order[k]] }
+    f.m.replay(f.pivots, mut y)
+    let x: Vec<f64> = Vec.filled(f.m.n, 0.0)
+    for k in 0..f.m.n { x[f.order[k]] = y[k] * f.scale[f.order[k]] }
+    x
+}
+
+/// Operations of one `solve`, and of a few eliminations.
+pub fn Factors.effort(f: Factors) -> f64 { 6.0 * f.m.n.to_f64() * (f.m.half + 1).to_f64() }
+
+pub fn Factors.cost(f: Factors) -> f64 { 10.0 * f.m.n.to_f64() * (f.m.half * f.m.half).to_f64() }
+
+/// `L D L^T` of a symmetric matrix brought to a unit diagonal. Row `i` is that of the unknown
+/// whose `rank` is `i`; `(i, j)` for `j <= i` stands at `i * (half + 1) + j + half - i` of `l`.
+pub struct Squares { rank: Vec<u64>, scale: Vec<f64>, half: u64, l: Vec<f64>, d: Vec<f64> }
+
+/// None when a pivot is not positive, so when the matrix is not positive definite.
+pub fn Squares.of(n: u64, entries: Vec<Entry>) -> Option<Squares> {
+    let scale: Vec<f64> = Vec.filled(n, 0.0)
+    for e in entries { if e.row == e.col { scale[e.row] += e.value } }
+    for x in mut scale {
+        if !(x > 0.0) || !x.is_finite() { return .None }
+        x = 1.0 / x.sqrt()
+    }
+    let order = ordering(n, neighbours(n, entries))
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    for k in 0..n { rank[order[k]] = k }
+    let half: u64 = 0
+    for e in entries {
+        let (i, j) = (rank[e.row], rank[e.col])
+        half = std.num.max(half, if i > j { i - j } else { j - i })
+    }
+    let width = half + 1
+    let l: Vec<f64> = Vec.filled(n * width, 0.0)
+    for e in entries {
+        let (i, j) = (rank[e.row], rank[e.col])
+        if j <= i { l[i * width + j + half - i] += e.value * scale[e.row] * scale[e.col] }
+    }
+    let d: Vec<f64> = []
+    for i in 0..n {
+        let from = if i > half { i - half } else { 0 }
+        for j in from..=i {
+            let first = std.num.max(from, if j > half { j - half } else { 0 })
+            let sum = l[i * width + j + half - i]
+            for k in first..j { sum -= l[i * width + k + half - i] * l[j * width + k + half - j] * d[k] }
+            if j < i { l[i * width + j + half - i] = sum / d[j] } else {
+                if !(sum > 0.0) { return .None }
+                d.push(sum)
+            }
+        }
+    }
+    .Some(Squares { rank, scale, half, l, d })
+}
+
+/// The diagonal of the inverse of a symmetric positive definite matrix; none when it is not
+/// clearly positive.
+pub fn inverse_diagonal(n: u64, entries: Vec<Entry>) -> Option<Vec<f64>> { (Squares.of(n, entries) ?? return .None).inverse_diagonal() }
+
+/// From the entries of the inverse inside the band, from the last one back (Takahashi).
+pub fn Squares.inverse_diagonal(s: Squares) -> Option<Vec<f64>> {
+    let (n, half, width) = (s.d.len(), s.half, s.half + 1)
+    let noise = std.f64.max(1.0e-12, 1.0e-14 * n.to_f64())
+    if !(s.d.all { x => x > noise }) { return .None }
+    let z: Vec<f64> = Vec.filled(n * width, 0.0)
+    for back in 0..n {
+        let i = n - 1 - back
+        let last = std.num.min(i + half, n - 1)
+        for down in 0..=(last - i) {
+            let j = last - down
+            let sum: f64 = if i == j { 1.0 / s.d[i] } else { 0.0 }
+            for k in (i + 1)..=last {
+                let (p, q) = if k > j { (k, j) } else { (j, k) }
+                sum -= s.l[k * width + i + half - k] * z[p * width + q + half - p]
+            }
+            z[j * width + i + half - j] = sum
+        }
+    }
+    .Some(Vec.from_fn(n) { i => z[s.rank[i] * width + half] * s.scale[i] * s.scale[i] })
+}
+
+/// Smallest pivot met and its elimination step.
+@derive(Copy)
+struct Weakest { index: u64, pivot: f64 }
+
+/// LU with partial pivoting on `m`, which keeps the factors of each step below the
+/// diagonal.
+priv fn eliminate(mut m: Band, mut pivots: Vec<u64>) -> Weakest fails { Singular } {
+    let n = m.n
+    let noise = std.f64.min(1.0e-13, 1.0e-15 * n.to_f64())
+    let weakest = Weakest { index: 0, pivot: std.f64.INFINITY }
+    // Last column any pivot row so far reaches: row exchanges push it right.
+    let reach: u64 = 0
+    for k in 0..n {
+        let last_row = std.num.min(k + m.half, n - 1)
+        let p = k
+        for i in (k + 1)..=last_row {
+            if m.a[m.at(i, k)].abs() > m.a[m.at(p, k)].abs() { p = i }
+        }
+        reach = std.num.max(reach, std.num.min(p + m.half, n - 1))
+        let pivot = m.a[m.at(p, k)]
+        if !(pivot.abs() > noise) { fail Singular { index: k, pivot } }
+        if pivot.abs() < weakest.pivot { weakest = Weakest { index: k, pivot: pivot.abs() } }
+        pivots.push(p)
+        if p != k { for j in k..=reach { m.a.swap(m.at(k, j), m.at(p, j)) } }
+        for i in (k + 1)..=last_row {
+            let factor = m.a[m.at(i, k)] / pivot
+            m.a[m.at(i, k)] = factor
+            if factor != 0.0 {
+                let from = m.at(k, k)
+                let to = m.at(i, k)
+                for j in 1..=(reach - k) { m.a[to + j] -= factor * m.a[from + j] }
+            }
+        }
+    }
+    weakest
+}
+
+/// Turns the right-hand side `y` into the solution.
+priv fn Band.replay(m: Band, pivots: Vec<u64>, mut y: Vec<f64>) {
+    let n = m.n
+    for k in 0..n {
+        if pivots[k] != k { y.swap(k, pivots[k]) }
+        let last_row = std.num.min(k + m.half, n - 1)
+        for i in (k + 1)..=last_row { y[i] -= m.a[m.at(i, k)] * y[k] }
+    }
+    for back in 0..n {
+        let k = n - 1 - back
+        let last_col = std.num.min(k + 2 * m.half, n - 1)
+        for j in (k + 1)..=last_col { y[k] -= m.a[m.at(k, j)] * y[j] }
+        y[k] /= m.a[m.at(k, k)]
+    }
+}

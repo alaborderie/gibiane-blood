@@ -1,0 +1,10 @@
+* Une butee haute sous une butee basse.
+* ERREUR VALEUR 9
+OPTI DIME 2 ELEM SEG2 MODE PLAN ;
+A = 0. 0. ; B = 1. 0. ; L = DROI 1 A B ;
+MO = MODE L MECANIQUE ELASTIQUE BARR ;
+K = (RIGI MO (MATE MO YOUN 1. SECT 1.)) ET (BLOQ UY L) ET (BLOQ UX A) ;
+H = BLOQ MAXI UX B ;
+C = BLOQ MINI UX B ;
+U = RESO (K ET H ET C) ((DEPI H 0.) ET (DEPI C 1.)) ;
+FIN ;
