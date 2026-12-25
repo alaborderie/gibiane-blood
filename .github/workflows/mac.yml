@@ -1,20 +1,43 @@
-name: Mac Apple Silicon
+name: Linux and Mac validation
 on:
   push:
-    branches: [main]
+    branches: ['verification/**', main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native tests, coverage and 14 analytical results
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          ./scripts/install_blood.sh
+          mkdir -p build
+          blood build -o build/gibiane-blood
+          build/gibiane-blood --version
+          blood test --timeout 150
+          ./scripts/run_cases.py
+          python3 inventory/summarize_coverage.py --write
+          git diff --exit-code -- inventory/COVERAGE.md
+          python3 scripts/coverage_report.py
+          python3 scripts/verify.py
+  mac:
+    name: Mac ARM64
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build and verify 14 analytical results
+      - name: Build, coverage and 14 analytical results
         run: |
+          python3 scripts/coverage_report.py
           test "$(uname -m)" = arm64
           ./scripts/build-mac.sh
           build/gibiane-blood --version
