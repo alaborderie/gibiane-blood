@@ -148,9 +148,12 @@ pub fn Zone.possible(z: Zone) -> bool {
     !z.orthotropic || (z.law == .Solid && z.plastic == .Elastic)
 }
 
-/// Where the values of an element field stand.
+/// Where the values of an element field stand. `SAUV` writes these ranks: a new one goes
+/// at the end. `Gauss` is where strains and stresses are given, for `'STRESSES'` too;
+/// `Stiff` and `Mass` are where those matrices are integrated, even when these points
+/// are the same.
 @derive(Copy, Eq)
-pub enum Place { Constant, Gauss, Nodes }
+pub enum Place { Constant, Gauss, Nodes, Center, Stiff, Mass }
 
 /// Values on one element group: `data[(element * points + point) * comps + comp]`.
 pub struct FieldZone {
@@ -237,8 +240,8 @@ priv fn point_order(shape: mesh.Shape, place: Place, points: u64, from: Vec<u64>
             }
         }
     }
-    if place == .Nodes || (shape == .Seg2 && points == 2) { return .Some(node) }
-    let rule = rule_with(shape, points)
+    if place == .Nodes || (place == .Gauss && shape == .Seg2 && points == 2) { return .Some(node) }
+    let rule = rule_at(shape, place, points)
     if rule.points.len() != points { return .None }
     // Gauss points are told apart by the weight each node has there.
     let order: Vec<u64> = []
@@ -824,6 +827,15 @@ pub struct Relation {
     pub rough: f64 = 0.0
 }
 
+/// Whether the matrix is symmetric, as far as the solvers ask.
+pub fn Block.is_symmetric(b: Block) -> bool {
+    let n = b.nodes.len() * b.dofs.len()
+    for i in 0..n {
+        for j in 0..i { if !((b.k[i * n + j] - b.k[j * n + i]).abs() <= SYMMETRIC * std.f64.max(b.k[i * n + i].abs(), b.k[j * n + j].abs())) { return false } }
+    }
+    true
+}
+
 pub struct Stiffness {
     pub blocks: Vec<Block>
     pub constraints: Vec<Constraint>
@@ -846,8 +858,22 @@ pub fn sure(x: f64, error: f64, what: str) fails { fault.Fault } {
 /// Rounding of zero, for a property of a material.
 const NOTHING: f64 = 1.0e-12
 
+/// Refuses a property that varies inside an element: only its first point would count.
+fn ElementField.even(f: ElementField) fails { fault.Fault } {
+    for z in f.zones {
+        if z.points == 1 { continue }
+        let width = z.comps.len()
+        let own = z.comps.map { c => constant_name(c) }
+        for i in 0..z.data.len() {
+            let first = z.data[i - i % (z.points * width) + i % width]
+            if own[i % width] && !((z.data[i] - first).abs() <= SETTLED * first.abs()) { fail fault.of(.Unsupported, "propriete '${z.comps[i % width]}' variable a l'interieur d'un element") }
+        }
+    }
+}
+
 /// The same for the constants of a material.
 fn ElementField.sure(f: ElementField) fails { fault.Fault } {
+    f.even()?
     for z in f.zones {
         if z.offs.is_empty() { continue }
         for i in 0..z.data.len() { sure(z.data[i], z.off(i % z.comps.len()), "propriete '${z.comps[i % z.comps.len()]}'")? }

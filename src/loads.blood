@@ -209,10 +209,15 @@ fn local_temperatures(g: mesh.Geometry, part: mesh.Part, e: u64, known: Map<u64,
     out
 }
 
-/// `D alpha (T - TREF)`, in the components of the stresses.
-fn thermal_stress(z: Zone, m: Props, temperature: f64) -> Vec<f64> fails { fault.Fault } {
+/// Where the structure is at rest: `ALPH` times the rise from there strains it. With a
+/// constant `ALPH`, the temperature `TALP` it is counted from cancels out of a state that
+/// starts at `TREF`: `ALPH (T - TALP) - ALPH (TREF - TALP)`.
+fn Props.rest(m: Props) -> f64 { m.find("TREF") ?? 0.0 }
+
+/// `D alpha (T - from)`, in the components of the stresses.
+fn thermal_stress(z: Zone, m: Props, temperature: f64, from: f64) -> Vec<f64> fails { fault.Fault } {
     if z.orthotropic { fail fault.of(.Unsupported, "dilatation d'un materiau ORTHOTROPE") }
-    let strain = m.need("ALPH")? * (temperature - (m.find("TREF") ?? 0.0))
+    let strain = m.need("ALPH")? * (temperature - from)
     let out: Vec<f64> = Vec.filled(z.stress_names().len(), 0.0)
     let e = m.positive("YOUN")?
     if z.law == .Bar || z.law.is_beam() {
@@ -239,7 +244,8 @@ priv fn need_mechanical(model: Model, op: str) fails { fault.Fault } {
     for z in model.zones { if z.law.is_scalar() { fail fault.of(.Type, "$op demande un modele MECANIQUE") } }
 }
 
-/// Stresses that would hold every element at rest under the temperature `t`.
+/// Stresses that would hold every element at rest under the temperature `t`, counted from
+/// `TALP`, or from `TREF` without it.
 pub fn thermal_stresses(g: mesh.Geometry, model: Model, material: ElementField, t: NodalField) -> ElementField fails { fault.Fault } {
     need_mechanical(model, "THET")?
     material.sure()?
@@ -258,7 +264,7 @@ pub fn thermal_stresses(g: mesh.Geometry, model: Model, material: ElementField, 
             let gaps = Vec.from_fn(size) { k => errors.lookup(g.rep(z.part.conn[e * size + k])) ?? 0.0 }
             let m = props_at(constants, e)
             for q in 0..points {
-                data.append_copy(thermal_stress(z, m, at_point(z, rule, .Output, q, local))?)
+                data.append_copy(thermal_stress(z, m, at_point(z, rule, .Output, q, local), m.find("TALP") ?? m.rest())?)
                 if largest_of(gaps) == 0.0 { continue }
                 let by = swelling(z, m, rule, .Output, q, gaps)?
                 for r in 0..offs.len() { offs[r] = std.f64.max(offs[r], by[r]) }
@@ -275,6 +281,7 @@ fn result_points(z: Zone, rule: Rule) -> u64 { if z.law.is_beam() || (z.part.sha
 /// Nodal forces `integral of B^T s` equivalent to the stresses `s`.
 pub fn internal_forces(g: mesh.Geometry, model: Model, material: ElementField, stress: ElementField) -> NodalField fails { fault.Fault } {
     need_mechanical(model, "BSIG")?
+    material.even()?
     let n = Numbering.new()
     let force: Vec<f64> = []
     let doubt: Vec<f64> = []

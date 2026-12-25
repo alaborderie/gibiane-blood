@@ -10,7 +10,7 @@ pub struct Props {
 }
 
 /// Property names `MATE` and `CARA` accept.
-const KNOWN: [str; 31] = ["EXCE", "DIM3", "SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
+const KNOWN: [str; 32] = ["TALP", "EXCE", "DIM3", "SIGY", "YOUN", "NU", "RHO", "ALPH", "TREF", "K", "C", "H", "SECT", "INRY", "INRZ", "TORS", "VECT", "TRAC",
     "SECY", "SECZ", "EPAI", "YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13", "KD", "CDIF"]
 /// What a species reads. Heat has a conductivity and a capacity of its own.
 const DIFFUSIVE: [str; 2] = ["KD", "CDIF"]
@@ -18,7 +18,9 @@ const DIFFUSIVE: [str; 2] = ["KD", "CDIF"]
 /// silently, so they are refused.
 const SHEAR_SECTIONS: [str; 2] = ["SECY", "SECZ"]
 const ALONG_AXES: [str; 9] = ["YG1", "YG2", "YG3", "NU12", "NU23", "NU13", "G12", "G23", "G13"]
-const ALIKE_IN_ALL: [str; 5] = ["YOUN", "NU", "ALPH", "TREF", "TRAC"]
+const ALIKE_IN_ALL: [str; 6] = ["YOUN", "NU", "ALPH", "TREF", "TALP", "TRAC"]
+/// What `VECT` and `DIRECTION` are kept as.
+const AXES: [str; 9] = ["VX", "VY", "VZ", "V1X", "V1Y", "V1Z", "V2X", "V2Y", "V2Z"]
 
 priv fn among(names: [str], name: str) -> bool {
     for k in names { if k == name { return true } }
@@ -26,6 +28,9 @@ priv fn among(names: [str], name: str) -> bool {
 }
 
 pub fn known_property(name: str) -> bool { among(KNOWN, name) }
+
+/// Whether an element reads that component of a material as one constant.
+fn constant_name(name: str) -> bool { among(KNOWN, name) || among(AXES, name) }
 
 /// The model word that `name` needs and `z` lacks, or the one it contradicts.
 pub fn Zone.misfit(z: Zone, name: str) -> Option<str> {

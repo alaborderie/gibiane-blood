@@ -491,6 +491,7 @@ priv fn Machine.constants(m: Machine, mut a: Args) -> fem.ElementField fails { f
         }
         let .Some(v) = pair.1.known() else { fail a.error(.Type, "'$name' attend un FLOTTANT constant, pas ${pair.1.type_name()}") }
         fem.sure(v.x, v.gap(), "propriete '$name'")?
+        if name == "TALP" && !v.x.is_finite() { fail a.error(.Value, "TALP doit etre finie (valeur : ${v.x})") }
         comps.push(name)
         values.push(v.x)
         offs.push(v.gap())
@@ -581,7 +582,7 @@ priv fn Machine.material_axes(m: Machine, mut a: Args, mut comps: Vec<str>, mut 
 }
 
 /// Unknowns named by a word: one component, or `DEPL` / `ROTA` for all of them.
-priv fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails { fault.Fault } {
+fn Machine.unknowns(m: Machine, word: str, a: Args) -> Vec<fem.Dof> fails { fault.Fault } {
     let dim = m.dimension()?
     let name = syntax.four(std.text.ascii_upper_str(word.trim()))
     if fem.species_of(m.geo, name) is .Some(d) { return [d] }

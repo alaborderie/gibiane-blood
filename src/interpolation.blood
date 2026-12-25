@@ -231,10 +231,12 @@ priv fn grid_of(shape: mesh.Shape) -> Vec<Vec<Shaped>> {
 
 /// True if a field may give `points` values per element of this shape there.
 pub fn Place.holds(at: Place, shape: mesh.Shape, points: u64) -> bool {
+    if at == .Nodes { return points == shape.size() }
+    // No law takes a complete element, so nothing else is known of it.
     if shape.is_complete() { return false }
     match at {
-        .Constant => points == 1,
-        .Nodes => points == shape.size(),
+        .Nodes | .Constant => points == 1,
+        .Center | .Stiff | .Mass => points > 0 && points == standing(shape, at, points).len(),
         // Bars and beams give their results at both ends.
         .Gauss => points == gauss_with(shape, points).len() || (shape == .Seg2 && points == 2),
     }
@@ -247,9 +249,35 @@ priv fn gauss_with(shape: mesh.Shape, points: u64) -> Vec<Gauss> {
     match shape { .Seg2 => on_box(1, SHELL_POINTS), .Tri3 => on_triangle(SHELL_POINTS), _ => gauss(shape) }
 }
 
+/// The point at the middle of the reference element.
+priv fn center_of(shape: mesh.Shape) -> Gauss {
+    match shape.linear() {
+        .Tri3 | .Pri6 => Gauss { r: 1.0 / 3.0, s: 1.0 / 3.0, t: 0.0, w: 1.0 },
+        .Tet4 => Gauss { r: 0.25, s: 0.25, t: 0.25, w: 1.0 },
+        _ => Gauss { r: 0.0, s: 0.0, t: 0.0, w: 1.0 },
+    }
+}
+
+/// The points of a field of `points` values per element at this support, or others when
+/// no law has so many. Beams have two for the stiffness and, with `COQ2`, four for the
+/// mass; convection is integrated as a load.
+priv fn standing(shape: mesh.Shape, at: Place, points: u64) -> Vec<Gauss> {
+    match at {
+        .Center => [center_of(shape)],
+        .Stiff => {
+            if shape == .Seg2 && points == 2 { return on_box(1, 2) }
+            let own = gauss_with(shape, points)
+            if own.len() == points || shape.dim() == 3 { own } else { load_gauss(shape) }
+        },
+        .Mass => if shape.dim() == 0 { [] } else if shape == .Seg2 && points == 4 { on_box(1, 4) } else { load_gauss(shape) },
+        _ => gauss_with(shape, points),
+    }
+}
+
 /// Integration points of a thin shell.
 const SHELL_POINTS: u64 = 3
 
+fn rule_at(shape: mesh.Shape, at: Place, points: u64) -> Rule { tabulated(shape, standing(shape, at, points)) }
 fn rule_with(shape: mesh.Shape, points: u64) -> Rule { tabulated(shape, gauss_with(shape, points)) }
 fn rule_of(shape: mesh.Shape) -> Rule { tabulated(shape, gauss(shape)) }
 fn load_rule(shape: mesh.Shape) -> Rule { tabulated(shape, load_gauss(shape)) }
@@ -265,11 +293,11 @@ priv fn tabulated(shape: mesh.Shape, move points: Vec<Gauss>) -> Rule {
     Rule { shape, points, nodes, ends, grid: grid_of(shape) }
 }
 
-/// Weights turning values at the `held` integration points into values at the nodes:
+/// Weights turning values at the `held` points of a support into values at the nodes:
 /// `result[node][point]`. Corners come from the least-squares fit by the shape
 /// functions of the linear element; mid-side nodes are the mean of their corners.
-fn node_weights(shape: mesh.Shape, held: u64) -> Vec<Vec<f64>> fails { algebra.Singular } {
-    let points = gauss_with(shape, held)
+fn node_weights(shape: mesh.Shape, at: Place, held: u64) -> Vec<Vec<f64>> fails { algebra.Singular } {
+    let points = standing(shape, at, held)
     let count = points.len()
     if count == 0 { fail algebra.Singular { index: 0, pivot: 0.0 } }
     let corners = shape.corners()

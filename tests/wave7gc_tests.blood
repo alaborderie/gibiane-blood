@@ -1,0 +1,616 @@
+/// `MANU 'CHML'`, `MANU 'RIGI'`, `CHAN 'CHAM'` and the property `TALP`. Every geometry,
+/// constant and name here is made for these tests, and every expected value is a closed
+/// form or a count written beside it.
+namespace wave7gc_tests
+
+/// `src` run with the files of `dir`.
+priv fn play(dir: str, src: str) -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute_with(src, .Some(dir.clone()), .Some(dir.clone()))?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+priv fn text(src: str) -> str {
+    provide { std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        try {
+            app.execute(src)?
+            std.sys.Stdio.Capture.stdout_text()?.trim()
+        } catch {
+            fault.Fault { kind, msg, .. } => "${kind.label()} $msg",
+            _ => "sortie illisible",
+        }
+    }
+}
+
+/// Every number shown, and nothing when a word is among them.
+priv fn parsed(out: str) -> Vec<f64> {
+    let got: Vec<f64> = []
+    for w in out.replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        let x: Option<f64> = try { Option.Some(std.num.parse_f64(w)?) } catch { _ => Option.None }
+        let .Some(v) = x else {
+            dbg("$out")
+            return []
+        }
+        got.push(v)
+    }
+    got
+}
+
+priv fn numbers(src: str) -> Vec<f64> { parsed(text(src)) }
+
+/// The reals of the list that `LIST` shows under its heading.
+priv fn listed(src: str) -> Vec<f64> {
+    let out = text(src)
+    let lines = out.split("\n")
+    let rest = ""
+    for i in 1..lines.len() { rest.push("${lines[i]} ") }
+    if !out.starts_with("LISTREEL") { dbg("$out") }
+    parsed(rest)
+}
+
+/// Each value within `tol` of the wanted one, relative to the largest wanted.
+priv fn agree(got: Vec<f64>, want: Vec<f64>, tol: f64) -> bool {
+    if got.len() != want.len() { dbg("got $got, want $want"); return false }
+    let largest: f64 = 0.0
+    for w in want { largest = std.f64.max(largest, w.abs()) }
+    for i in 0..got.len() { if !((got[i] - want[i]).abs() <= tol * largest) { dbg("got $got, want $want"); return false } }
+    true
+}
+
+/// Whether the script is refused with that kind of error and those words.
+priv fn refused(src: str, kind: str, why: str) -> bool {
+    let got = text(src)
+    let ok = got.starts_with("$kind ") && got.contains(why)
+    if !ok { dbg("$src : $got") }
+    ok
+}
+
+/// A strip of `n` rectangles of 0.7 by 0.45.
+priv fn strip(elem: str, n: u64) -> str { "OPTI DIME 2 ELEM $elem MODE PLAN DEFO; A = 0.2 0.1; B = ${0.2 + 0.7 * n.to_f64()} 0.1; UP = 0. 0.45; V = (DROI $n A B) TRAN 1 UP; " }
+
+// ---------------------------------------------------------------- MANU 'CHML'
+
+test "a field made by hand on a mesh stands at the nodes" {
+    let got = numbers("${strip("QUA4", 2)} C = MANU 'CHML' V 'dens' 2.75 'RANG' 4 'OUI' VRAI 'NON' FAUX 'TYPE' 'ESSAI' 'CONS' 'PIECE'; MESS (DIME (EXTR C 'VALE' 'DENS')) (EXTR C 'DENS' 1 2 4) (EXTR C 'RANG' 1 1 1) (EXTR C 'OUI' 1 1 3) (EXTR C 'NON' 1 2 2) (MINI C) (MAXI C);")
+    assert agree(got, [8.0, 2.75, 4.0, 1.0, 2.0, 1.0, 4.0], 0.0)
+    // One value for each node of each element, in turn.
+    let own = numbers("${strip("QUA4", 2)} C = MANU 'CHML' V 'W' (PROG 1. PAS 1. 8.) 'NOEUD'; MESS (EXTR C 'W' 1 1 4) (EXTR C 'W' 1 2 1);")
+    assert agree(own, [4.0, 5.0], 0.0)
+    // Complete elements have nodes too, and points one each.
+    assert agree(numbers("${strip("QUA4", 2)} C = MANU 'CHML' (CHAN QUAF V) 'W' 6.5; D = MANU 'CHML' (CHAN POI1 V) 'W' 1.; MESS (DIME (EXTR C 'VALE' 'W')) (MINI C) (DIME (EXTR D 'VALE' 'W'));"), [18.0, 6.5, 6.0], 0.0)
+}
+
+/// A mesh `V` with its model `MO`, the elements it has, and the points of each at
+/// `RIGIDITE`, `MASSE` and `STRESSES`.
+priv fn models() -> Vec<(str, u64, u64, [u64; 3])> {
+    [
+        ("${strip("TRI3", 1)} MO = MODE V MECANIQUE;", 2, 3, [1, 6, 1]),
+        ("${strip("QUA4", 1)} MO = MODE V MECANIQUE;", 1, 4, [4, 9, 4]),
+        ("${strip("TRI6", 1)} MO = MODE V MECANIQUE;", 2, 6, [3, 6, 3]),
+        ("${strip("QUA8", 1)} MO = MODE V THERMIQUE;", 1, 8, [9, 9, 9]),
+        ("OPTI DIME 3 ELEM CUB8; V = ((DROI 1 (0.1 0. 0.) (0.9 0. 0.)) TRAN 1 (0. 0.6 0.)) TRAN 1 (0. 0. 0.5); MO = MODE V MECANIQUE;", 1, 8, [8, 27, 8]),
+        ("OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (0.6 0.8); MO = MODE V MECANIQUE BARR;", 1, 2, [1, 3, 2]),
+        ("OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (0.6 0.8); MO = MODE V MECANIQUE POUT;", 1, 2, [2, 4, 2]),
+        ("OPTI DIME 2 ELEM SEG2 MODE AXIS; V = DROI 1 (0.5 0.) (1.1 0.8); MO = MODE V MECANIQUE COQ2;", 1, 2, [3, 4, 3]),
+        ("OPTI DIME 3 ELEM TRI3; V = MANU TRI3 (0. 0. 0.) (1.2 0. 0.1) (0. 0.8 0.3); MO = MODE V MECANIQUE DKT;", 1, 3, [3, 6, 3]),
+        ("OPTI DIME 3 ELEM TRI3; V = MANU TRI3 (0. 0. 0.) (1.2 0. 0.1) (0. 0.8 0.3); MO = MODE V MECANIQUE COQ3;", 1, 3, [3, 6, 3]),
+        ("OPTI DIME 3 ELEM QUA4; V = (DROI 1 (0. 0. 0.) (1.2 0. 0.)) TRAN 1 (0. 0.5 0.); MO = MODE V MECANIQUE COQ4;", 1, 4, [4, 9, 4]),
+    ]
+}
+
+test "each support has the points its law has" {
+    for (body, count, size, points) in models() {
+        let got = numbers("$body N = MOTS 'NOEUD' 'GRAVITE' 'RIGIDITE' 'MASSE' 'STRESSES'; REPETER BC 5; W = EXTR N &BC; C = MANU 'CHML' MO 'P' 1.5 W; D = CHAN 'CHAM' (COOR 1 V) MO W; MESS (DIME (EXTR C 'VALE' 'P')) (DIME (EXTR D 'VALE' 'SCAL')); FIN BC; MESS (DIME (EXTR (MANU 'CHML' MO 'P' 1.) 'VALE' 'P')) (DIME (EXTR (CHAN 'CHAM' (COOR 1 V) MO) 'VALE' 'SCAL'));")
+        let want: Vec<f64> = []
+        for n in [size, 1, points[0], points[1], points[2], size] { for _ in 0..2 { want.push((n * count).to_f64()) } }
+        if !agree(got, want, 0.0) { dbg("$body"); assert false }
+    }
+}
+
+test "one value for each element, over and over" {
+    // Five elements, values 7 and -2 in turn; `P` keeps its number.
+    let got = listed("${strip("QUA4", 5)} C = MANU 'CHML' (MODE V MECANIQUE) 'REPA' 'V1' (PROG 7. -2.) 'P' 3 'GRAVITE'; LIST ((EXTR C 'VALE' 'V1') ET (EXTR C 'VALE' 'P'));")
+    assert agree(got, [7.0, -2.0, 7.0, -2.0, 7.0, 3.0, 3.0, 3.0, 3.0, 3.0], 0.0)
+    // At every point of an element, whatever they are.
+    let all = listed("${strip("QUA4", 3)} C = MANU 'CHML' (MODE V MECANIQUE) 'V1' (PROG 7. -2.) 'STRESSES' 'REPA'; LIST (EXTR C 'VALE' 'V1');")
+    assert agree(all, [7.0, 7.0, 7.0, 7.0, -2.0, -2.0, -2.0, -2.0, 7.0, 7.0, 7.0, 7.0], 0.0)
+    // The count goes on from one zone to the next.
+    let two = listed("${strip("QUA4", 1)} W = MANU TRI3 (9. 0.) (9.5 0.) (9. 0.3); C = MANU 'CHML' ((MODE V MECANIQUE) ET (MODE W MECANIQUE)) 'REPA' 'V1' (PROG 7. -2.) 'GRAVITE'; LIST (EXTR C 'VALE' 'V1');")
+    assert agree(two, [7.0, -2.0], 0.0)
+    // One value per point, without the word.
+    let each = listed("${strip("QUA4", 2)} C = MANU 'CHML' (MODE V MECANIQUE) 'V1' (PROG 5. 6.) 'GRAVITE'; LIST (EXTR C 'VALE' 'V1');")
+    assert agree(each, [5.0, 6.0], 0.0)
+}
+
+test "what MANU 'CHML' refuses" {
+    let start = "${strip("QUA4", 2)} MO = MODE V MECANIQUE; "
+    for (words, kind, why) in [
+        ("V 'X' 1. 'x ' 2.", "VALEUR", "en double"),
+        ("MO 'X' (PROG 1. 2. 3.)", "VALEUR", "3 valeurs pour 8 points"),
+        ("MO 'X' (PROG 1. 2.) 'RIGIDITE'", "VALEUR", "2 valeurs pour 8 points"),
+        ("MO 'REPA' 'X' (PROG)", "VALEUR", "0 valeurs a repartir"),
+        ("MO 'REPA' 'X' (PROG 1. 2. 3.)", "VALEUR", "3 valeurs a repartir sur 2 elements"),
+        ("V 'REPA' 'X' (PROG 1.)", "TYPE", "demande un MMODEL"),
+        ("V 'X' 1. 'MASSE'", "TYPE", "demande un MMODEL"),
+        ("MO 'X' 1. 'MASSE' 'NOEUD'", "VALEUR", "deux supports"),
+        ("MO 'TROPLONGUE' 1.", "VALEUR", "8 caracteres"),
+        ("MO 'X' (MOTS 'A')", "NON SUPPORTE", "LISTMOTS"),
+        ("MO 'X'", "TYPE", "valeur attendue apres 'X'"),
+        ("MO 1.", "TYPE", "nom de composante attendu"),
+        ("MO 'TYPE' 'A'", "TYPE", "composante et valeur"),
+        ("MO 'X' 1. 'TYPE' 'A' 'TYPE' 'B'", "VALEUR", "deux fois"),
+        ("(VIDE 'MAILLAGE') 'X' 1.", "VALEUR", "vide"),
+    ] { assert refused("$start C = MANU 'CHML' $words;", kind, why) }
+    assert refused("OPTI DIME 2 ELEM SEG2; L = DROI 1 (0. 0.) (1. 0.); C = MANU 'CHML' (MODE L THERMIQUE CONVECTION) 'X' 1. 'MASSE';", "NON SUPPORTE", "convection")
+}
+
+// A bar of section 2e-4 and modulus 5e10, 1.6 long, under 3000: 3000 * 1.6 / 1e7 = 4.8e-4.
+test "a field made by hand serves as a material, when it is even inside each element" {
+    let start = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1.6 0.; L = DROI 2 A B; MO = MODE L MECANIQUE BARR; CL = (BLOQ DEPL A) ET (BLOQ UY L); F = FORC FX 3000. B; "
+    for words in ["'YOUN' 5.E10 'SECT' 2.E-4", "'YOUN' 5.E10 'SECT' 2.E-4 'STRESSES'", "'REPA' 'YOUN' (PROG 5.E10) 'SECT' (PROG 2.E-4 2.E-4)"] {
+        assert agree(numbers("$start MA = MANU 'CHML' MO $words; S = RESO ((RIGI MO MA) ET CL) F; MESS (EXTR S UX B);"), [4.8e-4], 1.0e-12)
+    }
+    assert refused("$start MA = MANU 'CHML' MO 'YOUN' (PROG 5.E10 6.E10 5.E10 5.E10) 'SECT' 2.E-4; K = RIGI MO MA;", "NON SUPPORTE", "variable a l'interieur")
+}
+
+test "two species on the same elements take one field" {
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 4 A B; M1 = MODE L DIFFUSION INCO 'HI'; M2 = MODE L DIFFUSION INCO 'BR'; MO = M1 ET M2; "
+    assert agree(numbers("$start C = MANU 'CHML' MO 'KD' 3. 'CDIF' 1.; BL = (BLOQ HI A) ET (BLOQ BR A); S = RESO ((COND MO C) ET BL) (FLUX MO 6. B); MESS (DIME (EXTR C 'VALE' 'KD')) (EXTR S 'HI' B) (EXTR S 'BR' B);"), [8.0, 4.0, 4.0], 1.0e-12)
+}
+
+test "fields made by hand add, multiply and restrict like any other" {
+    let start = "${strip("QUA4", 2)} MO = MODE V MECANIQUE; C = MANU 'CHML' MO 'X' (PROG 1. PAS 1. 8.) 'RIGIDITE'; "
+    let got = numbers("$start D = (2. * C) + C; E = REDU D (V ELEM 2); MESS (MAXI D) (EXTR E 'X' 1 1 1) (DIME (EXTR E 'VALE' 'X')) (MINI (C ** 2)) (MAXI (EXCO C 'X' 'Y'));")
+    assert agree(got, [24.0, 15.0, 4.0, 1.0, 8.0], 1.0e-14)
+    // The same points of another support are not the same field.
+    assert refused("$start D = C + (MANU 'CHML' MO 'X' 1. 'STRESSES');", "TYPE", "supports ou composantes differents")
+    // An element numbered from another node keeps the value of each place: the one next to
+    // a node goes with it.
+    let turned = numbers("OPTI DIME 2 ELEM QUA4 MODE PLAN DEFO; P1 = 0. 0.; P2 = 1. 0.; P3 = 1. 1.; P4 = 0. 1.; Q1 = MANU QUA4 P1 P2 P3 P4; Q2 = MANU QUA4 P2 P3 P4 P1; T = COOR 1 Q1; W = MOTS 'RIGIDITE' 'MASSE' 'STRESSES' 'GRAVITE'; REPETER BC 4; C = REDU (CHAN 'CHAM' T (MODE Q1 MECANIQUE) (EXTR W &BC)) Q2; D = CHAN 'CHAM' T (MODE Q2 MECANIQUE) (EXTR W &BC); MESS (MAXI (ABS ((EXTR C 'VALE' 'SCAL') - (EXTR D 'VALE' 'SCAL')))); FIN BC;")
+    assert turned.len() == 4 && turned.all { x => x < 1.0e-14 }
+}
+
+// ---------------------------------------------------------------- CHAN 'CHAM'
+
+/// `f(x, y, z)` as the script and as the test compute it.
+priv fn poly(kind: u64, x: f64, y: f64, z: f64) -> f64 {
+    match kind { 0 => 1.5 + 2.0 * x - 3.0 * y + 0.5 * z, 1 => 4.0 * x * y - y + 0.25 * z, _ => x * x - 2.0 * x * y + 3.0 * y * y + x }
+}
+
+const POLY: [str; 3] = ["1.5 + (2. * X) - (3. * Y) + (0.5 * Z)", "(4. * X * Y) - Y + (0.25 * Z)", "(X * X) - (2. * X * Y) + (3. * Y * Y) + X"]
+
+test "polynomials that an element holds are exact at every support" {
+    let bodies: Vec<(str, u64)> = []
+    // Triangles hold what is linear, rectangles x y too, the quadratic ones all of it.
+    for (elem, most) in [("TRI3", 0u64), ("QUA4", 1), ("TRI6", 2), ("QUA8", 2)] { bodies.push(("${strip(elem, 2)} Z = 0. * (COOR 1 V); MO = MODE V MECANIQUE;", most)) }
+    bodies.push(("OPTI DIME 3 ELEM CUB8; V = ((DROI 2 (0.1 0.2 0.) (0.9 0.2 0.)) TRAN 1 (0. 0.6 0.)) TRAN 1 (0. 0. 0.5); Z = COOR 3 V; MO = MODE V MECANIQUE;", 1))
+    bodies.push(("OPTI DIME 2 ELEM SEG2; V = DROI 3 (0.3 -0.2) (1.5 0.7); Z = 0. * (COOR 1 V); MO = MODE V MECANIQUE POUT;", 0))
+    bodies.push(("OPTI DIME 3 ELEM TRI3; V = MANU TRI3 (0. 0. 0.) (1.2 0. 0.1) (0. 0.8 0.3); Z = COOR 3 V; MO = MODE V MECANIQUE DKT;", 0))
+    for (body, most) in bodies {
+        for kind in 0..(most + 1) {
+            for place in ["NOEUD", "GRAVITE", "RIGIDITE", "MASSE", "STRESSES"] {
+                let got = listed("$body X = COOR 1 V; Y = COOR 2 V; F = ${POLY[kind]}; W = '$place'; LIST ((EXTR (CHAN 'CHAM' X MO W) 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' Y W MO) 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' Z MO W) 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' F MO W 'CARTE') 'VALE' 'SCAL'));")
+                let n = got.len() / 4
+                assert n > 0 && got.len() == 4 * n
+                for i in 0..n { if !((got[3 * n + i] - poly(kind, got[i], got[n + i], got[2 * n + i])).abs() < 1.0e-13) { dbg("$body $kind $place $i $got"); assert false } }
+            }
+        }
+    }
+}
+
+// Known places: a triangle at its center, Gauss points at 0.5 -+ 0.5 / sqrt 3 of a side.
+test "the points of CHAN 'CHAM' are where they should be" {
+    let g = 0.5 - 0.5 / (3.0f64).sqrt()
+    let tri = listed("OPTI DIME 2 ELEM TRI3 MODE PLAN DEFO; V = MANU TRI3 (0. 0.) (3. 0.) (0. 6.); MO = MODE V MECANIQUE; LIST ((EXTR (CHAN 'CHAM' (COOR 1 V) MO 'GRAVITE') 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' (COOR 2 V) MO 'STRESSES') 'VALE' 'SCAL'));")
+    assert agree(tri, [1.0, 2.0], 1.0e-15)
+    let quad = listed("OPTI DIME 2 ELEM QUA4 MODE PLAN DEFO; V = (DROI 1 (0. 0.) (1. 0.)) TRAN 1 (0. 1.); LIST (EXTR (CHAN 'CHAM' (COOR 1 V) (MODE V MECANIQUE) 'RIGIDITE') 'VALE' 'SCAL');")
+    assert agree(quad, [g, 1.0 - g, g, 1.0 - g], 1.0e-15)
+    // A beam: ends for its forces, two Gauss points for its stiffness. A bar has one.
+    let line = "OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (1. 0.); X = COOR 1 V; "
+    assert agree(listed("$line MO = MODE V MECANIQUE POUT; LIST ((EXTR (CHAN 'CHAM' X MO 'STRESSES') 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' X MO 'RIGIDITE') 'VALE' 'SCAL'));"), [0.0, 1.0, g, 1.0 - g], 1.0e-15)
+    assert agree(listed("$line MO = MODE V MECANIQUE BARR; LIST ((EXTR (CHAN 'CHAM' X MO 'STRESSES') 'VALE' 'SCAL') ET (EXTR (CHAN 'CHAM' X MO 'RIGIDITE') 'VALE' 'SCAL'));"), [0.5, 0.5, 0.5], 1.0e-15)
+}
+
+test "CHAN 'CHAM' and back" {
+    // A linear field comes back whole from each support that tells its slope.
+    for place in ["NOEUD", "RIGIDITE", "MASSE", "STRESSES"] {
+        let got = numbers("${strip("QUA4", 3)} MO = MODE V MECANIQUE; T = 2. + (3. * (COOR 1 V)) - (COOR 2 V); D = (CHAN CHPO MO (CHAN 'CHAM' T MO '$place')) - T; MESS (MAXI (ABS D));")
+        if !(got.len() == 1 && got[0] < 1.0e-13) { dbg("$place $got"); assert false }
+    }
+    // The two points of the stiffness of a beam are not its ends.
+    let beam = numbers("OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (1. 0.); MO = MODE V MECANIQUE POUT; D = CHAN CHPO MO (CHAN 'CHAM' (COOR 1 V) MO 'RIGIDITE'); MESS (MINI D) (MAXI D);")
+    assert agree(beam, [0.0, 1.0], 1.0e-14)
+    // On a mesh, complete elements included, and with several components.
+    let got = numbers("${strip("QUA4", 1)} W = CHAN QUAF V; T = MANU 'CHPO' W 'A' 2. 'B' -5.; C = CHAN 'CHAM' T W 'TYPE' 'MASSE'; MESS (DIME (EXTR C 'VALE' 'A')) (MINI C) (MAXI C);")
+    assert agree(got, [9.0, -5.0, 2.0], 0.0)
+    // The solution of a RESO has a component on its multipliers, which no element has.
+    assert agree(numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 2.; L = DROI 4 A B; MO = MODE L THERMIQUE; BL = BLOQ T A; S = RESO ((COND MO (MATE MO K 3.)) ET BL) (FLUX MO 6. B); C = CHAN 'CHAM' S MO 'GRAVITE'; MESS (DIME (EXTR C 'COMP')) (MAXI C) (MINI C);"), [1.0, 3.5, 0.5], 1.0e-12)
+}
+
+test "what CHAN 'CHAM' refuses" {
+    let start = "${strip("QUA4", 2)} MO = MODE V MECANIQUE; T = COOR 1 V; "
+    for (words, kind, why) in [
+        ("(REDU T (V ELEM 1)) MO", "VALEUR", "composante 'SCAL' absente au noeud"),
+        ("(REDU T (V ELEM 1)) V", "VALEUR", "composante 'SCAL' absente au noeud"),
+        ("(REDU T (V ELEM 1)) MO 'MASSE'", "VALEUR", "composante 'SCAL' absente au noeud"),
+        ("(T ET (MANU 'CHPO' A 'AUTR' 1.)) MO", "VALEUR", "composante 'AUTR' absente au noeud"),
+        ("(VIDE 'CHPOINT') V", "VALEUR", "sans composante"),
+        ("T V 'RIGIDITE'", "TYPE", "seul 'NOEUD'"),
+        ("T MO 'MASSE' 'NOEUD'", "VALEUR", "deux supports"),
+        ("T MO 'UN' 'DEUX'", "VALEUR", "deux sous-types"),
+        ("T", "TYPE", "MAILLAGE ou MMODEL"),
+        ("T MO V", "TYPE", "argument non utilisable"),
+        ("(MANU 'CHML' MO 'X' 1.) MO 'MASSE'", "NON SUPPORTE", "changement de support"),
+    ] { assert refused("$start C = CHAN 'CHAM' $words;", kind, why) }
+    // A corner node is not enough for elements with nodes at mid-side.
+    assert refused("${strip("QUA8", 1)} T = COOR 1 (CHAN LINE V); C = CHAN 'CHAM' T V;", "VALEUR", "absente au noeud")
+}
+
+test "a temperature through the thickness of a shell is not averaged in silence" {
+    for (elem, law) in [("TRI3", "DKT"), ("TRI3", "COQ3"), ("QUA4", "COQ4")] {
+        let start = "OPTI DIME 3 ELEM $elem; V = (DROI 1 (0. 0. 0.) (1.2 0. 0.)) TRAN 1 (0. 0.5 0.); MO = MODE V MECANIQUE $law; "
+        for more in ["'TINF' 10. 'TSUP' 30.", "'TSUP' 30.", "'TINF' 10."] { assert refused("$start C = CHAN 'CHAM' (MANU 'CHPO' V 'T' 20. $more) MO 'STRESSES';", "NON SUPPORTE", "epaisseur") }
+        assert agree(numbers("$start C = CHAN 'CHAM' (MANU 'CHPO' V 'T' 20.) MO 'STRESSES'; MESS (MINI C) (MAXI C);"), [20.0, 20.0], 1.0e-14)
+    }
+    assert refused("OPTI DIME 2 ELEM SEG2 MODE AXIS; V = DROI 1 (0.5 0.) (1.1 0.8); C = CHAN 'CHAM' (MANU 'CHPO' V 'T' 20. 'TINF' 1. 'TSUP' 2.) (MODE V MECANIQUE COQ2);", "NON SUPPORTE", "epaisseur")
+}
+
+// What is not known of a value follows it to the points.
+test "an uncertain value stays uncertain on elements" {
+    let loose = "${strip("QUA4", 1)} MO = MODE V MECANIQUE; E = (1.E15 + (1. / 3.)) - 1.E15; "
+    for field in ["(MANU 'CHML' MO 'YOUN' E 'NU' 0.3)", "((CHAN 'CHAM' (MANU 'CHPO' V 'YOUN' E) MO 'RIGIDITE') ET (MANU 'CHML' MO 'NU' 0.3))"] { assert refused("$loose K = RIGI MO $field;", "VALEUR", "precision insuffisante") }
+}
+
+// A species that starts from a field taken to the elements and back, in PASAPAS: nothing
+// moves a uniform one.
+test "PASAPAS starts from a field that went through elements" {
+    let got = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.5; L = DROI 3 A B; MO = MODE L DIFFUSION; MA = MANU 'CHML' MO 'KD' 0.4 'CDIF' 2. 'GRAVITE'; C0 = CHAN CHPO MO (CHAN 'CHAM' (MANU 'CHPO' L 'CO' 1.) MO 'MASSE'); TB = TABLE; TC = TABLE; TC . 0 = C0; TB . 'MODELE' = MO; TB . 'CARACTERISTIQUES' = MA; TB . 'CONCENTRATIONS' = TC; TB . 'TEMPS_CALCULES' = PROG 0. 1. 5.; PASAPAS TB; U = TB . 'CONCENTRATIONS' . 2; MESS (MINI U) (MAXI U);")
+    assert agree(got, [1.0, 1.0], 1.0e-12)
+}
+
+// ---------------------------------------------------------------- MANU 'RIGI'
+
+// [3 1 ; 1 2] (1, 2) = (5, 5).
+test "a matrix by hand at a point, in each of its forms" {
+    let start = "OPTI DIME 2 ELEM SEG2; A = 0.3 0.4; "
+    for terms in ["(PROG 3. 1. 1. 2.)", "(PROG 3. 1. 2.)", "(PROG 3. 1.) (PROG 1. 2.)", "(PROG 3.) (PROG 1. 2.)"] {
+        for (names, more) in [("(MOTS 'UX' 'UY')", ""), ("(MOTS 'ux' 'UY')", "'DUAL' (MOTS 'FX' 'FY')")] {
+            for word in ["RIGI", "RIGIDITE"] {
+                let got = numbers("$start K = MANU '$word' 'TYPE' 'RESSORT' A $names $more $terms; S = RESO K (FORC (5. 5.) A); MESS (EXTR S UX A) (EXTR S UY A);")
+                assert agree(got, [1.0, 2.0], 1.0e-14)
+            }
+        }
+    }
+}
+
+// Two nodes tied by a spring of 6, the first to the ground by one of 4: a force of 12 on
+// the second moves them by 3 and 5. Three springs of 8 in a row under 4: 0.5 each.
+test "springs on the elements of a line" {
+    let two = numbers("OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 1 A B; K = (MANU 'RIGI' L (MOTS 'UX') (PROG 6. -6. 6.)) ET (MANU 'RIGI' A (MOTS 'UX') (PROG 4.)); S = RESO K (FORC FX 12. B); MESS (EXTR S UX A) (EXTR S UX B);")
+    assert agree(two, [3.0, 5.0], 1.0e-14)
+    let row = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 3 A B; K = MANU 'RIGI' L (MOTS 'UY') (MOTS 'UY') 'DUAL' (MOTS 'FY') (MOTS 'FY') (PROG 8. -8.) (PROG -8. 8.); BL = BLOQ UY A; "
+    let got = numbers("$row S = RESO (K ET BL) ((FORC FY 4. B) ET (DEPI BL 0.25)); R = REAC (K ET BL) S; T = RESO ((2. * K) ET BL) (FORC FY 4. B); MESS (EXTR S UY (L POIN 2)) (EXTR S UY B) (EXTR R FY A) (EXTR T UY B);")
+    assert agree(got, [0.75, 1.75, -4.0, 0.75], 1.0e-13)
+    assert text("$row MESS (EXTR (EXTR K 'COMP') 1) (EXTR (EXTR K 'COMP' 'DUAL') 1) (NBNO (EXTR K 'MAIL'));") == "UY FY 4"
+}
+
+// k = E S / L = 8e10 * 5e-4 / 0.5 = 8e7 along the direction (0.6, 0.8).
+test "a bar by hand is the bar of RIGI" {
+    let k: f64 = 8.0e7
+    let xx: f64 = 0.36 * k
+    let xy: f64 = 0.48 * k
+    let yy: f64 = 0.64 * k
+    let start = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 0.3 0.4; L = DROI 1 A B; BL = (BLOQ DEPL A) ET (BLOQ UY B); F = FORC FX 1000. B; "
+    let hand = numbers("$start K = MANU 'RIGI' L (MOTS 'UX' 'UY') (PROG $xx) (PROG $xy $yy) (PROG ${-xx} ${-xy} $xx) (PROG ${-xy} ${-yy} $xy $yy); S = RESO (K ET BL) F; R = REAC (K ET BL) S; MESS (EXTR S UX B) (EXTR R FY B) (EXTR R FX A);")
+    let own = numbers("$start MO = MODE L MECANIQUE BARR; K = RIGI MO (MATE MO YOUN 8.E10 SECT 5.E-4); S = RESO (K ET BL) F; R = REAC (K ET BL) S; MESS (EXTR S UX B) (EXTR R FY B) (EXTR R FX A);")
+    assert agree(hand, own, 1.0e-12)
+    assert agree(hand[0..1].to_vec(), [1000.0 / (0.36 * k)], 1.0e-12)
+}
+
+test "a matrix by hand of heat and of a species" {
+    let heat = numbers("OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; K = MANU 'RIGI' L (MOTS 'T') 'DUAL' (MOTS 'Q') (PROG 5. -5. 5.); BL = BLOQ T A; S = RESO (K ET BL) (MANU 'CHPO' B 'Q' 10.); MESS (EXTR S T B) (EXTR (REAC (K ET BL) S) 'Q' A);")
+    assert agree(heat, [2.0, -10.0], 1.0e-14)
+    let start = "OPTI DIME 1 ELEM SEG2; A = POIN 0.; B = POIN 1.; L = DROI 1 A B; MO = MODE L DIFFUSION INCO 'LI' 'FLLI'; "
+    let salt = numbers("$start K = MANU 'RIGI' L (MOTS 'LI') 'DUAL' (MOTS 'FLLI') (PROG 5. -5. 5.); BL = BLOQ LI A; S = RESO (K ET BL) (FLUX MO 10. B); MESS (EXTR S 'LI' B) (EXTR (REAC (K ET BL) S) 'FLLI' A);")
+    assert agree(salt, [2.0, -10.0], 1.0e-14)
+    assert refused("$start K = MANU 'RIGI' L (MOTS 'LI') 'DUAL' (MOTS 'QLI') (PROG 5. -5. 5.);", "VALEUR", "n'est pas la duale de 'LI' (FLLI attendue)")
+}
+
+test "what MANU 'RIGI' refuses" {
+    let start = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.; L = DROI 2 A B; U = MOTS 'UX'; W = MOTS 'UX' 'UY'; "
+    for (words, kind, why) in [
+        // Refused before anything else is read, even for terms that happen to be symmetric.
+        ("L U 'QUEL' (PROG 1. 2. 3. 4.)", "NON SUPPORTE", "'QUEL'"),
+        ("L U 'QUEL' (PROG 1. 2. 2. 4.)", "NON SUPPORTE", "'QUEL'"),
+        ("L U 'ANTI' (PROG 0. -1. 0.)", "NON SUPPORTE", "'ANTI'"),
+        ("L 'QUEL'", "NON SUPPORTE", "'QUEL'"),
+        ("L U (PROG 1. 2. 3. 4.)", "VALEUR", "non symetrique"),
+        ("L U (PROG 1. 2.) (PROG 2.000001 4.)", "VALEUR", "non symetrique"),
+        ("L W U (PROG 1. 2. 3.)", "NON SUPPORTE", "d'un noeud a l'autre"),
+        ("L U (MOTS 'UY') (PROG 1. 2. 3.)", "NON SUPPORTE", "d'un noeud a l'autre"),
+        ("L U U U (PROG 1. 2. 3.)", "VALEUR", "3 LISTMOTS"),
+        ("L (MOTS 'UX' 'UX') (PROG 1. 2. 3.)", "VALEUR", "en double"),
+        ("L (MOTS 'DEPL') (PROG 1. 2. 3.)", "VALEUR", "plusieurs inconnues"),
+        ("L (MOTS 'ZZ') (PROG 1. 2. 3.)", "VALEUR", "inconnue 'ZZ'"),
+        ("L (MOTS) (PROG 1. 2. 3.)", "VALEUR", "vide"),
+        ("L U 'DUAL' (MOTS 'FY') (PROG 1. 2. 3.)", "VALEUR", "n'est pas la duale"),
+        ("L W 'DUAL' (MOTS 'FY' 'FX') (PROG 1. 0. 1. 0. 0. 1. 0. 0. 0. 1.)", "VALEUR", "n'est pas la duale"),
+        ("L U 'DUAL' (MOTS 'FX' 'FY') (PROG 1. 2. 3.)", "VALEUR", "1 inconnues et 2 duales"),
+        ("L U 'DUAL' (PROG 1. 2. 3.)", "TYPE", "LISTMOTS des duales"),
+        ("L U (PROG 1. 2.)", "VALEUR", "2 termes pour une matrice de 2 lignes"),
+        ("L U (PROG 1.) (PROG 2.)", "VALEUR", "ligne 2 de 1 termes"),
+        ("L U (PROG 1. 2.) (PROG 2. 3.) (PROG 1.)", "VALEUR", "3 LISTREEL"),
+        ("L U", "VALEUR", "0 LISTREEL"),
+        ("U (PROG 1. 2. 3.)", "TYPE", "POINT ou MAILLAGE"),
+        ("L (PROG 1. 2. 3.)", "TYPE", "LISTMOTS des inconnues"),
+        ("(L ET (MANU TRI3 A B (0. 1.))) U (PROG 1. 2. 3.)", "VALEUR", "une meme forme est attendue"),
+        ("(VIDE 'MAILLAGE') U (PROG 1. 2. 3.)", "VALEUR", "maillage vide"),
+        ("(MANU 'CHPO' L 'UX' 1.) 'DIAG'", "NON SUPPORTE", "CHPOINT"),
+        ("(MANU 'CHPO' L 'UX' 1.)", "NON SUPPORTE", "CHPOINT"),
+        ("(MANU 'CHPO' L 'UX' 1.) 'COLO' A 'UX'", "NON SUPPORTE", "CHPOINT"),
+        ("L U (PROG 1. 2. 3.) 'LIGN'", "NON SUPPORTE", "'LIGN'"),
+        ("L U (PROG ((1.E15 + (1. / 3.)) - 1.E15) 0. 3.)", "VALEUR", "precision insuffisante"),
+    ] { assert refused("$start K = MANU 'RIGI' $words;", kind, why) }
+}
+
+// ---------------------------------------------------------------- shared parts, shapes, lists
+
+// A bar gives its two results at its center, a beam at its ends: as many points, not the
+// same ones.
+test "two models whose points stand elsewhere are refused in either order" {
+    let start = "OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (2. 0.); A = MODE V MECANIQUE BARR; B = MODE V MECANIQUE POUT; X = COOR 1 V; "
+    for models in ["(A ET B)", "(B ET A)"] {
+        assert refused("$start C = CHAN 'CHAM' X $models 'STRESSES';", "NON SUPPORTE", "points d'integration differents")
+        assert refused("$start C = MANU 'CHML' $models 'SCAL' (PROG 1. 2.) 'STRESSES';", "NON SUPPORTE", "points d'integration differents")
+        // At the nodes both laws stand at the same places.
+        assert agree(listed("$start LIST (EXTR (CHAN 'CHAM' X $models) 'VALE' 'SCAL');"), [0.0, 2.0], 0.0)
+        assert agree(listed("$start LIST (EXTR (MANU 'CHML' $models 'SCAL' (PROG 1. 2.)) 'VALE' 'SCAL');"), [1.0, 2.0], 0.0)
+    }
+}
+
+// The shape functions add up to 1, under the least normal real and near the largest too.
+test "CHAN 'CHAM' keeps a constant of any size" {
+    for elem in ["TRI3", "QUA4"] {
+        for value in ["5.E-324", "1.E-323", "-5.E-324", "1.E308", "-1.7E308", "1.1E-310"] {
+            for place in ["NOEUD", "GRAVITE", "RIGIDITE", "MASSE", "STRESSES"] {
+                let got = text("${strip(elem, 1)} G = CHAN 'CHAM' (MANU 'CHPO' V 'X' $value) (MODE V MECANIQUE) '$place'; MESS ((MINI G) EGA $value) ((MAXI G) EGA $value);")
+                if got != "VRAI VRAI" { dbg("$elem $value $place $got"); assert false }
+            }
+        }
+    }
+}
+
+// The mean of 0, 1 and 2 steps of the least real is one step; of 1e308, 1e308 and -1e308 it
+// is a third of 1e308. An end of a beam takes nothing from the other.
+test "CHAN 'CHAM' interpolates values of any size" {
+    let tri = "OPTI DIME 2; V = MANU TRI3 (0. 0.) (1. 0.) (0. 1.); MO = MODE V MECANIQUE; "
+    assert text("$tri F = MANU 'CHPO' V 'X' (PROG 0. 5.E-324 1.E-323); G = CHAN 'CHAM' F MO 'GRAVITE'; MESS ((MAXI G) EGA 5.E-324);") == "VRAI"
+    let big = numbers("$tri F = MANU 'CHPO' V 'X' (PROG 1.E308 1.E308 -1.E308); MESS (MAXI (CHAN 'CHAM' F MO 'GRAVITE'));")
+    assert agree(big, [1.0e308 / 3.0], 1.0e-14)
+    let beam = "OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (1. 0.); F = MANU 'CHPO' V 'X' (PROG 1.E308 5.E-324); G = CHAN 'CHAM' F (MODE V MECANIQUE POUT) 'STRESSES'; MESS ((MAXI G) EGA 1.E308) ((MINI G) EGA 5.E-324);"
+    assert text(beam) == "VRAI VRAI"
+}
+
+// Values that cancel leave the small ones whole, in whatever order the corners come.
+test "CHAN 'CHAM' keeps what large values leave once they cancel" {
+    let quad = "OPTI DIME 2; V = MANU QUA4 (0. 0.) (1. 0.) (1. 1.) (0. 1.); MO = MODE V MECANIQUE; "
+    for values in ["1.E308 -1.E308 1.E-20 1.E-20", "1.E308 1.E-20 -1.E308 1.E-20", "1.E308 1.E-20 1.E-20 -1.E308", "1.E-20 1.E308 -1.E308 1.E-20", "1.E-20 1.E308 1.E-20 -1.E308", "1.E-20 1.E-20 1.E308 -1.E308", "-1.E308 1.E-20 1.E308 1.E-20"] {
+        let got = text("$quad LIST (CHAN 'CHAM' (MANU 'CHPO' V 'X' (PROG $values)) MO 'GRAVITE');")
+        if !got.ends_with("X=5.00000000000000E-21") { dbg("$values : $got"); assert false }
+    }
+    // A quarter of 4, 3 and 2 steps of the least real is one step, 3/4 of a step rounds to
+    // one and half a step to none.
+    for (values, wanted) in [
+        ("1.E308 -1.E308 0. 2.E-323", "5.E-324"),
+        ("-1.E308 0. 1.E308 1.5E-323", "5.E-324"),
+        ("1.E308 -1.E308 0. 1.E-323", "0."),
+        ("1.E308 -1.E308 0. -1.5E-323", "-5.E-324"),
+    ] {
+        let got = text("$quad MESS ((MAXI (CHAN 'CHAM' (MANU 'CHPO' V 'X' (PROG $values)) MO 'GRAVITE')) EGA $wanted);")
+        if got != "VRAI" { dbg("$values : $got"); assert false }
+    }
+}
+
+// The corners count -1/4 and the middles 1/2 at the center: 3e308 is no real.
+test "CHAN 'CHAM' refuses a value past the largest real" {
+    let quad = "OPTI DIME 2; V = MANU QUA8 (0. 0.) (1. 0.) (2. 0.) (2. 1.) (2. 2.) (1. 2.) (0. 2.) (0. 1.); MO = MODE V MECANIQUE; "
+    assert refused("$quad F = MANU 'CHPO' V 'X' (PROG -1.E308 1.E308 -1.E308 1.E308 -1.E308 1.E308 -1.E308 1.E308); G = CHAN 'CHAM' F MO 'GRAVITE';", "VALEUR", "valeur non finie")
+}
+
+// A quarter of a step past the largest real, or a quarter of the least one, rounds to it.
+test "CHAN 'CHAM' refuses a sum past the largest real that rounds to it" {
+    let quad = "OPTI DIME 2; V = MANU QUA8 (0. 0.) (1. 0.) (2. 0.) (2. 1.) (2. 2.) (1. 2.) (0. 2.) (0. 1.); MO = MODE V MECANIQUE; "
+    let (most, least, part) = ("1.7976931348623157E308", "5.E-324", "1.99584030953472E292")
+    for (s, o) in [("", "-"), ("-", "")] {
+        for third in ["$o$part", "$o$least"] {
+            assert refused("$quad F = MANU 'CHPO' V 'X' (PROG 0. $s$most $third $s$most 0. 0. 0. 0.); G = CHAN 'CHAM' F MO 'GRAVITE';", "VALEUR", "valeur non finie")
+        }
+        for third in ["0.", "$s$least"] {
+            assert text("$quad F = MANU 'CHPO' V 'X' (PROG 0. $s$most $third $s$most 0. 0. 0. 0.); MESS ((MAXI (CHAN 'CHAM' F MO 'GRAVITE')) EGA $s$most);") == "VRAI"
+        }
+    }
+}
+
+// The mean of 1 and 2 steps of the least real is not a real: what rounding it leaves out,
+// half a step, is kept as a whole one and grows with the field.
+test "CHAN 'CHAM' never takes a rounded mean for an exact one" {
+    let bar = "OPTI DIME 2 ELEM SEG2; V = DROI 1 (0. 0.) (2. 0.); MO = MODE V MECANIQUE BARR; G = CHAN 'CHAM' (MANU 'CHPO' V 'YOUN' (PROG 5.E-324 1.E-323)) MO 'GRAVITE'; "
+    assert refused("$bar H = (G * 1.E308) * 1.E16; K = RIGI MO (H ET (MANU 'CHML' MO 'SECT' 1.));", "VALEUR", "precision insuffisante")
+    provide { std.sys.SystemFs } {
+        let root = fresh("least")
+        let done = play(root.clone(), "$bar OPTI 'SAUV' 's'; SAUV G;")
+        // Two steps of the least real, off by one.
+        let kept = read("$root/s")
+        if !kept.contains("\"YOUN\" 1 3 1 2 1 1 0") { dbg("$done $kept"); assert false }
+    }
+}
+
+test "MANU 'RIGI' wants one shape and as many duals as unknowns" {
+    let mixed = "OPTI DIME 2; A = 0. 0.; B = 2. 0.; V = (MANU TRI3 A B (0. 1.)) ET (MANU SEG3 A (1. 0.) B); "
+    assert refused("$mixed K = MANU 'RIGI' V (MOTS 'UX') (PROG 1. 0. 1. 0. 0. 1.);", "VALEUR", "une meme forme est attendue")
+    let start = "OPTI DIME 2 ELEM SEG2; L = DROI 1 (0. 0.) (1. 0.); U = MOTS 'UX'; D = MOTS 'FX'; "
+    for words in ["U U 'DUAL' D", "U 'DUAL' D D"] { assert refused("$start K = MANU 'RIGI' L $words (PROG 1. 0. 1.);", "VALEUR", "autant sont attendus") }
+    for words in ["U 'DUAL' D", "U U 'DUAL' D D"] { assert text("$start K = MANU 'RIGI' L $words (PROG 1. 0. 1.); MESS (EXTR (EXTR K 'COMP' 'DUAL') 1);") == "FX" }
+}
+
+// ---------------------------------------------------------------- TALP
+
+// Plane strain, E = 2e9, nu = 0.25, ALPH = 1e-5: E ALPH / (1 - 2 nu) = 4e4 for a degree.
+test "THET counts from TALP, else from TREF, else from zero" {
+    let start = "${strip("QUA4", 2)} MO = MODE V MECANIQUE ELASTIQUE; T = MANU 'CHPO' V 'T' 50.; "
+    let froms: Vec<(str, f64)> = [("", 0.0), ("TREF 20.", 20.0), ("TALP 35.", 35.0), ("TALP 35. TREF 20.", 35.0), ("TREF 20. TALP -10.", -10.0), ("TALP 0. TREF 20.", 0.0)]
+    for (more, from) in froms {
+        let got = numbers("$start S = THET MO (MATE MO YOUN 2.E9 NU 0.25 ALPH 1.E-5 $more) T; MESS (MINI (EXCO S SMXX)) (MAXI (EXCO S SMYY)) (MAXI (EXCO S SMZZ)) (MAXI (EXCO S SMXY)) (MINI (EXCO S SMXY));")
+        let push = 4.0e4 * (50.0 - from)
+        if !agree(got, [push, push, push, 0.0, 0.0], 1.0e-13) { dbg("$more"); assert false }
+    }
+    assert refused("$start MA = MATE (MODE V MECANIQUE ORTHOTROPE) TALP 3.;", "TYPE", "'TALP' est reserve")
+}
+
+// A free bar of 2.5 warmed to 90 from TREF = 15 with ALPH = 2e-5 grows by
+// 2e-5 * 75 * 2.5 = 3.75e-3, whatever TALP is. Held, it pushes E S 1.5e-3.
+test "PASAPAS strains by the rise from TREF whatever TALP is" {
+    let start = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 2.5 0.; L = DROI 2 A B; EV = EVOL MANU (PROG 0. 1.) (PROG 0. 1.); "
+    let laws: Vec<(str, str)> = [("ELASTIQUE", ""), ("ELASTIQUE PLASTIQUE PARFAIT", "SIGY 1.E12")]
+    for (law, more) in laws {
+        for (free, held) in [(true, "BLOQ DEPL A"), (false, "(BLOQ DEPL A) ET (BLOQ UX B)")] {
+            for talp in ["", "TALP 40.", "TALP -60."] {
+                let got = numbers("$start MO = MODE L MECANIQUE $law BARR; TB = TABLE; TB . 'MODELE' = MO; TB . 'CARACTERISTIQUES' = MATE MO YOUN 1.E11 SECT 1.E-3 ALPH 2.E-5 TREF 15. $more $talp; TB . 'BLOCAGES_MECANIQUES' = ($held) ET (BLOQ UY (L ELEM 2)); TB . 'CHARGEMENT' = CHAR 'THER' (MANU 'CHPO' L 'T' 90.) EV; TB . 'TEMPS_CALCULES' = PROG 0. 1.; PASAPAS TB; U = TB . 'DEPLACEMENTS' . 1; S = TB . 'CONTRAINTES' . 1; MESS (1.E3 * (EXTR U UX B)) (1.E-5 * (MINI (EXCO S EFFX)));")
+                if !agree(got, if free { [3.75, 0.0] } else { [0.0, -1.5] }, 1.0e-9) { dbg("$law $held $talp"); assert false }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- SAUV and REST
+
+priv fn fresh(name: str) -> str needs { std.sys.Fs } {
+    let root = "build/wave7gc/$name"
+    let made = try {
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+    root
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(absent)" } }
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert done
+}
+
+/// Runs `REST` on `content` in a session that must come out of it unchanged.
+priv fn unread(root: str, content: str) -> str needs { std.sys.Fs } {
+    put("$root/bad", content)
+    let out = play(root.clone(), "OPTI DIME 2 ERRE IGNORE; X = 5; OPTI 'REST' 'bad'; REST; Q = 1. 1.; MESS X Q (TYPE C);")
+    assert out.ends_with("5 POINT 1 MOT")
+    out
+}
+
+test "the new objects are saved, read and written again alike" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("whole")
+        let make = "${strip("QUA4", 2)} MO = MODE V MECANIQUE ELASTIQUE; T = COOR 1 V; C0 = MANU 'CHML' V 'X' 0.1 'Y' VRAI; C1 = CHAN 'CHAM' T MO; C2 = CHAN 'CHAM' T MO 'GRAVITE'; C3 = CHAN 'CHAM' T MO 'RIGIDITE'; C4 = CHAN 'CHAM' T MO 'MASSE'; C5 = CHAN 'CHAM' T MO 'STRESSES'; C6 = MANU 'CHML' (CHAN QUAF V) 'X' 2.; K = MANU 'RIGI' V (MOTS 'UX') 'DUAL' (MOTS 'FX') (PROG 3. -1. 3. -1. -1. 3. -1. -1. -1. 3.); BL = BLOQ UX A; MA = MATE MO YOUN 2.E9 NU 0.25 ALPH 1.E-5 TALP -7. TREF 20.; "
+        let show = "LIST C0; LIST C1; LIST C2; LIST C3; LIST C4; LIST C5; LIST C6; S = RESO (K ET BL) (FORC FX 2. B); LIST (EXCO S 'UX' 'UX'); LIST (THET MO MA (MANU 'CHPO' V 'T' 50.)); LIST (C3 + (MANU 'CHML' MO 'SCAL' 1. 'RIGIDITE')); "
+        let first = play(root.clone(), "$make OPTI 'SAUV' 's'; SAUV; $show")
+        let kept = read("$root/s")
+        assert first.contains("MCHAML") && !first.contains("ERREUR") && kept.starts_with("GIBIANE-BLOOD-SAUV-V1\n")
+        let second = play(root.clone(), "OPTI 'REST' 's'; REST; OPTI 'SAUV' 't'; SAUV; $show")
+        assert second == first
+        assert read("$root/t") == kept
+    }
+}
+
+test "the ranks of the supports, old and new" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("ranks")
+        // Points of a field, then the rank of where they stand: 0 to 2 are those of every
+        // earlier file.
+        for (words, wanted) in [
+            ("MATE MO YOUN 3.", "\"YOUN\" 1 0 "),
+            ("SIGM MO (MATE MO YOUN 3. NU 0.2) (MANU 'CHPO' V 'UX' 0. 'UY' 0.)", "\"SMXY\" 4 1 "),
+            ("CHAN 'NOEUD' MO (MATE MO YOUN 3.)", "\"YOUN\" 4 2 "),
+            ("MANU 'CHML' MO 'X' 1.", "\"X\" 4 2 "),
+            ("MANU 'CHML' MO 'X' 1. 'STRESSES'", "\"X\" 4 1 "),
+            ("MANU 'CHML' MO 'X' 1. 'GRAVITE'", "\"X\" 1 3 "),
+            ("MANU 'CHML' MO 'X' 1. 'RIGIDITE'", "\"X\" 4 4 "),
+            ("MANU 'CHML' MO 'X' 1. 'MASSE'", "\"X\" 9 5 "),
+        ] {
+            let done = play(root.clone(), "${strip("QUA4", 1)} MO = MODE V MECANIQUE; C = $words; OPTI 'SAUV' 'r'; SAUV C;")
+            if !read("$root/r").contains(wanted) { dbg("$words : $done"); assert false }
+        }
+    }
+}
+
+/// The number one, as the files write it, and a file that holds a single object `C`.
+const ONE: str = "4607182418800017408"
+
+priv fn saved(object: str) -> str { "GIBIANE-BLOOD-SAUV-V1\nspace 2 1\npoints 4\np 0 0 0 0 0 0 0 \np $ONE 0 0 0 0 0 0 \np $ONE $ONE 0 0 0 0 0 \np 0 $ONE 0 0 0 0 0 \ntables 0\nobjects 1\n\"C\" $object \nend\n" }
+
+/// A field `X` on one element, whose `points` stand at a rank, with `count` values.
+priv fn field(shape: str, points: u64, place: str, count: u64) -> str {
+    let conn = match shape { "SEG2" => "2 0 1", "POI1" => "1 0", "TRI3" => "3 0 1 2", _ => "4 0 1 2 3" }
+    let data = "$count"
+    for _ in 0..count { data.push(" $ONE") }
+    saved("MCHAML 1 $shape $conn 1 \"X\" $points $place $data 0 0")
+}
+
+test "a damaged support or matrix is refused whole" {
+    provide { std.sys.SystemFs } {
+        let root = fresh("damaged")
+        for (shape, points, place) in [("QUA4", 1u64, "3"), ("QUA4", 4, "4"), ("QUA4", 9, "4"), ("QUA4", 9, "5"), ("TRI3", 1, "4"), ("TRI3", 3, "4"), ("TRI3", 6, "4"), ("TRI3", 6, "5"), ("SEG2", 1, "4"), ("SEG2", 2, "4"), ("SEG2", 3, "4"), ("SEG2", 3, "5"), ("SEG2", 4, "5"), ("POI1", 1, "4")] {
+            put("$root/good", field(shape, points, place, points))
+            let out = play(root.clone(), "OPTI 'REST' 'good'; REST; MESS (DIME (EXTR C 'VALE' 'X'));")
+            if out != "$points" { dbg("$shape $points $place : $out"); assert false }
+        }
+        for (shape, points, place, count) in [
+            ("QUA4", 1u64, "6", 1u64), ("QUA4", 1, "99", 1), ("QUA4", 1, "-1", 1), ("QUA4", 1, "x", 1),
+            ("QUA4", 2, "3", 2), ("QUA4", 4, "3", 4), ("QUA4", 1, "4", 1), ("QUA4", 8, "4", 8), ("QUA4", 4, "5", 4), ("QUA4", 1, "5", 1),
+            ("TRI3", 2, "4", 2), ("TRI3", 3, "5", 3), ("SEG2", 4, "4", 4), ("SEG2", 2, "5", 2), ("POI1", 1, "5", 1),
+            ("QUA4", 0, "3", 0), ("QUA4", 0, "4", 0), ("QUA4", 0, "5", 0), ("QUA4", 4, "4", 3), ("QUA4", 9, "5", 10),
+        ] {
+            let out = unread(root, field(shape, points, place, count))
+            if !out.contains("[VALEUR]") { dbg("$shape $points $place $count : $out"); assert false }
+        }
+        // A matrix made by hand is as checked as the others: 1 0 ; 1 1 is not symmetric.
+        assert unread(root, saved("RIGIDITE 1 2 0 1 1 1 4 $ONE 0 $ONE $ONE 0 0")).contains("non symetrique")
+    }
+}
+
+/// A file of before `RT` was the name of a rotation: a species of that name.
+priv fn old_species(dual: str) -> str { "GIBIANE-BLOOD-SAUV-V1\nspace 2 2\npoints 2\np 4607182418800017408 0 0 0 0 0 0 \np 4611686018427387904 0 0 0 0 0 0 \ntables 0\nobjects 4\n\"A\" POINT 0 \n\"B\" POINT 1 \n\"L\" MAILLAGE \"DEFA\" 1 SEG2 2 0 1 0 \n\"MO\" MMODEL 1 SEG2 2 0 1 7 2 2 0 0 \"RT\" \"$dual\" \nend\n" }
+
+test "RT by hand is the rotation, or the species of an old file" {
+    let bare = "OPTI DIME 2 ELEM SEG2 MODE AXIS; A = 1. 0.; K = MANU 'RIGI' A (MOTS 'UR' 'UZ' 'RT') 'DUAL' (MOTS 'FR' 'FZ' 'MT') (PROG 2. 0. 4. 0. 0. 8.); S = RESO K ((FORC FR 2. A) ET (MOME 16. A)); MESS (EXTR S UR A) (EXTR S UZ A) (EXTR S RT A);"
+    assert agree(numbers(bare), [1.0, 0.0, 2.0], 1.0e-14)
+    provide { std.sys.SystemFs } {
+        for dual in ["MT", "QR"] {
+            let root = fresh("species-$dual")
+            put("$root/s", old_species(dual))
+            let load = "OPTI DIME 2 ELEM SEG2 MODE AXIS; OPTI 'REST' 's'; REST; "
+            // Beside displacements it turns, with or without the names of the loads.
+            for words in ["", "'DUAL' (MOTS 'FR' 'FZ' 'MT')"] {
+                let got = parsed(play(root.clone(), "$load K = MANU 'RIGI' A (MOTS 'UR' 'UZ' 'RT') $words (PROG 2. 0. 4. 0. 0. 8.); S = RESO (K ET (BLOQ UZ A)) ((FORC FR 2. A) ET (MOME 16. A)); MESS (EXTR S UR A) (EXTR S RT A);"))
+                assert agree(got, [1.0, 2.0], 1.0e-14)
+            }
+            let alone = play(root.clone(), "$load K = MANU 'RIGI' A (MOTS 'RT') (PROG 8.);")
+            assert alone.starts_with("VALEUR") && alone.contains("ancien fichier")
+        }
+        // Its own flux tells the species.
+        let got = parsed(play("build/wave7gc/species-QR", "OPTI DIME 2 ELEM SEG2 MODE AXIS; OPTI 'REST' 's'; REST; K = MANU 'RIGI' L (MOTS 'RT') 'DUAL' (MOTS 'QR') (PROG 5. -5. 5.); BL = BLOQ RT A; S = RESO (K ET BL ET (0. * (COND MO (MATE MO KD 1.)))) (MANU 'CHPO' B 'QR' 10.); MESS (EXTR S RT B);"))
+        assert agree(got, [2.0], 1.0e-14)
+    }
+}

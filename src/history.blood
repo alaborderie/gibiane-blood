@@ -118,14 +118,14 @@ priv fn local_response(z: Zone, m: Props, law: Option<Hardening>, st: Station, l
     let less: Vec<f64> = Vec.filled(rows, 0.0)
     let .Some(h) = law else {
         if temperature is .Some(t) {
-            let hot = thermal_stress(z, m, t)?
+            let hot = thermal_stress(z, m, t, m.rest())?
             for r in 0..hot.len() { less[r] = hot[r] }
         }
         let stress = Vec.from_fn(rows) { r => algebra.dot_less(st.s, r * n, local, less[r]) }
         return Local { stress, operator: st.s.clone(), memory: memory.clone(), free: largest_of(less) }
     }
     if temperature is .Some(t) {
-        let swelling = m.need("ALPH")? * (t - (m.find("TREF") ?? 0.0))
+        let swelling = m.need("ALPH")? * (t - m.rest())
         let normal: u64 = if z.law == .Bar { 1 } else { 3 }
         for r in 0..normal { less[r] = swelling }
     }
@@ -247,7 +247,7 @@ fn swelling(z: Zone, m: Props, rule: Rule, purpose: Purpose, q: u64, errors: Vec
         let nodes = rule.nodes[if q < rule.nodes.len() { q } else { 0 }].clone()
         for k in 0..errors.len() { by += nodes[k].v.abs() * errors[k] }
     }
-    thermal_stress(z, m, (m.find("TREF") ?? 0.0) + by)?.map { x => x.abs() }
+    thermal_stress(z, m, m.rest() + by, m.rest())?.map { x => x.abs() }
 }
 
 priv fn sizes(all: Map<u64, f64>) -> Map<u64, f64> {

@@ -697,6 +697,53 @@ pub fn Machine.interpolate_field(mut m: Machine, mut a: Args) -> Value fails { f
     .Nodal(fem.int_comp(m.geo, m.dimension()?, source, field, target)?)
 }
 
+/// The support a word names, for a field on the elements of a model.
+fn support_word(word: str) -> Option<fem.Place> {
+    match syntax.four(std.text.ascii_upper_str(word)) {
+        "NOEU" => .Some(.Nodes),
+        "GRAV" => .Some(.Center),
+        "RIGI" => .Some(.Stiff),
+        "MASS" => .Some(.Mass),
+        "STRE" => .Some(.Gauss),
+        _ => .None,
+    }
+}
+
+/// `'CHAM' field (mesh | model) (support) (subtype | 'TYPE' subtype)`: a CHPOINT on
+/// elements. The subtype is checked and not kept.
+priv fn Machine.spread_nodal(m: Machine, mut a: Args) -> fem.ElementField fails { fault.Fault } {
+    if a.items.any({ v => v is .Element(_) }) { fail a.error(.Unsupported, "'CHAM' : changement de support d'un MCHAML") }
+    let f = a.nodal()?
+    let model: Option<fem.Model> = if a.items.any({ v => v is .Model(_) }) { .Some(a.model()?) } else { .None }
+    let q: Option<mesh.Mesh> = if model is .None { a.opt_mesh() } else { .None }
+    if model is .None && q is .None { fail a.error(.Type, "MAILLAGE ou MMODEL attendu apres 'CHAM'") }
+    let place: Option<fem.Place> = .None
+    let subtype: Option<str> = .None
+    while a.opt_word() is .Some(word) {
+        let named = syntax.four(std.text.ascii_upper_str(word)) == "TYPE"
+        if !named && support_word(word) is .Some(at) {
+            if place is .Some(_) { fail a.error(.Value, "'CHAM' : deux supports demandes") }
+            place = .Some(at)
+            continue
+        }
+        let given = if named { a.word()? } else { word }
+        if subtype is .Some(before) { fail a.error(.Value, "'CHAM' : deux sous-types demandes, '$before' et '$given'") }
+        subtype = .Some(given)
+    }
+    a.done()?
+    let at: fem.Place = place ?? .Nodes
+    if q is .Some(on) {
+        if at != .Nodes { fail a.error(.Type, "'CHAM' : seul 'NOEUD' est un support sur un MAILLAGE, les autres demandent un MMODEL") }
+        if on.count() == 0 { fail a.error(.Value, "'CHAM' : maillage vide") }
+        return fem.on_elements(m.geo, f, fem.supports_of(on), "CHAN 'CHAM'")?
+    }
+    let zones = if model is .Some(x) { x.zones.clone() } else { [] }
+    if zones.is_empty() { fail a.error(.Value, "'CHAM' : modele vide") }
+    let layered = f.parts.any { p => p.comp is "TINF" | "TSUP" }
+    if layered && zones.any({ z => z.law == .Shell || z.law.is_thin_shell() }) { fail a.error(.Unsupported, "'CHAM' : temperature variable dans l'epaisseur d'une coque (T, TINF, TSUP)") }
+    fem.on_elements(m.geo, f, fem.Model { zones }.supports(at, "CHAN 'CHAM'")?, "CHAN 'CHAM'")?
+}
+
 pub fn Machine.change(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
     let word = a.word()?
     match syntax.four(std.text.ascii_upper_str(word)) {
@@ -729,8 +776,9 @@ pub fn Machine.change(mut m: Machine, mut a: Args) -> Value fails { fault.Fault 
             let _ = a.flag("MOYE")
             .Nodal(fem.averaged(m.geo, on_model(model, a.element_fields(), a)?, sum)?)
         },
+        "CHAM" => .Element(m.spread_nodal(mut a)?),
         "COMP" => a.rename()?,
-        _ => fail a.error(.Unsupported, "option '$word' (disponibles : POI1, TRI3, QUAD, QUAF, LINE, NOEUD, CHPO, COMP)"),
+        _ => fail a.error(.Unsupported, "option '$word' (disponibles : POI1, TRI3, QUAD, QUAF, LINE, NOEUD, CHPO, CHAM, COMP)"),
     }
 }
 

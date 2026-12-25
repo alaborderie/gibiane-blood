@@ -54,7 +54,7 @@ const LAWS: [fem.Law; 11] = [.Bar, .Beam, .Timoshenko, .Shell, .Solid, .Thermal,
 const FICK: u64 = 7
 const PLASTICITIES: [fem.Plasticity; 4] = [.Elastic, .Isotropic, .Perfect, .Kinematic]
 const PLANES: [fem.Plane; 3] = [.Stress, .Strain, .Axis]
-const PLACES: [fem.Place; 3] = [.Constant, .Gauss, .Nodes]
+const PLACES: [fem.Place; 6] = [.Constant, .Gauss, .Nodes, .Center, .Stiff, .Mass]
 const SENSES: [fem.Sense; 3] = [.Equal, .AtMost, .AtLeast]
 
 priv fn law_rank(l: fem.Law) -> u64 {
@@ -65,7 +65,7 @@ priv fn plasticity_rank(p: fem.Plasticity) -> u64 { match p { .Elastic => 0, .Is
 
 priv fn plane_rank(p: fem.Plane) -> u64 { match p { .Stress => 0, .Strain => 1, .Axis => 2 } }
 
-priv fn place_rank(p: fem.Place) -> u64 { match p { .Constant => 0, .Gauss => 1, .Nodes => 2 } }
+priv fn place_rank(p: fem.Place) -> u64 { match p { .Constant => 0, .Gauss => 1, .Nodes => 2, .Center => 3, .Stiff => 4, .Mass => 5 } }
 
 /// True for the word that asks for the text format, which is the only one here.
 /// Binary formats are refused. Words are compared whole: `formation` is a name.
@@ -802,7 +802,7 @@ priv fn Reader.field_zone(mut r: Reader) -> fem.FieldZone fails { fault.Fault } 
     let part = r.part()?
     let comps = r.words()?
     let points = r.below(MAX_WIDTH + 1, "nombre de points")?
-    let place = PLACES[r.below(3, "support")?]
+    let place = PLACES[r.below(PLACES.len(), "support")?]
     let data = r.finites()?
     let offs = r.bounds()?
     let kind = r.below(5, "nature du materiau")?

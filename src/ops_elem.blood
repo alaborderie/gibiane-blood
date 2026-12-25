@@ -165,11 +165,13 @@ priv fn Machine.piece(m: Machine, q: mesh.Mesh, mut a: Args) -> mesh.Mesh fails 
     }
 }
 
-/// `MANU`: elements from their points, or a CHPOINT from its values.
+/// `MANU`: elements from their points, or a field or a matrix from its values.
 fn Machine.by_hand(mut m: Machine, mut a: Args) -> Value fails { fault.Fault } {
     let word = a.word()?
     let kind = short(word)
     if kind == "CHPO" { return .Nodal(m.field_by_hand(mut a)?) }
+    if kind == "CHML" { return .Element(m.element_field_by_hand(mut a)?) }
+    if kind == "RIGI" { return .Stiffness(m.matrix_by_hand(mut a)?) }
     let .Some(shape) = mesh.Shape.parse(kind) else { fail a.error(.Unsupported, "option '$word'") }
     let color: str = if a.opt_word() is .Some(w) { a.color_named(w)? } else { m.color.clone() }
     let conn: Vec<u64> = []
@@ -233,6 +235,230 @@ priv fn Machine.field_by_hand(m: Machine, mut a: Args) -> fem.NodalField fails {
         out.parts.push(gathered(fem.NodalPart.uniform(name, places, fem.Fine.of(x)), nature == "DISC", a)?)
     }
     out
+}
+
+/// Whether argument `i` is a word.
+priv fn Args.is_word(a: Args, i: u64) -> bool { i < a.items.len() && a.items[i] is .Word(_) }
+
+/// `'CHML' (mesh | model) ('REPA') name value ... ('TYPE' word) ('CONS' word) (support)`:
+/// a number, a LOGIQUE (1 true, 2 false) or a LISTREEL for each component. The subtype
+/// and the constituent are checked and not kept. A word right before a value is always
+/// the name of a component.
+priv fn Machine.element_field_by_hand(m: Machine, mut a: Args) -> fem.ElementField fails { fault.Fault } {
+    if a.items.len() > 1 && a.is_word(0) && a.is_word(1) && (match a.items[0] { .Word(w) => short(w) == "EVOL", _ => false }) { fail a.error(.Unsupported, "'CHML' 'EVOL' : champ d'evolutions") }
+    let model: Option<fem.Model> = if a.items.any({ v => v is .Model(_) }) { .Some(a.model()?) } else { .None }
+    let on: mesh.Mesh = if model is .None { a.mesh()? } else { mesh.empty("DEFA") }
+    let names: Vec<str> = []
+    let values: Vec<Value> = []
+    let place: Option<fem.Place> = .None
+    let by_element = false
+    let said: Vec<str> = []
+    while !a.items.is_empty() {
+        let .Word(word) = a.items[0].clone() else { fail a.error(.Type, "nom de composante attendu, pas ${a.items[0].type_name()}") }
+        let _ = a.items.try_remove(0)
+        if !a.items.is_empty() && !a.is_word(0) {
+            let name = std.text.ascii_upper_str(word).trim().clone()
+            if name.is_empty() || name.len() > 8 { fail a.error(.Value, "nom de composante '$word' (8 caracteres au plus attendus)") }
+            names.push(name)
+            values.push(a.any()?)
+            continue
+        }
+        let option = short(word)
+        if option is "TYPE" | "CONS" {
+            if said.contains(option) { fail a.error(.Value, "'$option' donne deux fois") }
+            said.push(option.clone())
+            let _ = a.word()?
+        } else if option == "REPA" {
+            if model is .None { fail a.error(.Type, "'REPA' demande un MMODEL") }
+            by_element = true
+        } else if support_word(word) is .Some(at) {
+            if place is .Some(_) { fail a.error(.Value, "deux supports demandes") }
+            if model is .None && at != .Nodes { fail a.error(.Type, "'$word' demande un MMODEL : sur un MAILLAGE le champ est aux noeuds") }
+            place = .Some(at)
+        } else { fail a.error(.Type, "valeur attendue apres '$word'") }
+    }
+    if names.is_empty() { fail a.error(.Type, "composante et valeur attendues") }
+    a.distinct(names)?
+    let supports = match model { .Some(q) => q.supports(place ?? .Nodes, "MANU 'CHML'")?, .None => fem.supports_of(on) }
+    if supports.is_empty() { fail a.error(.Value, "${if model is .None { "maillage" } else { "modele" }} vide") }
+    let (elements, all) = (0u64, 0u64)
+    for s in supports {
+        elements += s.part.count()
+        all += s.part.count() * s.points
+    }
+    // The numbers of each component: one for all, one per element or one per point.
+    let numbers: Vec<algebra.Reals> = []
+    for c in 0..names.len() {
+        let name = names[c].clone()
+        let list = algebra.Reals.new()
+        match values[c] {
+            .Reals(xs) => {
+                if by_element {
+                    if xs.len() == 0 || xs.len() > elements { fail a.error(.Value, "'$name' : LISTREEL de ${xs.len()} valeurs a repartir sur $elements elements") }
+                } else if xs.len() != all { fail a.error(.Value, "'$name' : LISTREEL de ${xs.len()} valeurs pour $all points d'elements") }
+                list = xs.clone()
+            },
+            .Bool(b) => list.push(algebra.Number.of(if b { 1.0 } else { 2.0 })),
+            v => {
+                let .Some(x) = v.known() else { fail a.error(.Unsupported, "'$name' : valeur de type ${v.type_name()} (nombre, LOGIQUE ou LISTREEL attendu)") }
+                list.push(x)
+            },
+        }
+        for x in list.values { if !x.is_finite() { fail a.error(.Value, "'$name' : valeur non finie") } }
+        numbers.push(list)
+    }
+    let listed = values.map { v => v is .Reals(_) }
+    let zones: Vec<fem.FieldZone> = []
+    let (element, rank) = (0u64, 0u64)
+    for s in supports {
+        let data: Vec<f64> = []
+        let offs: Vec<f64> = Vec.filled(names.len(), 0.0)
+        for _ in 0..s.part.count() {
+            for _ in 0..s.points {
+                for c in 0..names.len() {
+                    let x = numbers[c].at(if !listed[c] { 0 } else if by_element { element % numbers[c].len() } else { rank })
+                    data.push(x.x)
+                    offs[c] = std.f64.max(offs[c], x.gap())
+                }
+                rank += 1
+            }
+            element += 1
+        }
+        zones.push(fem.FieldZone { part: s.part.clone(), comps: names.clone(), points: s.points, place: s.place, data, offs })
+    }
+    fem.ElementField { zones }
+}
+
+/// Words of `MANU 'RIGI'` that ask for what is not here. The solvers take every matrix
+/// for symmetric: another one is refused, never made so.
+const OTHER_MATRICES: [str; 7] = ["QUEL", "ANTI", "DIAG", "COLO", "LIGN", "SYME", "PRIM"]
+
+/// `'RIGI' ('TYPE' word) (point | mesh) names ... ('DUAL' names ...) terms ...`: the same
+/// matrix on each element, or on the point. The names are those of the unknowns of every
+/// node. The terms are the whole matrix or its lower triangle, row by row, in one list or
+/// in one per row. The subtype is checked and not kept.
+priv fn Machine.matrix_by_hand(m: Machine, mut a: Args) -> fem.Stiffness fails { fault.Fault } {
+    for i in 1..a.items.len() {
+        let typed = match a.items[i - 1] { .Word(w) => short(w) == "TYPE", _ => false }
+        if typed && a.is_word(i) {
+            let _ = a.items.try_remove(i)
+            let _ = a.items.try_remove(i - 1)
+            break
+        }
+    }
+    if a.items.any({ v => v is .Nodal(_) }) { fail a.error(.Unsupported, "'RIGI' : matrice donnee par un CHPOINT") }
+    let primal: Vec<Vec<str>> = []
+    let dual: Vec<Vec<str>> = []
+    let rows: Vec<algebra.Reals> = []
+    let parts: Vec<mesh.Part> = []
+    let placed = false
+    let paired = false
+    for v in a.items {
+        match v {
+            .Word(w) => {
+                let name = short(w)
+                for other in OTHER_MATRICES { if name == other { fail a.error(.Unsupported, "'RIGI' '$w' : seule une matrice symetrique donnee par ses termes est disponible") } }
+                if name != "DUAL" { fail a.error(.Type, "'RIGI' : argument non utilisable : '$w'") }
+                if paired { fail a.error(.Value, "'DUAL' donne deux fois") }
+                paired = true
+            },
+            .Words(names) => if paired { dual.push(names.clone()) } else { primal.push(names.clone()) },
+            .Reals(xs) => rows.push(xs.clone()),
+            .Point(_) | .Mesh(_) => {
+                if placed { fail a.error(.Type, "'RIGI' : un seul POINT ou MAILLAGE attendu") }
+                placed = true
+                parts = if v is .Mesh(q) { q.parts.clone() } else if v is .Point(p) { [mesh.Part { shape: .Poi1, conn: [p] }] } else { [] }
+            },
+            _ => fail a.error(.Type, "'RIGI' : argument non utilisable : ${v.type_name()}"),
+        }
+    }
+    a.items.clear()
+    if !placed { fail a.error(.Type, "'RIGI' : POINT ou MAILLAGE attendu") }
+    parts.retain { p => p.count() > 0 }
+    if parts.is_empty() { fail a.error(.Value, "'RIGI' : maillage vide") }
+    let shape = parts[0].shape
+    for p in parts { if p.shape != shape { fail a.error(.Value, "'RIGI' : elements ${shape.name()} et ${p.shape.name()}, une meme forme est attendue") } }
+    let size = shape.size()
+    let names = a.shared_names(primal, size, "inconnues")?
+    let fluxes: Option<Vec<str>> = if paired { .Some(a.shared_names(dual, size, "duales")?) } else { .None }
+    if paired && dual.len() != primal.len() { fail a.error(.Value, "'RIGI' : ${primal.len()} LISTMOTS des inconnues et ${dual.len()} des duales, autant sont attendus") }
+    if fluxes is .Some(list) && list.len() != names.len() { fail a.error(.Value, "'RIGI' : ${names.len()} inconnues et ${list.len()} duales") }
+    let dofs = m.paired_unknowns(names, fluxes, a)?
+    let k = a.square(rows, size * dofs.len())?
+    let blocks: Vec<fem.Block> = []
+    for p in parts { for e in 0..p.count() { blocks.push(fem.Block { nodes: p.conn.slice(e * size, (e + 1) * size), dofs: dofs.clone(), k: k.clone() }) } }
+    if !blocks[0].is_symmetric() { fail a.error(.Value, "'RIGI' : matrice non symetrique") }
+    fem.Stiffness { blocks, constraints: [] }
+}
+
+/// The names every node of an element has, given once or once for each node.
+priv fn Args.shared_names(a: Args, lists: Vec<Vec<str>>, size: u64, what: str) -> Vec<str> fails { fault.Fault } {
+    if lists.is_empty() { fail a.error(.Type, "'RIGI' : LISTMOTS des $what attendu") }
+    if lists.len() != 1 && lists.len() != size { fail a.error(.Value, "'RIGI' : ${lists.len()} LISTMOTS des $what pour $size noeuds par element (un seul, ou un par noeud)") }
+    let all = lists.map { l => l.map { w => short(w) } }
+    for l in all { if l != all[0] { fail a.error(.Unsupported, "'RIGI' : $what differentes d'un noeud a l'autre") } }
+    if all[0].is_empty() { fail a.error(.Value, "'RIGI' : LISTMOTS des $what vide") }
+    a.distinct(all[0])?
+    all[0].clone()
+}
+
+/// The unknown of each name, with the load given for it. A species of an old file may
+/// have the name of the rotation `RT`: its load tells them apart, else the unknowns
+/// beside it.
+priv fn Machine.paired_unknowns(m: Machine, names: Vec<str>, duals: Option<Vec<str>>, a: Args) -> Vec<fem.Dof> fails { fault.Fault } {
+    let choices: Vec<Vec<fem.Dof>> = []
+    for name in names {
+        if name is "DEPL" | "ROTA" { fail a.error(.Value, "'RIGI' : '$name' nomme plusieurs inconnues, une par nom est attendue") }
+        let found = m.unknowns(name, a)?
+        if m.settings.plane == .Axis && name == fem.Dof.Rt.primal() && found[0] != .Rt { found.push(.Rt) }
+        choices.push(found)
+    }
+    let turning = choices.any { c => c.len() == 1 && !c[0].is_species() && c[0] != .T }
+    let out: Vec<fem.Dof> = []
+    for i in 0..names.len() {
+        let left = choices[i].clone()
+        if duals is .Some(list) {
+            left.retain { d => d.dual() == list[i] }
+            if left.is_empty() { fail a.error(.Value, "'RIGI' : '${list[i]}' n'est pas la duale de '${names[i]}' (${choices[i][0].dual()} attendue)") }
+        }
+        if left.len() > 1 {
+            if choices.len() == 1 { fail a.error(.Value, "'RIGI' : '${names[i]}' est une rotation ou l'inconnue de diffusion d'un ancien fichier, les traiter separement") }
+            left.retain { d => d.is_species() != turning }
+        }
+        out.push(left[0])
+    }
+    out
+}
+
+/// The `n` by `n` matrix that these lists give.
+priv fn Args.square(a: Args, rows: Vec<algebra.Reals>, n: u64) -> Vec<f64> fails { fault.Fault } {
+    let half = n * (n + 1) / 2
+    let whole = false
+    let terms = algebra.Reals.new()
+    if rows.len() == 1 {
+        whole = rows[0].len() == n * n
+        if !whole && rows[0].len() != half { fail a.error(.Value, "'RIGI' : ${rows[0].len()} termes pour une matrice de $n lignes (${n * n}, ou $half pour le triangle inferieur)") }
+        terms = rows[0].clone()
+    } else {
+        if rows.len() != n { fail a.error(.Value, "'RIGI' : ${rows.len()} LISTREEL pour une matrice de $n lignes (un seul, ou un par ligne)") }
+        whole = rows[0].len() == n
+        for i in 0..n {
+            let wanted = if whole { n } else { i + 1 }
+            if rows[i].len() != wanted { fail a.error(.Value, "'RIGI' : ligne ${i + 1} de ${rows[i].len()} termes, $wanted attendus") }
+            terms.append(rows[i])
+        }
+    }
+    for i in 0..terms.len() {
+        let x = terms.at(i)
+        if !x.x.is_finite() { fail a.error(.Value, "'RIGI' : terme non fini") }
+        fem.sure(x.x, x.gap(), "MANU 'RIGI' : terme ${i + 1}")?
+    }
+    if whole { return terms.values.clone() }
+    Vec.from_fn(n * n) { at =>
+        let (i, j) = (at / n, at % n)
+        let (row, col) = (std.num.max(i, j), std.num.min(i, j))
+        terms.values[row * (row + 1) / 2 + col]
+    }
 }
 
 /// The part with each point once.

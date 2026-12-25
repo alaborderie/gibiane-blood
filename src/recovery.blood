@@ -8,13 +8,13 @@ pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
     for z in f.zones {
         let size = z.part.shape.size()
         // Beams give their results at both ends, which are the nodes.
-        let ends = z.part.shape == .Seg2 && z.points == 2
+        let ends = z.place == .Gauss && z.part.shape == .Seg2 && z.points == 2
         if z.place == .Nodes || ends {
             zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data: z.data.clone(), species: z.species, offs: z.offs.clone() })
             continue
         }
         let weights: Vec<Vec<f64>> = if z.points == 1 { Vec.filled(size, [1.0]) } else {
-            node_weights(z.part.shape, z.points) catch { algebra.Singular { .. } => fail fault.of(.Unsupported, "extrapolation aux noeuds d'un ${z.part.shape.name()}") }
+            node_weights(z.part.shape, z.place, z.points) catch { algebra.Singular { .. } => fail fault.of(.Unsupported, "extrapolation aux noeuds d'un ${z.part.shape.name()}") }
         }
         let data: Vec<f64> = []
         let widest = 0.0
@@ -35,6 +35,125 @@ pub fn at_nodes(f: ElementField) -> ElementField fails { fault.Fault } {
         zones.push(FieldZone { part: z.part.clone(), comps: z.comps.clone(), points: size, place: .Nodes, data, species: z.species, offs: z.offs.map { x => widest * x } })
     }
     ElementField { zones }
+}
+
+/// Elements where `MANU 'CHML'` and `CHAN 'CHAM'` give values, and what each node counts
+/// for at each of their points.
+pub struct Support {
+    pub part: mesh.Part
+    pub place: Place
+    pub points: u64
+    shares: Vec<Vec<f64>>
+}
+
+/// Which node stands at each point.
+priv fn at_each_node(part: mesh.Part) -> Support {
+    let size = part.shape.size()
+    Support { part: part.clone(), place: .Nodes, points: size, shares: Vec.from_fn(size) { q => Vec.from_fn(size) { k => if k == q { 1.0 } else { 0.0 } } } }
+}
+
+/// The nodes of the elements of a mesh.
+pub fn supports_of(q: mesh.Mesh) -> Vec<Support> {
+    let out: Vec<Support> = []
+    for p in q.parts { if p.count() > 0 { out.push(at_each_node(p)) } }
+    out
+}
+
+/// How many points the law has at this support, if it has any.
+priv fn Zone.points_at(z: Zone, at: Place) -> Option<u64> {
+    // Convection has no stress and stores no heat.
+    if z.law == .Convection && at is .Gauss | .Mass { return .None }
+    .Some(match at {
+        .Constant | .Center => 1,
+        .Nodes => z.part.shape.size(),
+        .Gauss => if z.law.is_scalar() { output_rule(z).points.len() } else { result_points(z, output_rule(z)) },
+        .Stiff => if z.law == .Convection { load_rule(z.part.shape).points.len() } else { stiffness_points(z, output_rule(z)) },
+        .Mass => if z.law.is_beam() || z.law == .Coq2 { 4 } else { load_rule(z.part.shape).points.len() },
+    })
+}
+
+/// The same for the elements of a model, each part once: two species may share theirs,
+/// if their points stand at the same places.
+pub fn Model.supports(m: Model, at: Place, op: str) -> Vec<Support> fails { fault.Fault } {
+    let out: Vec<Support> = []
+    for z in m.zones {
+        let shape = z.part.shape
+        let .Some(points) = z.points_at(at) else { fail fault.of(.Unsupported, "$op : la convection n'a ni contraintes ni masse, donc pas de points a ce support") }
+        let own = if at == .Nodes { at_each_node(z.part) } else {
+            let rule = rule_at(shape, at, points)
+            // Results stand at both ends of a beam. A straight bar shows its only point twice.
+            let shares: Vec<Vec<f64>> = if at == .Gauss && z.law.is_beam() { [[1.0, 0.0], [0.0, 1.0]] } else {
+                Vec.from_fn(points) { q => rule.nodes[if q < rule.nodes.len() { q } else { 0 }].map { n => n.v } }
+            }
+            Support { part: z.part.clone(), place: at, points, shares }
+        }
+        if out.find({ s => s.part == z.part }) is .Some(other) {
+            // As many points are not the same points: a bar has its center twice where a
+            // beam has its ends.
+            if other.points != own.points || other.shares != own.shares { fail fault.of(.Unsupported, "$op : deux modeles aux points d'integration differents sur les memes elements ${shape.name()}") }
+            continue
+        }
+        out.push(own)
+    }
+    out
+}
+
+/// A CHPOINT on elements: at each point, the shape functions times the values of the
+/// nodes. Every component must be known at every node of every element, but for those of
+/// multipliers, which stand on points of their own.
+pub fn on_elements(g: mesh.Geometry, f: NodalField, supports: Vec<Support>, op: str) -> ElementField fails { fault.Fault } {
+    let wanted: Set<u64> = Set.new()
+    for s in supports { for id in s.part.conn { let _ = wanted.insert(g.rep(id)) } }
+    let physical = NodalField { parts: f.parts.filter { p => p.nodes.is_empty() || p.nodes.any({ id => !g.is_multiplier(id) }) } }
+    let here = physical.restricted(g, wanted, op)?
+    let comps = physical.parts.map { p => p.comp.clone() }
+    if comps.is_empty() { fail fault.of(.Value, "$op : CHPOINT sans composante aux noeuds des elements") }
+    // The values of each component, by node.
+    let known: Vec<Map<u64, algebra.Number>> = Vec.from_fn(comps.len()) { _ => Map.new() }
+    for p in here.parts {
+        let c = index_of(comps, p.comp) ?? 0
+        for i in 0..p.nodes.len() {
+            if !p.values[i].is_finite() { fail fault.of(.Value, "$op : valeur non finie de '${p.comp}' au noeud ${p.nodes[i] + 1}") }
+            known[c].insert(p.nodes[i], p.number(i))
+        }
+    }
+    let zones: Vec<FieldZone> = []
+    for s in supports {
+        let size = s.part.shape.size()
+        let data: Vec<f64> = []
+        let offs: Vec<f64> = Vec.filled(comps.len(), 0.0)
+        for e in 0..s.part.count() {
+            let local: Vec<Vec<algebra.Number>> = Vec.from_fn(comps.len()) { _ => [] }
+            for k in 0..size {
+                let node = g.rep(s.part.conn[e * size + k])
+                for c in 0..comps.len() {
+                    let .Some(x) = known[c].lookup(node) else { fail fault.of(.Value, "$op : composante '${comps[c]}' absente au noeud ${node + 1} des elements") }
+                    local[c].push(x)
+                }
+            }
+            for q in 0..s.points {
+                for c in 0..comps.len() {
+                    if s.place == .Nodes {
+                        data.push(local[c][q].x)
+                        offs[c] = std.f64.max(offs[c], local[c][q].gap())
+                        continue
+                    }
+                    let (sum, off) = weighted(s.shares[q], local[c])
+                    if !sum.is_finite() { fail fault.of(.Value, "$op : valeur non finie de '${comps[c]}' dans un element ${s.part.shape.name()}") }
+                    data.push(sum)
+                    offs[c] = std.f64.max(offs[c], off)
+                }
+            }
+        }
+        zones.push(FieldZone { part: s.part.clone(), comps: comps.clone(), points: s.points, place: s.place, data, offs })
+    }
+    ElementField { zones }
+}
+
+/// What the values of the nodes count for at a point, rounded once, and how far that may
+/// be. Nothing on the way is lost, however far apart the sizes of the values are.
+priv fn weighted(shares: Vec<f64>, values: Vec<algebra.Number>) -> (f64, f64) {
+    mesh.combined(shares, values.map { v => v.x }, values.map { v => v.gap() })
 }
 
 /// Mean (or sum) at each point of the values its elements give there.

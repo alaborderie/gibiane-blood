@@ -86,8 +86,12 @@ priv fn nearest(digits: u64, more: bool, unit: i64, k: u64, negative: bool) -> M
     let up: u32 = 0
     while (digits << up) >> 63u32 == 0 { up += 1 }
     let from = unit - up.to_i64()
-    // Under the smallest real, whatever the digits.
-    if from < -1137 { return Mean { value: 0.0, lost: LEAST, above: LEAST } }
+    // Under the smallest real, whatever the digits. Over a half of it, which only products
+    // of reals reach, it is the nearest one.
+    if from < -1137 {
+        let over_half = from == -1138 && k == 1 && (more || digits << up != 1u64 << 63u32)
+        return Mean { value: if !over_half { 0.0 } else if negative { -LEAST } else { LEAST }, lost: LEAST, above: LEAST }
+    }
     let share = (digits << up) / k
     let rest = more || (digits << up) % k != 0
     let size: u32 = 64
@@ -131,6 +135,64 @@ pub fn weighted_direction(points: Vec<Vec3>, counts: Vec<f64>) -> Vec3 {
     }
     let down = Vec.from_fn(3) { d => sums[d].nearest(-length, 1).value }
     Vec3 { x: down[0], y: down[1], z: down[2] }
+}
+
+/// `sum shares[k] * values[k]`, the nearest real, and the smallest real not under what it
+/// may be off by: what the rounding left out, `shares[k] * gaps[k]`, and for a share that
+/// is not a small binary fraction, so was itself rounded, 2^-50 of its product. All are
+/// summed exactly. The same value wherever a share counts is that value: the shares add
+/// up to 1.
+pub fn combined(shares: Vec<f64>, values: Vec<f64>, gaps: Vec<f64>) -> (f64, f64) {
+    let first: Option<f64> = .None
+    let alike = true
+    let bounded = true
+    let (share_unit, value_unit, gap_unit): (i64, i64, i64) = (971, 971, 971)
+    for k in 0..shares.len() {
+        if shares[k] == 0.0 { continue }
+        if !gaps[k].is_finite() { bounded = false }
+        if first is .Some(y) { if values[k] != y { alike = false } } else { first = .Some(values[k]) }
+        let (digits, power) = split(shares[k])
+        share_unit = std.num.min(share_unit, power)
+        let (digits, power) = split(values[k])
+        if digits != 0 { value_unit = std.num.min(value_unit, power) }
+        let (digits, power) = split(gaps[k])
+        if digits != 0 { gap_unit = std.num.min(gap_unit, power) }
+    }
+    // Zero has one sign.
+    let value = (first ?? 0.0) + 0.0
+    // In units of 2^`unit`, which no term of the error is under.
+    let unit = share_unit + std.num.min(value_unit - 50, gap_unit)
+    let off = Whole.of(0)
+    let sum = Whole.of(0)
+    for k in 0..shares.len() {
+        if shares[k] == 0.0 { continue }
+        off = off.plus(whole(shares[k].abs(), share_unit).times(whole(gaps[k], gap_unit)).shifted(share_unit + gap_unit - unit))
+        if alike { continue }
+        let product = whole(shares[k], share_unit).times(whole(values[k], value_unit))
+        sum = sum.plus(product)
+        if (shares[k] * 1024.0).trunc() != shares[k] * 1024.0 {
+            off = off.plus(Whole { negative: false, limbs: product.limbs.clone() }.shifted(share_unit + value_unit - 50 - unit))
+        }
+    }
+    if !alike {
+        let near = sum.nearest(share_unit + value_unit, 1)
+        // The exact sum is past the largest real, though it may round to it.
+        if !near.above.is_finite() { return (std.f64.INFINITY, std.f64.INFINITY) }
+        value = near.value
+        // What the rounding left out, in units no larger than those of either.
+        let low = std.num.min(unit, -1074)
+        let left = sum.shifted(share_unit + value_unit - low).plus(whole(-value, low))
+        off = off.shifted(unit - low).plus(Whole { negative: false, limbs: left.limbs.clone() })
+        unit = low
+    }
+    (value, if bounded { off.nearest(unit, 1).above } else { std.f64.INFINITY })
+}
+
+/// `a` times two to the power `by`, which is not negative.
+priv fn Whole.shifted(a: Whole, by: i64) -> Whole {
+    let limbs = Vec.filled(by.to_u64() / 32, 0u64)
+    limbs.push(1u64 << (by.to_u64() % 32).to_u32())
+    a.times(Whole { negative: false, limbs })
 }
 
 /// The mean of each coordinate of `points`, and how far each may be.

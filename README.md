@@ -60,11 +60,12 @@ Exit status is 0 when the script ends normally, 1 on an error in the script, 2 o
 | Drawings | `DEFO`; after `OPTI 'TRAC' 'SVG'`, `TRAC` (meshes, deformed shapes, one colour map per `CHPOINT` component or per one-component `MCHAML`) and `DESS` write SVG files under `--out-dir` |
 | Mechanics | bars in 1D to 3D, Euler-Bernoulli beams in 2D and 3D, Timoshenko beams (`TIMO`), plane stress, plane strain, revolution (`MODE AXIS`), 3D solids, linear or quadratic; flat four-node shells (`COQ4`); thin shells: triangles in 3D (`DKT`, `COQ3`) and lines in plane or revolution problems (`COQ2`), with `PRES 'COQU'`; elastic `ORTHOTROPE` solids; `PRES 'MASS'` |
 | Supports | `BLOQ`, `DEPI`; `RELA` between any unknowns; one-sided `BLOQ` or `RELA` with `'MAXI'` or `'MINI'`, in `RESO` and `REAC` only |
-| Fields | `MESU`, `VMIS`, `PRIN`, `INVA`, `CHAN 'NOEUD'` and `'CHPO'`, `NOMC`, `COLI`, `PSCA`, `PVEC`, `NORM`, `XTY`, `RESU`, `EXTR` `'VALE'`, `INT_COMP` |
+| Fields | `MANU 'CHML'`, `MESU`, `VMIS`, `PRIN`, `INVA`, `CHAN 'NOEUD'`, `'CHPO'` and `'CHAM'`, `NOMC`, `COLI`, `PSCA`, `PVEC`, `NORM`, `XTY`, `RESU`, `EXTR` `'VALE'`, `INT_COMP` |
 | Heat | steady isotropic conduction in 1D to 3D (`MODE 'THERMIQUE'`, with or without `'CONDUCTION'`), imposed temperatures, `GRAD`; `SOUR`, `FLUX`, exchange with `MODE 'CONVECTION'`, `COND` and `CONV`; `CAPA` |
 | Diffusion | `MODE 'DIFFUSION'` (`'FICK'`, `'ISOTROPE'`) in 1D to 3D, linear or quadratic, for one or more species named by `'INCO' primal (dual)`, joined with `ET`; `MATE` with `KD`, `CDIF` and, on lines in 1D, `SECT`; `BLOQ`, `RELA`, `DEPI`, `COND`, `CAPA`, `SOUR`, `FLUX`, `GRAD`, `RESO`, `REAC` |
 | Vibration | `MASS`, `VIBR` with `PROCHE`, `SIMULTANE` or `INTERVALLE` |
-| Thermal expansion | `ALPH` and `TREF` in `MATE`, `THET`, `BSIG` |
+| Matrices by hand | `MANU 'RIGI'`: symmetric matrices of springs, bars, heat or species, on a point or the elements of a mesh |
+| Thermal expansion | `ALPH`, `TREF` and `TALP` in `MATE`, `THET`, `BSIG` |
 | Histories | `CHAR` joined with `ET`; `PASAPAS` for von Mises plasticity on bars and 2D or 3D solids (`PLASTIQUE ISOTROPE` with a `TRAC` curve, `PARFAIT` with `SIGY`, linear kinematic `CINEMATIQUE` with `SIGY` and `H`) and for transient heat and diffusion, together or not |
 | Results | `RESO`, `REAC`, `SIGM`, `EPSI`, `EXTR`, `EXCO` (one name or two `LISTMOTS`, `'NOID'`, `'NATU'`), `REDU`, `MAXI`, `MINI`, `LIST`, `CHAI 'FORMAT'` |
 
@@ -201,6 +202,12 @@ No case has been compared with Cast3M itself yet. These conventions come from pu
 - `VIDE` makes an empty `MAILLAGE`, `CHPOINT`, `MCHAML`, `RIGIDITE`, `LISTREEL`, `LISTENTI` or `LISTMOTS` (`'TYPE'*n` for several), and `VIDE object` says whether an object is empty; other types and subtypes are refused;
 - `LIRE 'CSV'`: the file name is the word right after `'CSV'`, and options follow it; the separator is `;` unless `'SEPA'` gives one character; one LISTREEL per column, per line with `'LIGN'`; `'DEBU'` and `'FIN'` count physical lines from 1, blank ones included; blank lines are skipped and one trailing separator is allowed; numbers use a decimal point;
 - `PRIN`: in the plane `SI11 >= SI22` and `SI33` is `SMZZ`, the stress across the thickness, unless `'TRID'` sorts all three; in space, and with `'TRID'`, `SI11 >= SI22 >= SI33`;
+- `MANU 'CHML'` and `CHAN 'CHAM'` put values at the nodes of a mesh; with a model, also at one of its supports: `'NOEUD'` (the default), `'GRAVITE'` (the center), `'RIGIDITE'`, `'MASSE'` or `'STRESSES'`, at the points our own elements integrate with. These counts are ours: a bar has one point for its stiffness and shows its force twice under `'STRESSES'`, a beam has two and its two ends. Two models that share a part take one zone, and must have the same points there, at the same places: `BARR` and `POUT` on the same elements are refused under `'STRESSES'`, in either order;
+- `MANU 'CHML'` takes a number, a `LOGIQUE` (`VRAI` is 1, `FAUX` 2) or a `LISTREEL`: one value for each point in turn or, after `'REPA'`, one for each element, starting again when the list is too short and refused when it is too long. `'TYPE'` and `'CONS'` are read and not kept, as is the subtype of `CHAN 'CHAM'`;
+- a material may be made by either, but a property that varies inside an element is refused: our elements read one value each;
+- `CHAN 'CHAM'` uses the shape functions of each element and refuses a node without one of the components, even if another field would count it as 0, and a shell temperature given with `TINF` or `TSUP`. `CHAN 'CHAM'` of an `MCHAML`, to change its support, is refused;
+- `MANU 'RIGI' support names ('DUAL' names) terms` takes a `POINT` or a `MAILLAGE` whose elements all have the same shape, one `LISTMOTS` for all nodes (or equal ones for each, with as many after `'DUAL'` as before it), and the terms node after node: the whole matrix, its lower triangle, or one `LISTREEL` for each line, whole or up to the diagonal. Two terms that face each other must agree within 1e-10 of the larger of their two diagonal terms; `'QUEL'`, `'ANTI'`, `'DIAG'`, `'COLO'`, `'LIGN'` and a `CHPOINT` are not supported. Each dual must be the one of its unknown;
+- `THET` counts from `TALP`, or `TREF` without it, or 0. `PASAPAS` counts from `TREF` only;
 - `CHAN 'CHPO'` extrapolates point values to each element's nodes, then averages at each node;
 - `MESS` prints reals with 15 significant digits;
 - `IPOL` keeps the end values outside the list, and `PVEC` of one plane vector turns it by +90 degrees;

@@ -615,7 +615,9 @@ test "MANU makes elements of points and meshes, in a colour" {
     assert kind("$base S = MANU 'QUA4' A B C;") == "VALEUR"
     assert kind("$base S = MANU 'QUA4' 'NOPE' A B C D;") == "VALEUR"
     assert kind("$base S = MANU 'QUA4' A B C D 3.;") == "TYPE"
-    assert kind("$base S = MANU 'RIGI' A B C D;") == "NON SUPPORTE"
+    assert kind("$base S = MANU 'SUPE' A B C D;") == "NON SUPPORTE"
+    // A matrix is on one point or one mesh.
+    assert kind("$base S = MANU 'RIGI' A B C D;") == "TYPE"
 }
 
 // -------------------------------------------------------------------- TASS

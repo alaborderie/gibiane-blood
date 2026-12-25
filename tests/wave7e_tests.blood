@@ -585,7 +585,8 @@ test "what rests on shape functions refuses complete elements" {
         // Complete elements may receive a field: their nodes are places like others.
         assert play("$one X = INT_COMP L (MANU 'CHPO' L 'T' 3.) E; MESS (MAXI X) (MINI X) (NBNO E);") == "3.00000000000000E+00 3.00000000000000E+00 ${s.size()}"
         assert !fem.Law.Solid.fits(s, s.dim()) && !fem.Law.Thermal.fits(s, 3) && !fem.Law.Convection.fits(s, 3)
-        for at in [fem.Place.Constant, .Nodes, .Gauss] { for n in [0u64, 1, 4, s.size()] { assert !at.holds(s, n) } }
+        // `MANU 'CHML'` gives them values at their nodes, and nowhere else.
+        for at in [fem.Place.Constant, .Nodes, .Gauss, .Center, .Stiff, .Mass] { for n in [0u64, 1, 4, s.size()] { assert at.holds(s, n) == (at is .Nodes && n == s.size()) } }
     }
 }
 
