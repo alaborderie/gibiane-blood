@@ -1,5 +1,6 @@
 /// Source text to tokens. Gibiane is case-insensitive outside quotes, a `*` in
-/// column 1 starts a comment line, and `D` is a valid real exponent.
+/// column 1 starts a comment line, and `D` is a valid real exponent. A no-break
+/// space is a blank, and accented letters and signs such as `£` may stand in names.
 namespace syntax
 
 @derive(Copy, Eq)
@@ -47,16 +48,52 @@ pub fn Infix.symbol(op: Infix) -> str {
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == ',' || c == ':' }
+/// Bytes of the blank at `i`, 0 when there is none.
+priv fn blank_width(src: str, i: u64) -> u64 {
+    let c = peek(src, i)
+    if c == ' ' || c == '\t' || c == '\r' || c == ',' || c == ':' { 1 } else if c == 0xC2 && peek(src, i + 1) == 0xA0 { 2 } else { 0 }
+}
 
 priv fn is_name_start(c: u8) -> bool {
     (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '&' || c == '@' || c == '%' || c == '#' || c == '!' || c == '$'
 }
 
-priv fn is_name_byte(c: u8) -> bool { is_name_start(c) || is_digit(c) }
+/// Bytes of the name character at `i`, 0 when there is none. Beyond ASCII, those
+/// from U+00A1 to U+07FF: what comes before are controls and the no-break space.
+priv fn name_width(src: str, i: u64) -> u64 {
+    let c = peek(src, i)
+    if is_name_start(c) || is_digit(c) { return 1 }
+    if c > 0xC2 && c < 0xE0 || c == 0xC2 && peek(src, i + 1) > 0xA0 { 2 } else { 0 }
+}
 
 /// The byte at `i`, or a newline past the end.
 priv fn peek(src: str, i: u64) -> u8 { if i < src.len() { src.byte(i) } else { '\n' } }
+
+/// The end of the name that starts at `i`.
+priv fn name_end(src: str, i: u64) -> u64 {
+    let j = i
+    while name_width(src, j) > 0 { j += name_width(src, j) }
+    j
+}
+
+/// True for digits glued to a name, as in `1ERPAS`, unless they start a real
+/// (`1E5`) or stand before a word operator (`1EGA 1`).
+priv fn is_digit_name(src: str, start: u64) -> bool {
+    let i = start
+    while is_digit(peek(src, i)) { i += 1 }
+    let c = peek(src, i)
+    if i == start || name_width(src, i) == 0 { return false }
+    if word_operator(std.text.ascii_upper_str(src[i..name_end(src, i)].clone())) is .Some(_) { return false }
+    let sign = peek(src, i + 1)
+    let power = i + (if sign == '+' || sign == '-' { 2 } else { 1 })
+    !((c == 'E' || c == 'e' || c == 'D' || c == 'd') && is_digit(peek(src, power)))
+}
+
+/// True for `<EG` and `>EG` at `i`, given its sign.
+priv fn is_word_form(src: str, i: u64) -> bool {
+    let (first, second) = (peek(src, i + 1), peek(src, i + 2))
+    (first == 'E' || first == 'e') && (second == 'G' || second == 'g') && name_width(src, i + 3) == 0
+}
 
 /// True when the previous token closes an operand, so a sign after it can be a binary operator.
 priv fn ends_operand(out: Vec<Lexeme>) -> bool {
@@ -67,6 +104,61 @@ priv fn ends_operand(out: Vec<Lexeme>) -> bool {
 priv fn at_statement_start(out: Vec<Lexeme>) -> bool {
     out.is_empty() || out[out.len() - 1].token is .Semi
 }
+
+/// The procedure that the instruction ending `out`, its `;` not pushed yet, defines:
+/// the name after its `DEBPROC`. None for an assignment, which may start with such words.
+priv fn defined_procedure(out: Vec<Lexeme>) -> Option<str> {
+    let start = out.len()
+    while start > 0 && !(out[start - 1].token is .Semi) {
+        start -= 1
+        if out[start].token is .Assign { return .None }
+    }
+    if out.len() - start < 2 { return .None }
+    let starts = match out[start].token { .Name(w) | .Text(w) => four(std.text.ascii_upper_str(w)) == "DEBP", _ => false }
+    match out[start + 1].token { .Name(name) if starts => .Some(name.clone()), _ => .None }
+}
+
+/// Where a `COMM` stops, the line there, and what is wrong with it, if anything.
+struct Comment { end: u64, line: u64, wrong: Option<str> }
+
+/// The comment that `word` opens at the start of an instruction, its text
+/// starting at `from`, given the procedures defined so far. It takes any character
+/// up to its `;`, but neither parentheses nor a string left open. A `;` in a string
+/// or on a `*` line does not end it.
+/// None for an assignment, and for a call to a procedure of that name.
+priv fn comment(src: str, from: u64, line: u64, out: Vec<Lexeme>, procs: Set<str>, word: str) -> Option<Comment> {
+    if four(word) != "COMM" || !at_statement_start(out) || procs.contains(word) { return .None }
+    let found: Option<Comment> = .None
+    let at = line
+    let i = from
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == ';' { return .Some(found ?? Comment { end: i + 1, line: at, wrong: .None }) }
+        // `<=` and `>=` assign nothing.
+        if c == '=' && !(i > from && (src.byte(i - 1) == '<' || src.byte(i - 1) == '>')) { return .None }
+        if c == '\n' {
+            at += 1
+            if peek(src, i + 1) == '*' {
+                i += 1
+                while peek(src, i) != '\n' { i += 1 }
+                continue
+            }
+        }
+        if (c == '(' || c == ')') && found is .None {
+            found = .Some(Comment { end: i, line: at, wrong: .Some("COMM : parenthese interdite dans un commentaire") })
+        }
+        if c == '\'' {
+            i += 1
+            while peek(src, i) != '\'' && peek(src, i) != '\n' { i += 1 }
+            if peek(src, i) == '\n' { return .Some(found ?? Comment { end: i, line: at, wrong: .Some(OPEN_STRING) }) }
+        }
+        i += 1
+    }
+    .Some(found ?? Comment { end: i, line: at, wrong: .Some(UNFINISHED) })
+}
+
+const OPEN_STRING: str = "chaine de caracteres non terminee (apostrophe manquante)"
+const UNFINISHED: str = "instruction non terminee en fin de fichier (point-virgule manquant)"
 
 struct Number { token: Token, end: u64 }
 
@@ -151,6 +243,7 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
     let i: u64 = 0
     let fresh_line = true
     let after_blank = true
+    let procs: Set<str> = Set.new()
     while i < src.len() {
         let c = src.byte(i)
         let column_one = i == 0 || src.byte(i - 1) == '\n'
@@ -166,8 +259,9 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
             after_blank = true
             continue
         }
-        if is_blank(c) {
-            i += 1
+        let blank = blank_width(src, i)
+        if blank > 0 {
+            i += blank
             after_blank = true
             continue
         }
@@ -175,10 +269,20 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
         fresh_line = false
         after_blank = false
         let next = peek(src, i + 1)
-        if is_name_start(c) {
-            let j = i
-            while is_name_byte(peek(src, j)) { j += 1 }
+        // Right after a glued index dot, digits are the whole index.
+        let glued_index = !spaced && !out.is_empty() && out[out.len() - 1].token is .Dot
+        if !is_digit(c) && name_width(src, i) > 0 || is_digit_name(src, i) {
+            let j = name_end(src, i)
             let name = std.text.ascii_upper_str(src[i..j].clone())
+            if comment(src, j, line, out, procs, name) is .Some(skipped) {
+                if skipped.wrong is .Some(msg) {
+                    out.push(Lexeme { token: .Bad(msg), line: skipped.line })
+                    return out
+                }
+                i = skipped.end
+                line = skipped.line
+                continue
+            }
             let token: Token = match word_operator(name) {
                 .Some(op) => .Op(op),
                 .None => .Name(name.clone()),
@@ -188,9 +292,8 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
             continue
         }
         let glued_dot = c == '.' && !spaced && ends_operand(out)
-        let signed = (c == '-' || c == '+') && (is_digit(next) || (next == '.' && is_digit(peek(src, i + 2)))) && (spaced || !ends_operand(out))
+        let signed = (c == '-' || c == '+') && !is_digit_name(src, i + 1) && (is_digit(next) || (next == '.' && is_digit(peek(src, i + 2)))) && (spaced || !ends_operand(out))
         if is_digit(c) || signed || (c == '.' && is_digit(next) && !glued_dot) {
-            let glued_index = !spaced && !out.is_empty() && out[out.len() - 1].token is .Dot
             let n = number(src, if signed { i + 1 } else { i }, c == '-', glued_index)
             i = n.end
             let bad = n.token is .Bad(_)
@@ -218,18 +321,38 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
                 j += 1
             }
             if !closed {
-                out.push(Lexeme { token: .Bad("chaine de caracteres non terminee (apostrophe manquante)"), line })
+                out.push(Lexeme { token: .Bad(OPEN_STRING), line })
                 return out
             }
-            out.push(Lexeme { token: .Text(text), line })
             i = j + 1
+            if comment(src, i, line, out, procs, std.text.ascii_upper_str(text)) is .Some(skipped) {
+                if skipped.wrong is .Some(msg) {
+                    out.push(Lexeme { token: .Bad(msg), line: skipped.line })
+                    return out
+                }
+                i = skipped.end
+                line = skipped.line
+                continue
+            }
+            out.push(Lexeme { token: .Text(text), line })
+            continue
+        }
+        // `TAB1.<CHAMX1`: after a dot, a `<` glued to a name begins the word of an index.
+        let index_word = c == '<' && !is_digit(next) && name_width(src, i + 1) > 0 && !out.is_empty() && out[out.len() - 1].token is .Dot
+        if index_word && !is_word_form(src, i) {
+            let j = name_end(src, i + 1)
+            out.push(Lexeme { token: .Text(std.text.ascii_upper_str(src[i..j].clone())), line })
+            i = j
             continue
         }
         let width: u64 = 1
         let token: Token = match c {
             '(' => .Open,
             ')' => .Close,
-            ';' => .Semi,
+            ';' => {
+                if defined_procedure(out) is .Some(name) { let _ = procs.insert(name) }
+                .Semi
+            },
             '=' => .Assign,
             '.' => .Dot,
             '+' => .Op(.Add),
@@ -239,9 +362,7 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
             '<' | '>' => {
                 let less = c == '<'
                 if next == '=' { width = 2 }
-                let second = peek(src, i + 2)
-                let word_form = (next == 'E' || next == 'e') && (second == 'G' || second == 'g') && !is_name_byte(peek(src, i + 3))
-                if word_form { width = 3 }
+                if is_word_form(src, i) { width = 3 }
                 if width == 1 { .Op(if less { Infix.Lt } else { Infix.Gt }) } else { .Op(if less { Infix.Le } else { Infix.Ge }) }
             },
             _ => .Bad("caractere inattendu (octet $c)"),
@@ -252,7 +373,7 @@ pub fn tokenize(src: str) -> Vec<Lexeme> {
         i += width
     }
     if !at_statement_start(out) {
-        out.push(Lexeme { token: .Bad("instruction non terminee en fin de fichier (point-virgule manquant)"), line })
+        out.push(Lexeme { token: .Bad(UNFINISHED), line })
     }
     out
 }

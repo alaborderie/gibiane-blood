@@ -1,5 +1,6 @@
 /// Recursive-descent parser. Gibiane has no operator precedence: infix
-/// operators bind the two operands around them, left to right.
+/// operators bind the two operands around them, left to right. They also work in
+/// front of their two operands (`> A B`), and what follows chains on the result.
 namespace syntax
 
 const MAX_NESTING: u64 = 200
@@ -97,7 +98,12 @@ priv fn Parser.infix(p: Parser) -> Option<Infix> fails { fault.Fault } {
 
 /// operand (infix operand)*
 priv fn Parser.operand(mut p: Parser) -> Expr fails { fault.Fault } {
-    let left = p.primary()?
+    let first = p.primary()?
+    p.chained(first)?
+}
+
+/// (infix operand)* after `left`
+priv fn Parser.chained(mut p: Parser, move left: Expr) -> Expr fails { fault.Fault } {
     loop {
         let .Some(o) = p.infix()? else { return left }
         p.pos += 1
@@ -114,9 +120,10 @@ priv fn Parser.primary(mut p: Parser) -> Expr fails { fault.Fault } {
         .Text(t) => { p.pos += 1; .Text(t) },
         .Name(n) => { p.pos += 1; .Name(n) },
         .Op(op) => {
-            if op != .Sub { fail p.error("operande manquant avant '${op.symbol()}'") }
+            if !(op is .Add | .Sub) { fail p.error("operande manquant avant '${op.symbol()}'") }
             p.pos += 1
-            .Negate(Box.new(p.primary()?))
+            let inner = p.primary()?
+            if op == .Sub { .Negate(Box.new(inner)) } else { inner }
         },
         .Open => {
             p.pos += 1
@@ -133,6 +140,10 @@ priv fn Parser.primary(mut p: Parser) -> Expr fails { fault.Fault } {
     }
     while p.token()? is .Dot {
         p.pos += 1
+        if p.token()? is .Op(_) | .Close | .Semi {
+            base = .Dotted(Box.new(base))
+            break
+        }
         let key = p.index_key()?
         base = .Index { table: Box.new(base), key: Box.new(key) }
     }
@@ -158,8 +169,53 @@ priv fn Parser.index_key(mut p: Parser) -> Expr fails { fault.Fault } {
     }
 }
 
+/// The arithmetic or comparison operator, bare or quoted, that stands in front of
+/// its operands here. A quoted one followed by an operator, or by nothing, is
+/// text. A bare `-` is a sign: `(- A B)` are two coordinates.
+priv fn Parser.prefix(mut p: Parser) -> Option<Infix> fails { fault.Fault } {
+    let (found, quoted): (Option<Infix>, bool) = match p.token()? {
+        .Op(o) => (.Some(o), false),
+        .Text(t) => (quoted_infix(t), true),
+        _ => (.None, false),
+    }
+    let .Some(op) = found else { return .None }
+    if op is .Eq | .Ne | .And | .Or || (op == .Sub && !quoted) { return .None }
+    if quoted {
+        let next = p.pos + 1
+        let text = next >= p.tokens.len() || match p.tokens[next].token {
+            .Close | .Semi | .Dot => true,
+            .Op(o) => !(o is .Add | .Sub),
+            .Text(t) => quoted_infix(t) is .Some(_),
+            _ => false,
+        }
+        if text { return .None }
+    }
+    p.pos += 1
+    .Some(op)
+}
+
+/// The operands of `op`, written after it. `+` and `-` also take only one.
+priv fn Parser.prefixed(mut p: Parser, op: Infix) -> Expr fails { fault.Fault } {
+    let missing = "l'operateur '${op.symbol()}' place en tete attend deux operandes"
+    if p.token()? is .Close | .Semi { fail p.error(missing) }
+    let left = p.primary()?
+    let alone = p.token()? is .Close | .Semi || p.infix()? is .Some(_)
+    if alone && !(op is .Add | .Sub) { fail p.error(missing) }
+    let first: Expr = if !alone {
+        let right = p.primary()?
+        .Binary { op, left: Box.new(left), right: Box.new(right) }
+    } else if op == .Sub { .Negate(Box.new(left)) } else { left }
+    let whole = p.chained(first)?
+    // More operands, as in the product of fields by components, are only refused
+    // if this runs.
+    let all: Vec<Expr> = [.Text(op.symbol()), whole]
+    while !(p.token()? is .Close | .Semi) { all.push(p.operand()?) }
+    if all.len() == 2 { all[1].clone() } else { .Sequence(all) }
+}
+
 /// Operands up to `)` or `;`.
 priv fn Parser.sequence(mut p: Parser) -> Expr fails { fault.Fault } {
+    if p.prefix()? is .Some(op) { return .Sequence([p.prefixed(op)?]) }
     let items: Vec<Expr> = []
     // `EGA A B`: a word operator also works in front of its operands.
     if p.token()? is .Op(op) && op is .Eq | .Ne | .And | .Or {

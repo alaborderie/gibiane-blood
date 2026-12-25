@@ -31,6 +31,7 @@ follows. Any other MESS anywhere in the deck voids every witness.
 """
 import pathlib
 import re
+import string
 
 _TABLE = (pathlib.Path(__file__).resolve().parent.parent / "src"
           / "operator.blood").read_text(encoding="utf-8")
@@ -45,13 +46,21 @@ QUOTED_INFIX = WORD_INFIX | {"+", "-", "*", "/", "**", "<", ">", "<EG", "<=",
                              ">EG", ">="}
 
 LEXEME = re.compile(
-    r"(?P<newline>\n)|(?P<blank>[ \t\r,:]+)"
+    r"(?P<newline>\n)|(?P<blank>[ \t\r,:\u00a0]+)"
     r"|(?P<string>'(?:[^'\n]|'')*')"
-    r"|(?P<name>[A-Za-z_&@%#!$][A-Za-z0-9_&@%#!$]*)"
+    r"|(?P<digits>\d+(?=[A-Za-z_&@%#!$\u00a1-\u07ff])(?![EeDd][+-]?\d)"
+    r"(?!(?:ET|OU|EGA|NEG)(?![A-Za-z0-9_&@%#!$\u00a1-\u07ff]))"
+    r"[A-Za-z0-9_&@%#!$\u00a1-\u07ff]*)"
+    r"|(?P<name>[A-Za-z_&@%#!$\u00a1-\u07ff][A-Za-z0-9_&@%#!$\u00a1-\u07ff]*)"
     r"|(?P<number>[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)"
-    r"|(?P<op>\*\*|<EG(?!\w)|>EG(?!\w)|<=|>=|[-+*/<>])"
-    r"|(?P<punct>[();=.])|(?P<bad>.)", re.I)
+    r"|(?P<op>\*\*|[<>]EG(?![A-Za-z0-9_&@%#!$\u00a1-\u07ff])|<=|>=|[-+*/<>])"
+    r"|(?P<punct>[();=.])|(?P<bad>.)", re.I | re.A)
 
+_ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+
+# The text of a `COMM`, up to a `;`, an `=` or a quote never closed.
+COMMENT = re.compile(r"(?:'(?:[^'\n]|'')*'|[<>]=|(?<=\n)\*[^\n]*|[^'=;])*")
+UNREAD = re.compile(r"'(?:[^'\n]|'')*'|(?<=\n)\*[^\n]*")
 
 # The `OPTI` keywords of src/ops_data.blood that take one value.
 OPTI_VALUED = {"DIME", "ELEM", "MODE", "DENS", "ERRE", "ECHO", "TRAC", "SORT",
@@ -91,14 +100,32 @@ class Refused(ValueError):
     """The parser would not accept the script."""
 
 
+def ascii_upper(text):
+    """std.text.ascii_upper_str: other letters keep their case."""
+    return text.translate(_ASCII_UPPER)
+
+
 def four(name):
     """syntax.four: the engine knows names and options by four characters."""
-    return name.upper()[:4]
+    return ascii_upper(name)[:4]
+
+
+def comment_end(text, start):
+    """Where the `COMM` whose text starts at `start` ends; None if it assigns."""
+    end = COMMENT.match(text, start).end()
+    if text[end:end + 1] == "=":
+        return None
+    if text[end:end + 1] != ";":
+        raise Refused("comment without a semicolon")
+    if set("()") & set(UNREAD.sub("", text[start:end])):
+        raise Refused("parenthesis in a comment")
+    return end + 1
 
 
 def tokenize(text):
     tokens, position = [], 0
     fresh_line = spaced = True
+    declared, start = set(), 0
 
     def ends_operand():
         return bool(tokens) and tokens[-1][0] in ("int", "name", "string", ")")
@@ -112,8 +139,12 @@ def tokenize(text):
             continue
         match = LEXEME.match(text, position)
         kind, piece = match.lastgroup, match.group()
-        if kind == "number" and piece[0] in "+-" and not (
-                spaced or not ends_operand()):
+        # `1ERPAS` is a name.
+        if kind == "digits":
+            kind = "name"
+        if kind == "number" and piece[0] in "+-" and (
+                not (spaced or not ends_operand())
+                or LEXEME.match(text, position + 1).lastgroup == "digits"):
             kind, piece = "op", piece[0]
         # `T . 1` and `A.5`: a glued dot after an operand is an index.
         if (kind == "number" and piece[0] == "." and not spaced
@@ -123,6 +154,14 @@ def tokenize(text):
         if (kind == "number" and not spaced and tokens
                 and tokens[-1][0] == "."):
             piece = re.match(r"[-+]?\d*", piece).group() or piece
+        # `TAB1.<CHAMX1`: after a dot, a `<` glued to a name begins an index.
+        if piece == "<" and tokens and tokens[-1][0] == ".":
+            word = LEXEME.match(text, position + 1) if position + 1 < len(text) else None
+            if word and word.lastgroup == "name":
+                tokens.append(("string", "<" + ascii_upper(word.group())))
+                position = word.end()
+                fresh_line = spaced = False
+                continue
         position += len(piece)
         if kind == "newline":
             fresh_line = spaced = True
@@ -133,16 +172,30 @@ def tokenize(text):
         fresh_line = spaced = False
         if kind == "bad":
             raise Refused(f"unexpected character {piece!r}")
+        if kind in ("string", "name"):
+            word = ascii_upper(piece if kind == "name" else piece[1:-1].replace("''", "'"))
+            if at_start and four(word) == "COMM" and word not in declared:
+                end = comment_end(text, position)
+                if end is not None:
+                    position = end
+                    continue
         if kind == "string":
             tokens.append(("string", piece[1:-1].replace("''", "'")))
         elif kind == "name":
-            upper = piece.upper()
+            upper = ascii_upper(piece)
             tokens.append(("op" if upper in WORD_INFIX else "name", upper))
         elif kind == "number":
             tokens.append(("int", piece))
         elif kind == "op":
-            tokens.append(("op", piece.upper()))
+            tokens.append(("op", ascii_upper(piece)))
         else:
+            if piece == ";":
+                # A procedure is defined by a whole instruction without `=`.
+                ended = tokens[start:]
+                if (len(ended) > 1 and ended[1][0] == "name"
+                        and keyword(ended) == "DEBP"):
+                    declared.add(ended[1][1])
+                start = len(tokens) + 1
             tokens.append((piece, piece))
     if tokens and tokens[-1][0] != ";":
         raise Refused("statement without a semicolon")
@@ -167,15 +220,17 @@ class Statement:
         kind, value = self.peek()
         if kind == "op":
             return value
-        if kind == "string" and value.upper() in QUOTED_INFIX:
+        if kind == "string" and ascii_upper(value) in QUOTED_INFIX:
             # Last operand of a sequence: plain text.
             following = self.tokens[self.at + 1:self.at + 2]
             if following and following[0][0] != ")":
-                return value.upper()
+                return ascii_upper(value)
         return None
 
     def operand(self):
-        left = self.primary()
+        return self.chained(self.primary())
+
+    def chained(self, left):
         while (operator := self.infix()) is not None:
             self.at += 1
             left = ("binary", operator, left, self.primary())
@@ -187,6 +242,8 @@ class Statement:
             node = (kind, value)
         elif kind == "op" and value == "-":
             return ("binary", "*", ("int", "-1"), self.primary())
+        elif kind == "op" and value == "+":
+            node = self.primary()
         elif kind == "(":
             node = self.sequence()
             if self.take()[0] != ")":
@@ -195,6 +252,10 @@ class Statement:
             raise Refused(f"unexpected {value!r}")
         while self.peek()[0] == ".":
             self.at += 1
+            if self.peek()[0] in ("op", ")", ";"):
+                # A dot with no index after it changes nothing.
+                node = ("dotted", node)
+                break
             node = ("index", node, self.index_key())
         return node
 
@@ -208,7 +269,43 @@ class Statement:
                 return node
         raise Refused("table index expected")
 
+    def prefix(self):
+        """The arithmetic or comparison sign in front of its operands."""
+        kind, value = self.peek()
+        value = ascii_upper(value)
+        if kind not in ("op", "string") or value in WORD_INFIX \
+                or value not in QUOTED_INFIX or (kind, value) == ("op", "-"):
+            return None
+        if kind == "string":
+            following = (self.tokens[self.at + 1:self.at + 2] or [(";", ";")])[0]
+            if (following[0] in (")", ";", ".")
+                    or following[0] == "op" and following[1] not in "+-"
+                    or following[0] == "string"
+                    and ascii_upper(following[1]) in QUOTED_INFIX):
+                return None
+        self.at += 1
+        return value
+
+    def prefixed(self, operator):
+        if self.peek()[0] in (")", ";"):
+            raise Refused("operands expected")
+        first = self.primary()
+        if self.peek()[0] not in (")", ";") and self.infix() is None:
+            first = ("binary", operator, first, self.primary())
+        elif operator == "-":
+            first = ("binary", "*", ("int", "-1"), first)
+        elif operator != "+":
+            raise Refused("two operands expected")
+        items = [self.chained(first)]
+        while self.peek()[0] not in (")", ";"):
+            items.append(self.operand())
+        return ("sequence", items if len(items) == 1
+                else [("string", operator)] + items)
+
     def sequence(self):
+        operator = self.prefix()
+        if operator:
+            return self.prefixed(operator)
         items = []
         kind, value = self.peek()
         if kind == "op" and value in WORD_INFIX:
@@ -243,7 +340,7 @@ def keyword(tokens):
     kind, value = tokens[0]
     if kind not in ("name", "string"):
         return ""
-    value = value.upper()
+    value = ascii_upper(value)
     return four(value) if value == "SI" or len(value) >= 3 else ""
 
 
@@ -280,7 +377,7 @@ class Deck:
         lines = text.splitlines()
         kept = [line for line in lines if not line.lstrip().startswith("*")]
         self.commented = len(kept) < len(lines)
-        self.code = re.sub(r"'[^'\n]*'", "''", "\n".join(kept)).upper()
+        self.code = ascii_upper(re.sub(r"'[^'\n]*'", "''", "\n".join(kept)))
         self.unparsed = False
         try:
             tokens = tokenize(text)
@@ -357,7 +454,7 @@ class Deck:
         """The word an argument spells, upper-cased, or None if not literal."""
         if node[0] == "string" or (
                 node[0] == "name" and self._defined(node[1]) is False):
-            return node[1].upper()
+            return ascii_upper(node[1])
         # A lone word between parentheses is that word, unless it is a call.
         if node[0] == "sequence" and len(node[1]) == 1:
             word = self._literal(node[1][0])
@@ -600,7 +697,7 @@ class Deck:
             self.leading += 1
             if (top and len(self.labels) > before and len(items) == 3
                     and items[1][0] == "string" and items[2][0] == "name"
-                    and items[1][1].upper() == self.labels[-1]
+                    and ascii_upper(items[1][1]) == self.labels[-1]
                     and items[2][1] in self.direct):
                 printed.append((self.labels[-1], items[2][1],
                                 self.direct[items[2][1]]))
@@ -628,6 +725,8 @@ class Deck:
                 if node[2][0] == "int" and set(node[2][1]) & set(".EeDd"):
                     self.real_keys.add(node[2][1])
                 self._value(node[2])
+        elif kind == "dotted":
+            return self._value(node[1])
         elif kind == "binary":
             behind = self._value(node[2]) | self._value(node[3])
             if node[1] in WORD_INFIX:
@@ -640,7 +739,7 @@ class Deck:
     def _callee(self, node):
         """The operator or procedure an item spells, or None."""
         if node[0] == "string":
-            return node[1].upper()
+            return ascii_upper(node[1])
         if node[0] != "name":
             return None
         defined = self._defined(node[1])
@@ -677,7 +776,7 @@ class Deck:
         if operator == "MESS":
             self.prints += 1
             first = arguments[0] if arguments else ("", "")
-            words_said = first[1].upper().split() if first[0] == "string" else []
+            words_said = ascii_upper(first[1]).split() if first[0] == "string" else []
             if words_said:
                 self.labels.append(words_said[0])
             else:
@@ -725,6 +824,10 @@ class Deck:
                 self.sink = outer
                 return behind
         if len(items) == 1:
+            if instruction and items[0][0] in ("name", "index"):
+                # A MOT it holds may name any operator or procedure.
+                self.opaque = True
+                self.sink.append(("set", None))
             return self._value(items[0])
         at = self._next(items, 1)
         if at >= len(items):
@@ -733,6 +836,10 @@ class Deck:
                     and not self._operator(head)):
                 return self._call(four(head), items[1:],
                                   self._behind(items[1:]))
+            if instruction and items[0][0] in ("name", "index"):
+                # A MOT held by a variable or a table may name any operator.
+                self.opaque = True
+                self.sink.append(("set", None))
             return self._behind(items)
         behind = self._behind(items[:at])
         left = items[:at]

@@ -43,8 +43,10 @@ pub struct Machine {
     /// and of `REST`, under `data_dir`; empty until set.
     pub sauv_file: str
     pub rest_file: str
-    /// `OPTI 'TRAC' 'SVG'`.
-    pub svg: bool
+    /// `OPTI 'TRAC'`, on four characters. Only `SVG` draws.
+    pub tracer: str
+    /// `OPTI 'ECHO'`, kept for `VALE`: the listing never echoes the input.
+    pub echo: i64
     /// Drawings written so far.
     pub drawings: u64
 }
@@ -71,7 +73,8 @@ pub fn Machine.new() -> Machine {
         out_name: "",
         sauv_file: "",
         rest_file: "",
-        svg: false,
+        tracer: "BENS",
+        echo: 1,
         drawings: 0,
     }
 }
@@ -291,6 +294,11 @@ priv fn Machine.value(mut m: Machine, program: syntax.Program, e: syntax.Expr) -
             let v = m.value(program, inner.view())?
             combine(mut m.geo, .Mul, Value.Int(-1), v)?
         },
+        .Dotted(inner) => {
+            let v = m.value(program, inner.view())?
+            if v is .Table(_) { fail fault.of(.Syntax, "indice de table attendu apres le point") }
+            v
+        },
         .Sequence(_) => {
             let all = m.values(program, e, false)?
             if all.len() != 1 { fail fault.of(.Type, "cette expression rend ${all.len()} resultats au lieu d'un") }
@@ -347,16 +355,32 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
             return m.apply(o, Args { op: syntax.four(name), items: args })?
         }
         if items.len() == 1 && !instruction { return [m.value(program, items[0])?] }
+        // The parser leaves such a sign in front only when more than two operands follow.
+        if syntax.quoted_infix(name) is .Some(o) && !(o is .Eq | .Ne | .And | .Or) && items.len() > 2 {
+            fail fault.of(.Unsupported, "'$name' en tete avec plus de deux operandes")
+        }
         if m.next_operator(items, 1, .None) >= items.len() {
             fail fault.of(.UnknownOperator, "'$name' n'est ni un operateur, ni une procedure, ni un objet connu")
         }
     }
     if items.len() == 1 {
-        if instruction && items[0] is .Name(_) { return [] }
-        return [m.value(program, items[0])?]
+        if !instruction { return [m.value(program, items[0])?] }
+        // `T;` calls what `T` names, and does nothing if it names nothing.
+        let held = m.value(program, items[0])?
+        if m.alias(items[0], held) is .Some(name) { return m.values(program, .Sequence([.Text(name)]), true)? }
+        return if items[0] is .Name(_) { [] } else { [held] }
     }
     let at = m.next_operator(items, 1, .None)
-    if at >= items.len() { return [m.point(program, items)?] }
+    if at >= items.len() {
+        // Read once: the index of a table may call a procedure.
+        let first = m.value(program, items[0])?
+        if m.alias(items[0], first) is .Some(name) {
+            let named = items.clone()
+            named[0] = .Text(name)
+            return m.values(program, .Sequence(named), instruction)?
+        }
+        return [m.point(program, first, items)?]
+    }
     // `A D 10 B D 5 C`: each operator also reads what stands on its left.
     let left: Vec<Value> = []
     for i in 0..at { left.push(m.value(program, items[i])?) }
@@ -370,6 +394,15 @@ priv fn Machine.values(mut m: Machine, program: syntax.Program, e: syntax.Expr, 
         at = end
     }
     left
+}
+
+/// The operator or procedure named by the MOT `held` in the variable or table
+/// entry `e`: after `T = MOT 'TRAC';`, `T OBJET;` is `TRAC OBJET;`.
+priv fn Machine.alias(m: Machine, e: syntax.Expr, held: Value) -> Option<str> {
+    if !(e is .Name(_) | .Index { .. }) { return .None }
+    let .Word(w) = held else { return .None }
+    let name = std.text.ascii_upper_str(w)
+    if m.procs.contains(name) || Operator.parse(name) is .Some(_) { .Some(name) } else { .None }
 }
 
 /// True when an infix chain holds an `ET` or `OU` outside parentheses.
@@ -433,12 +466,13 @@ priv fn Machine.next_operator(m: Machine, items: Vec<syntax.Expr>, from: u64, sa
     items.len()
 }
 
-/// Several numbers in a row are the coordinates of a new point.
-priv fn Machine.point(mut m: Machine, program: syntax.Program, items: Vec<syntax.Expr>) -> Value needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
+/// Several numbers in a row are the coordinates of a new point. `first` is the
+/// value of the first item.
+priv fn Machine.point(mut m: Machine, program: syntax.Program, first: Value, items: Vec<syntax.Expr>) -> Value needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { fault.Fault } {
     // Numbers one by one: a list would lose the tags.
     let xs: Vec<algebra.Number> = []
-    for item in items {
-        let v = m.value(program, item)?
+    for i in 0..items.len() {
+        let v = if i == 0 { first.clone() } else { m.value(program, items[i])? }
         match v.known() {
             .Some(x) => xs.push(x),
             .None => fail fault.of(.Syntax, "operateur manquant : ${v.type_name()} inattendu dans une suite d'objets"),

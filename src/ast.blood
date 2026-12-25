@@ -10,6 +10,8 @@ pub enum Expr {
     Index { table: Box<Expr>, key: Box<Expr> }
     Binary { op: Infix, left: Box<Expr>, right: Box<Expr> }
     Negate(Box<Expr>)
+    /// `L.`: an operand with a dot and no index after it, worth the operand.
+    Dotted(Box<Expr>)
     /// A sequence of operands: an operator call, a procedure call, or point coordinates.
     Sequence(Vec<Expr>)
 }

@@ -23,6 +23,27 @@ pub fn Machine.compare(mut m: Machine, op: Operator, mut a: Args) -> Value fails
     combine(mut m.geo, match op { .Ega => .Eq, .Neg => .Ne, .Et => .And, _ => .Or }, x, y)?
 }
 
+/// `COOR (n) object`: without a number, every coordinate of the space in order. A
+/// CHPOINT stands for the nodes it is known at.
+pub fn Machine.all_coordinates(mut m: Machine, mut a: Args) -> Vec<Value> fails { fault.Fault } {
+    if a.flag("CURV") { fail a.error(.Unsupported, "abscisse curviligne (CURV)") }
+    for v in mut a.items {
+        if v.clone() is .Nodal(f) {
+            let nodes: Vec<u64> = []
+            for p in f.parts { nodes.append_copy(p.nodes) }
+            v = .Mesh(mesh.of_part(.Poi1, move nodes))
+        }
+    }
+    if !(a.items.len() == 1 && a.items[0] is .Mesh(_)) { return m.coordinates(mut a)? }
+    let out: Vec<Value> = []
+    for i in 1..=m.dimension()? {
+        let one = Args { op: a.op.clone(), items: [.Int(i.to_i64()), a.items[0].clone()] }
+        for v in m.coordinates(mut one)? { out.push(v.clone()) }
+    }
+    a.items.clear()
+    out
+}
+
 fn check_curve(xs: algebra.Reals, ys: algebra.Reals, a: Args) fails { fault.Fault } {
     curve.check(xs.values, ys.values) catch {
         curve.BadCurve.Empty => fail a.error(.Value, "listes vides"),

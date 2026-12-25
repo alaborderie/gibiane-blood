@@ -4,7 +4,7 @@ namespace run
 @derive(Copy, Eq)
 pub enum Operator {
     Opti, Dens, Titr, Mess, List, Erre, Quiet, Graphic
-    Prog, Lect, Mots, Tabl, Extr, Exco, Maxi, Mini, Somm, Dime, Type, Exis, Inde, Chai, Vale
+    Prog, Lect, Mots, Tabl, Extr, Exco, Maxi, Mini, Somm, Dime, Type, Exis, Inde, Chai, Vale, Mot
     Abs, Sin, Cos, Tan, Atg, Exp, Log, Enti, Flot, Non
     Poin, Droi, Cerc, Dall, Tran, Plus, Moin, Elem, Nbno, Nbel, Coor, Elim, Chan, Coul, Manu
     Mode, Mate, Cara, Rigi, Cond, Bloq, Rela, Depi, Forc, Mome, Reso, Reac, Sigm, Epsi, Grad
@@ -42,6 +42,7 @@ pub fn Operator.parse(name: str) -> Option<Operator> {
         "INDE" => .Inde,
         "CHAI" => .Chai,
         "VALE" => .Vale,
+        "MOT" => .Mot,
         "ABS" => .Abs,
         "SIN" => .Sin,
         "COS" => .Cos,
@@ -160,9 +161,9 @@ pub fn Machine.apply(mut m: Machine, op: Operator, move a: Args) -> Vec<Value> n
             m.directive(op, mut a)?
             []
         },
-        .Prog | .Lect | .Mots | .Tabl | .Extr | .Exco | .Maxi | .Mini | .Somm | .Dime | .Type | .Exis | .Inde | .Chai | .Vale => [m.data(op, mut a)?],
+        .Prog | .Lect | .Mots | .Tabl | .Extr | .Exco | .Maxi | .Mini | .Somm | .Dime | .Type | .Exis | .Inde | .Chai | .Vale | .Mot => [m.data(op, mut a)?],
         .Abs | .Sin | .Cos | .Tan | .Atg | .Exp | .Log | .Enti | .Flot | .Non => [function(op, mut a)?],
-        .Coor => m.coordinates(mut a)?,
+        .Coor => m.all_coordinates(mut a)?,
         .Elim => m.eliminate(mut a)?,
         .Poin | .Droi | .Cerc | .Dall | .Tran | .Plus | .Moin | .Elem | .Nbno | .Nbel | .Coul | .Manu => [m.geometry(op, mut a)?],
         .Mode | .Mate | .Cara | .Rigi | .Cond | .Bloq | .Rela | .Depi | .Forc | .Mome | .Reso | .Reac | .Sigm | .Epsi | .Grad | .Vmis | .Prin | .Pres => [m.mechanics(op, mut a)?],

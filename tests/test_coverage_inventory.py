@@ -1087,6 +1087,88 @@ class OptiOrderTest(unittest.TestCase):
                    "DEBP Q;\nP;\nFINP;\n" + sets + "Q;\n" + draw)
 
 
+class SignsInFrontTest(unittest.TestCase):
+    """The spellings of tests/wave7c_tests.blood, read as the parser does."""
+
+    def read(self, text):
+        return mapper().Deck("x", text)
+
+    def test_accepted(self):
+        for text in ("X = > 3 2;", "X = '*' 3 (DIME L);", "X = * 2 3 + 4;",
+                     "X = '*' 2 3 4;", "X = '-' 4;", "X = + A;", "X = '*';",
+                     "X = '-' ET '>';", "X = 2. * L.;", "P = 0. L.;",
+                     "X = (1. + 2.).;", "X = L. EGA 3.;", "T.<chamx1 = 5;",
+                     "1ER = 3; X = -1ER; Y = 1E2 + 1D-2;",
+                     "X\u00a0= 3;\u00a0", "\u00a3TITI = 3; \u00e9t\u00e9 = 4;",
+                     "COMM a, b - * ;", "COMMUN = (3);",
+                     "COMM this ?; X = 1;", "COMM ?\n* ; (\n a <= b;",
+                     "COMM 'a ; (b)' ?;", "X = MOT 'COMM';"):
+            with self.subTest(text=text):
+                self.assertFalse(self.read(text).unparsed)
+
+    def test_refused(self):
+        for text in ("X = > 3;", "X = (*);", "X = 3 * > 2;", "T . = 3;",
+                     "COMM a (b);", "COMM l'eau;", "COMM ?", "X = 3 ?;",
+                     "X = MOT 'COMM' ?;", "X = A\u0085;", "X = A\u200b;"):
+            with self.subTest(text=text):
+                self.assertTrue(self.read(text).unparsed)
+
+    def test_calls_under_a_sign_and_in_a_comment(self):
+        self.assertIn("DIME", self.read("X = > (DIME L) 2;").ops)
+        self.assertNotIn("TRAC", self.read("COMM TRAC S;").ops)
+        # A procedure may bear such a name.
+        deck = self.read("DEBP COMMUNE A; FINP; COMMUNE (NBEL S);")
+        self.assertFalse(deck.unparsed)
+        self.assertIn("NBEL", deck.ops)
+
+    def test_only_a_definition_makes_a_comm_word_a_call(self):
+        start = "DEBP P; FINP 1 'MESS'; DEBP COMMUNE"
+        deck = self.read(start + "=P; COMMUNE (NBEL S) ?; MESS 1;")
+        self.assertTrue(deck.unparsed)
+        for text in (start + "=P; COMMUNE 99; MESS 1;",
+                     start + "\n = P; COMMUNE NBEL ?; MESS 1;"):
+            with self.subTest(text=text):
+                deck = self.read(text)
+                self.assertFalse(deck.unparsed)
+                tokens = mapper().READER.tokenize
+                self.assertEqual(tokens(text)[-5:], tokens("P; MESS 1;"))
+                self.assertNotIn("NBEL", deck.ops)
+        # The definition may still follow; empty instructions do not matter.
+        deck = self.read(";;" + start + "=P;; DEBP COMMUNE A; FINP; COMMUNE (NBEL S);")
+        self.assertIn("NBEL", deck.ops)
+
+    def test_only_ascii_letters_change_case(self):
+        self.assertFalse(self.read("DEBP COMM\u00e9; FINP; COMM\u00c9 ?; MESS 1;").unparsed)
+        self.assertTrue(self.read("DEBP COMM\u00e9; FINP; comm\u00e9 ?; MESS 1;").unparsed)
+        tokens = mapper().READER.tokenize
+        self.assertEqual(tokens("x\u00e9 = \u00df;"),
+                         [("name", "X\u00e9"), ("=", "="), ("name", "\u00df"), (";", ";")])
+        # U+017F and U+212A fold to S and K, U+0663 is a digit, for Unicode only.
+        self.assertEqual(tokens("\u017fI;")[0], ("name", "\u017fI"))
+        self.assertEqual(tokens("\u0663;")[0], ("name", "\u0663"))
+        self.assertTrue(self.read("X = \u212a;").unparsed)
+
+    def test_digits_before_a_word(self):
+        def tokens(text):
+            return mapper().READER.tokenize(text)
+        for glued, apart in (("X = 1EGA 1;", "X = 1 EGA 1;"),
+                             ("X = 1NEG-2;", "X = 1 NEG -2;"),
+                             ("X = 1ET 2OU 3;", "X = 1 ET 2 OU 3;"),
+                             ("X = T.1ER;", "X = T . 1ER;"),
+                             ("X = T.1ET 2;", "X = T . 1 ET 2;"),
+                             ("X = T.1.2;", "X = T . 1 . 2;")):
+            with self.subTest(text=glued):
+                self.assertEqual(tokens(glued), tokens(apart))
+        self.assertIn(("name", "1EGAL"), tokens("X = 1EGAL;"))
+
+    def test_a_named_operator_leaves_no_witness(self):
+        direct = "V = NBEL S; MESS 'N' V;"
+        self.assertIn("N", self.read(direct).witnesses)
+        self.assertNotIn(
+            "N", self.read("T = MOT 'MESS'; T 'N' 3; " + direct).witnesses)
+        self.assertNotIn("N", self.read("T = MOT P; T; " + direct).witnesses)
+
+
 class SyntaxContextTest(unittest.TestCase):
     """What is called depends on its place and on what is defined by then.
 

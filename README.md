@@ -50,7 +50,7 @@ Exit status is 0 when the script ends normally, 1 on an error in the script, 2 o
 
 | Area | Covered |
 |---|---|
-| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
+| Language | comments, strings, `E` and `D` exponents, quoted operators, four-letter names, left-to-right infix operators, also in front of their operands (`> A B`, `'*' A B`), `COMM`, `MOT`, `VALE`, `SI`, `REPETER`, `QUITTER`, `ITERER`, `DEBPROC`, `ARGU`, `RESPRO`, recursion, nested tables, `EXIS`, `OUBL`, `ERRE`, `OPTI 'ERRE'`; UTF-8 and Latin-1 files |
 | Lists and curves | `PROG`, `LECT`, `MOTS` up to 10,000,000 values, `ET` with one item at either end, `INSE`, `ENLE`, `EVOL 'MANU'`, `EXTR 'ABSC'` and `'ORDO'`, `IPOL`, `INTG` |
 | Data files | `LIRE 'CSV'` with `'DEBU'`, `'FIN'`, `'SEPA'` and `'LIGN'`, giving a TABLE of LISTREELs; other formats are refused. Only under `--data-dir`: relative names, no `..`, no links, no pipes or devices |
 | Meshes | `DROI` (also `A D 10 B`), `CERC` (also `C`; from the centre, `'PASS'`, `'ROTA'`), `DALL`, `TRAN`, `PLUS`, `MOIN`, `ELIM` (one or two meshes, or two points), `POIN`, `ELEM`, `COOR`, `CHAN`, `MANU`, `ROTA`, `REGL`, `SURF 'PLANE'` with holes, `VOLU` (these sweeps also graded by `'DINI'` and `'DFIN'`), `FACE`, `CONT`, `ENVE`, `COTE`, `SYME`, `HOMO`, `TOUR`, `DEPL`, `DIFF`, `INTE`, `INVE` (lines and surfaces), `UNIQ` (POI1 meshes, `LISTENTI`, `LISTMOTS`), `ORIE` (surfaces in 3D, with `'POINT'` or `'DIRECTION'`), `VIDE` on SEG2, TRI3, QUA4, TET4, PRI6, CUB8 and the quadratic SEG3, TRI6, QUA8, TE10, PR15, CU20 |
@@ -99,6 +99,16 @@ These choices are assumptions, to confirm against Cast3M: what `SAUV` saves with
 - `TRAC mchaml model` takes one component (use `EXCO` first) and colours each element by the mean of its points; without a `DEFO` shape it draws the model's mesh. Several components are refused, not drawn one per file;
 - `T . 2.5` is a real key, `T.1.2` (glued) stays two integer indices; `T . 1.2` with a blank is the real 1.2.
 
+
+`VALE`, `MOT`, `COMM`, `COOR` and syntax:
+
+- `VALE` answers `'DIME'`, `'MODE'`, `'ELEM'`, `'DENS'`, `'ECHO'`, `'TRAC'`, `'SORT'`, `'SAUV'`, `'REST'`, `'PREC'`, `'PETI'` and `'GRAN'`. As the notice says, `'SORT'`, `'SAUV'` and `'REST'` give a logical unit, not a file name: here always the default one (7, 8, 2), even after `OPTI` named a file. `'MODE'` follows the current dimension: `TRID` in 3D, `UNIDPLANDYDZ` in 1D. The three limits are those of a 64-bit real;
+- `MOT` takes one word and joins or formats nothing (`CHAI` does). An object holding the name of an operator or procedure calls it when it stands first and no other operator follows, or alone as an instruction (`T;`);
+- `COMM` is skipped up to its `;` whatever characters it holds; parentheses and an unclosed quote in it are refused, a `;` between quotes does not end it, and an instruction with `=` is an assignment;
+- `COOR` of a mesh or `CHPOINT` without a number gives as many `CHPOINT` as `OPTI 'DIME'`; `'CURV'` and the density (number `DIME + 1`) are refused;
+- a sign in front reads two operands, then what follows chains on the result: `* 2 3 + 4` is 10. A bare `-` in front stays a sign, so `(- A B)` is a point; `'-' A B` subtracts. More than two operands are refused when they run;
+- a dot with no index (`2. * L.`) changes nothing, except after a table, where it is an error. `T.<NAME`, with no blank after `<`, reads the index `'<NAME'`, so write `L. < M` to compare;
+- a no-break space is a blank; letters and signs from U+00A1 to U+07FF (`é`, `£`, `°`) may stand in names, whose case only folds in ASCII. Digits glued to a letter begin a name (`1ER`), unless they read as a real (`1E5`) or the letters are a word operator (`1EGA 1`). The same holds for a table index (`T.1ER`).
 
 Graded sweeps, `FACE`, `SORT 'NAS'` and `DIFF`:
 
