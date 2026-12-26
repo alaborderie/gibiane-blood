@@ -85,6 +85,7 @@ else
   grep -q 'Mode --check-only' "$out/check" || fail "--check-only lacks notice"
   grep -q 'BLOQUE' "$out/check" || fail "--check-only lacks BLOQUE caveat"
   grep -q 'repeats 5' "$out/check" || fail "--check-only lacks default repeats"
+  grep -q 'blood test --timeout 300,' "$out/check" || fail "plan lacks the blood test timeout"
   grep -q 'blood build -o build/gibiane-blood' "$out/check" || fail "plan lacks build"
   for suite in test_catalog_sweep test_compare_sweeps; do
     grep -q "harness/$suite.py" "$out/check" || fail "plan lacks $suite"
@@ -198,9 +199,10 @@ cat >"$custom/build/gibiane-blood" <<'SH'
 #!/bin/sh
 printf ' RESULT_X   2.00000000000000E+00\n'
 SH
-cat >"$custom/bin/blood" <<'SH'
+cat >"$custom/bin/blood" <<SH
 #!/bin/sh
-exit 0
+echo "\$*" >>"$custom/blood.args"
+[ "\$1" != test ] || [ ! -e "$custom/blood-test.fails" ]
 SH
 chmod +x "$custom/build/gibiane-blood" "$custom/bin/blood"
 printf '* test\nFIN;\n' >"$custom/corpus/case1.dgibi"
@@ -219,6 +221,9 @@ grep -q 'STATUT : reproduction terminee' "$out/custom.log" || fail "custom run d
 for suite in test_catalog_sweep test_compare_sweeps; do
   [[ -e $custom/$suite.ran ]] || fail "reproduction did not run $suite"
 done
+[[ $(grep -c '^test' "$custom/blood.args") == 1 ]] || fail "blood test did not run once"
+grep -qx 'test --timeout 300' "$custom/blood.args" ||
+  fail "blood test ran without its timeout, or on a part of the tests"
 paper_html=$custom/paper/custom.html
 [[ -s $paper_html ]] || fail "custom run wrote no paper"
 grep -q 'href="../evidence/custom-repro/' "$paper_html" ||
@@ -228,8 +233,8 @@ grep -q '<tr><td>case1</td><td><span class="tag ok">PASS</span></td>' "$paper_ht
 grep -q '<tr><td>case1</td><td>X</td><td>-</td><td>2</td><td>2</td>' "$paper_html" ||
   fail "paper lacks measured value"
 
-# A failure of either sweep suite fails the reproduction.
-for suite in test_catalog_sweep test_compare_sweeps; do
+# A failure of blood test or of either sweep suite fails the reproduction.
+for suite in blood-test test_catalog_sweep test_compare_sweeps; do
   touch "$custom/$suite.fails"
   rc=0
   PATH="$custom/bin:$PATH" /bin/bash "$custom/scripts/reproduce_all.sh" \

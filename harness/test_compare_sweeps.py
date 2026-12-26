@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of compare_sweeps.py on made-up summaries and a fake engine."""
 import contextlib
+import copy
 import hashlib
 import io
 import itertools
@@ -13,7 +14,8 @@ import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import compare_sweeps  # noqa: E402
-from test_catalog_sweep import ENGINE, REQUIRED, SANDBOXED, run_sweep  # noqa: E402
+from test_catalog_sweep import (  # noqa: E402
+    BLOOD, ENGINE, REQUIRED, SANDBOXED, run_sweep)
 
 OK = ("EXECUTED_NO_ERROR", 0, None, None)
 TIMEOUT = ("TIMEOUT", None, None, None)
@@ -33,12 +35,14 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def record(name, result, content=None, warnings=0, **assertions):
+def record(name, result, content=None, warnings=0, notes=0, drawing_notes=0,
+           **assertions):
     status, code, label, message = result
     return {
         "suite": "dgibi", "deck": f"{name}.dgibi", "sha256": digest(content or name),
         "execution": {"status": status, "exit_code": code, "label": label,
-                      "error": message, "warnings": warnings,
+                      "error": message, "warnings": warnings, "notes": notes,
+                      "drawing_notes": drawing_notes,
                       "seconds": 10.1 if status == "TIMEOUT" else 0.1},
         "assertions": {"has_internal_test": False, "has_fin": True, "erre_fired": False,
                        "test_present_reached_end": False, **assertions},
@@ -139,10 +143,81 @@ class Counts(Case):
         _, result = self.compare(
             summary([record("a", OK), record("b", MANU, warnings=1)]),
             summary([record("a", OK, warnings=3), record("b", MANU)], "two"))
-        self.assertEqual(result["comparisons"][0]["warnings"], {"gained": 1, "lost": 1})
+        self.assertEqual(result["comparisons"][0]["warnings"],
+                         {"gained": 1, "lost": 1, "newly_finished": 0})
         self.assertEqual([r["warnings"] for r in result["runs"]], [
             {"lines": 1, "entries": 1, "finished_entries": 0},
             {"lines": 3, "entries": 1, "finished_entries": 1}])
+
+    def test_notes_warnings_and_their_union(self):
+        code, result = self.compare(
+            summary([record(n, MANU) for n in "abcd"] + [record("e", OK, notes=1)]),
+            summary([record("a", OK, notes=3, drawing_notes=2), record("b", OK, warnings=1),
+                     record("c", OK, warnings=2, notes=1), record("d", OK),
+                     record("e", OK)], "two"))
+        after, c = result["runs"][1], result["comparisons"][0]
+        self.assertEqual((code, c["verdict"]), (0, "RELIABLE"))
+        self.assertEqual({k: list(after[k].values()) for k in compare_sweeps.MESSAGES}, {
+            "warnings": [3, 2, 2], "notes": [4, 2, 2], "drawing_notes": [2, 1, 1],
+            "warnings_or_notes": [7, 3, 3]})
+        self.assertEqual({k: list(c[k].values()) for k in compare_sweeps.MESSAGES}, {
+            "warnings": [2, 0, 2], "notes": [2, 1, 2], "drawing_notes": [1, 0, 1],
+            "warnings_or_notes": [3, 1, 3]})
+        text = (self.tmp / "out" / "comparison.md").read_text()
+        self.assertIn("| Finished with a warning or a note | 1 | 3 |", text)
+        self.assertIn("| With a note about a drawing, newly finished | 1 |", text)
+
+    def test_notes_a_sweep_did_not_record_are_unknown(self):
+        def before_notes(binary):
+            s = summary([record("a", OK, warnings=1)], binary)
+            for key in ("notes", "drawing_notes"):
+                del s["decks"][0]["execution"][key]
+            return s
+        code, result = self.compare(before_notes("one"), before_notes("two"))
+        c = result["comparisons"][0]
+        self.assertEqual((code, c["reserved_because"]),
+                         (3, ["notes are not recorded for 1 entries"]))
+        for facts in (c, result["runs"][1]):
+            self.assertIsNotNone(facts["warnings"])
+            for kind in ("notes", "drawing_notes", "warnings_or_notes"):
+                self.assertIsNone(facts[kind])
+        self.assertIn("| Finished with a note | not recorded | not recorded |",
+                      (self.tmp / "out" / "comparison.md").read_text())
+
+    def test_the_format_of_a_comparison(self):
+        """v2: `remarks` is a list of texts, `notes` counts or null."""
+        new = summary([record("a", OK, notes=1)])
+        legacy = copy.deepcopy(new)
+        for key in ("warnings", "notes", "drawing_notes"):
+            del legacy["decks"][0]["execution"][key]
+        other = summary([record("a", OK, notes=1)], "two")
+        same = "same binary twice: any change is noise, not progress"
+        for name, before, after, remarks, recorded in (
+                ("new", new, new, [same], True), ("new, two binaries", new, other, [], True),
+                ("legacy", legacy, legacy, [same], False),
+                ("legacy then new", legacy, new, [same], False)):
+            with self.subTest(name):
+                _, result = self.compare(before, after)
+                self.assertEqual(result["schema"], "gibiane-sweep-comparison/v2")
+                c = result["comparisons"][0]
+                self.assertEqual(c["remarks"], remarks)
+                self.assertEqual(c["notes"], {
+                    "gained": 0, "lost": 0, "newly_finished": 0} if recorded else None)
+                self.assertEqual(result["runs"][0]["notes"], {
+                    "lines": 1, "entries": 1, "finished_entries": 1} if recorded else None)
+                text = (self.tmp / "out" / "comparison.md").read_text()
+                self.assertEqual([line for line in text.splitlines()
+                                  if line.startswith("- Remark: ")],
+                                 [f"- Remark: {r}." for r in remarks])
+                self.assertNotIn("- Note: ", text)
+
+    def test_a_comparison_is_not_read_as_a_sweep(self):
+        s = summary([record("a", OK)])
+        _, result = self.compare(s, s)
+        for version in ("v1", "v2"):
+            result["schema"] = f"gibiane-sweep-comparison/{version}"
+            self.assertEqual(self.compare(s, result, expected=1)[0], 2)
+            self.assertIn("R2: not a gibiane-catalog-sweep/v1 summary", self.err.getvalue())
 
     def test_paths_with_one_content_are_two_entries_and_one_content(self):
         before = [record("a", MANU, "same"), record("sub/a", MANU, "same"),
@@ -379,7 +454,8 @@ class Reliability(Case):
         for key in ("runner_sha256", "vocabulary_sha256", "data_sha256",
                     "private_copies"):
             del s["run"][key]
-        del s["decks"][0]["execution"]["warnings"]
+        for key in ("warnings", "notes", "drawing_notes"):
+            del s["decks"][0]["execution"][key]
         return s
 
     def test_what_old_sweeps_did_not_record_is_unknown_not_equal(self):
@@ -400,7 +476,7 @@ class Reliability(Case):
     def test_the_same_binary_twice_is_said(self):
         same = summary([record("a", OK)])
         _, c = self.pair(same, same)
-        self.assertIn("same binary", c["notes"][0])
+        self.assertIn("same binary", c["remarks"][0])
 
     def refuse(self, bad):
         self.assertEqual(self.compare(summary([record("a", OK)]), bad)[0], 2)
@@ -418,6 +494,13 @@ class Reliability(Case):
                 "suite": lambda s: s["decks"][0].update(suite="SECRET"),
                 "seconds": lambda s: s["decks"][0]["execution"].update(seconds=-1),
                 "warnings": lambda s: s["decks"][0]["execution"].update(warnings=None),
+                "notes": lambda s: s["decks"][0]["execution"].update(notes=-1),
+                "more drawing notes than notes": lambda s: s["decks"][0]["execution"].update(
+                    notes=1, drawing_notes=2),
+                "drawing notes without notes": lambda s: s["decks"][0]["execution"].pop("notes"),
+                "notes without drawing notes": lambda s: s["decks"][0]["execution"].pop(
+                    "drawing_notes"),
+                "notes without warnings": lambda s: s["decks"][0]["execution"].pop("warnings"),
                 "oracle": lambda s: s["decks"][0]["oracle"].update(status="PASS"),
                 **{f"path {p}": lambda s, p=p: s["decks"][0].update(deck=p) for p in (
                     "/SECRET.dgibi", "../SECRET.dgibi", "./a.dgibi", "b//a.dgibi",
@@ -496,7 +579,8 @@ class Reliability(Case):
                 ("FIN;", "ERRE 5; FIN;", "ERRE 5;", "X = 1;")):
             deck.write_text(source)
             with unittest.mock.patch.object(sweep, "Sandbox") as sandbox:
-                sandbox.run.return_value = (code, diagnostic, erre, 0, "", 10.1)
+                sandbox.run.return_value = (
+                    code, diagnostic, erre, dict.fromkeys(sweep.MESSAGES, 0), "", 10.1)
                 made = sweep.run_deck(sandbox, "dgibi", self.tmp, deck, 10)
             written[key(made)] = made
         blockers = {k[2:4] for k in written} | {("CRASH", None), (None, "exit 2")}
@@ -650,15 +734,19 @@ class Privacy(Case):
 @unittest.skipUnless(SANDBOXED or REQUIRED, "needs bwrap and prlimit")
 class EndToEnd(Case):
     def test_erre_before_every_ending_of_a_real_run_is_read(self):
+        # A loaded machine can take over a second to start the sandbox. The two
+        # sleeping scripts reach any limit below their own end.
+        limit, sleep = 10, 30
         catalog, binary = self.tmp / "catalog", self.tmp / "engine"
         engine = ENGINE.replace("case $action in", """case $action in
   late-*) echo "***** ERREUR [ERREUR UTILISATEUR] ligne:3 : erreur 5" ;;
 esac
 case $action in
   late-crash) kill -SEGV $$ ;;
-  late-sleep) sleep 30 ;;
-  late-exit) exit 2 ;;""")
+  late-sleep) sleep %d ;;
+  late-exit) exit 2 ;;""" % sleep)
         self.assertNotEqual(engine, ENGINE)
+        self.assertIn(f"  sleep) sleep {sleep} ;;", engine)
         binary.write_text(engine)
         binary.chmod(0o755)
         names = ("late-crash", "late-sleep", "late-exit", "late-end", "ignored", "usage",
@@ -668,7 +756,7 @@ case $action in
             (catalog / "dgibi" / f"{name}.dgibi").write_text(f"* {name}\nERRE 5;\nFIN;\n")
         out = self.tmp / "sweep"
         self.assertEqual(run_sweep(catalog, out, binary, "--suite", "dgibi",
-                                   "--timeout", "1"), 0)
+                                   "--timeout", str(limit)), 0)
         made = json.loads((out / "summary.json").read_text())
         self.assertEqual({r["deck"][:-6]: (r["execution"]["status"],
                                            r["assertions"]["erre_fired"])
@@ -678,6 +766,13 @@ case $action in
             "ignored": ("ERROR", True), "usage": ("ERROR", False),
             "sleep": ("TIMEOUT", False), "signal": ("CRASH", False),
             "trap": ("CRASH", False), "ok": ("EXECUTED_NO_ERROR", False)})
+        runs = {r["deck"][:-6]: r["execution"] for r in made["decks"]}
+        self.assertEqual({name: runs[name]["exit_code"] for name in (
+            "late-crash", "signal", "trap", "late-sleep", "sleep")}, {
+            "late-crash": 139, "signal": 139, "trap": 101, "late-sleep": None, "sleep": None})
+        for name in ("late-sleep", "sleep"):
+            self.assertGreaterEqual(runs[name]["seconds"], limit)
+            self.assertLess(runs[name]["seconds"], sleep)
         # This catalogue has no SHA256SUMS: read, and not trusted for that only.
         code, result = self.compare(made, made)
         self.assertEqual((code, {w.partition(": ")[2] for w in result["comparisons"][0][
@@ -709,6 +804,63 @@ case $action in
                          (1, 0, 1))
         self.assertEqual(result["runs"][1]["warnings"],
                          {"lines": 2, "entries": 1, "finished_entries": 1})
+
+
+@unittest.skipUnless(REQUIRED or (SANDBOXED and BLOOD.is_file()),
+                     "needs bwrap, prlimit and a built gibiane-blood")
+class RealEngine(Case):
+    """From scripts to the comparison, with the engine itself."""
+
+    LINE = "OPTI DIME 2 ELEM SEG2; A = 0. 0.; B = 1. 0.;\n"
+    WARN = "C = 0. 1.002; D = CERC 4 B A C;\n"
+    DECKS = {
+        "plain": "MESS 'note : by the deck'; FIN;\n",
+        "drawn": LINE + "L = DROI 2 A B; TRAC L; TRAC L; FIN;\n",
+        "warned": LINE + WARN + "FIN;\n",
+        "both": LINE + WARN + "TRAC D; FIN;\n",
+        "other": "FINSI; FIN;\n",
+        "tested": "SI (1 EGA 2); ERRE 5; FINSI; FIN;\n",
+        "fired": "ERRE 5; FIN;\n",
+        "blocked": "SECRETNAME 1; FIN;\n",
+    }
+
+    def test_real_scripts_from_the_sweep_to_the_comparison(self):
+        decks = self.tmp / "catalog" / "dgibi"
+        decks.mkdir(parents=True)
+        for name, source in self.DECKS.items():
+            (decks / f"{name}.dgibi").write_text(source)
+        sums = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in decks.iterdir()}
+        (decks.parent / "SHA256SUMS").write_text("".join(
+            f"{sha}  dgibi/{p.name}\n" for p, sha in sums.items()))
+        nothing = self.tmp / "nothing"
+        nothing.write_text("#!/bin/sh\n[ \"$1\" = --version ] || exit 2\n")
+        nothing.chmod(0o755)
+        made = []
+        for i, engine in enumerate((nothing, BLOOD, BLOOD)):
+            out = self.tmp / f"sweep-{i}"
+            self.assertEqual(run_sweep(decks.parent, out, engine, "--suite", "dgibi"), 0)
+            made.append(json.loads((out / "summary.json").read_text()))
+        self.assertEqual({p: hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in decks.iterdir()}, sums)
+        code, result = self.compare(*made)
+        self.assertEqual((code, result["verdict"]), (0, "RELIABLE"), result["comparisons"])
+        gain, again, _ = result["comparisons"]
+        self.assertEqual((gain["newly_finished"], gain["regressions"]), (6, 0))
+        self.assertEqual({k: gain[k]["newly_finished"] for k in compare_sweeps.MESSAGES},
+                         {"warnings": 2, "notes": 3, "drawing_notes": 2,
+                          "warnings_or_notes": 4})
+        self.assertEqual({way: gain["changes"][name]["gained"] for way, name in (
+            ("fired", "erre_fired"), ("reached", "test_present_reached_end"))},
+            {"fired": 1, "reached": 1})
+        self.assertEqual((again["net"], again["same_blocker"], again["moved_blockers"]),
+                         (0, 2, 0))
+        run = result["runs"][1]
+        self.assertEqual(run["blood_sha256"], hashlib.sha256(BLOOD.read_bytes()).hexdigest())
+        self.assertEqual({k: run[k]["lines"] for k in compare_sweeps.MESSAGES},
+                         {"warnings": 2, "notes": 4, "drawing_notes": 3,
+                          "warnings_or_notes": 6})
+        for path in (self.tmp / "out").iterdir():
+            self.assertNotIn("SECRETNAME", path.read_text())
 
 
 if __name__ == "__main__":

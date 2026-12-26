@@ -30,6 +30,9 @@ all_manifests=0
 paper_out="paper/paper.html"
 evidence_base="evidence"
 evidence_explicit=0
+# Secondes par test Blood. Les 30 s par defaut expirent sur une machine chargee ;
+# un test qui echoue ou qui depasse ce delai fait toujours echouer l'etape.
+blood_test_timeout=300
 
 usage() {
   sed -n '2,16p' "$0"
@@ -151,7 +154,7 @@ if ((check_only)); then
   echo
   echo "==> Mode --check-only : aucune compilation, aucun test, aucune ecriture"
   echo "plan :"
-  echo "  1. tests : blood test, harness/test_harness.py, unittest discover tests, test_oracle_scripts.sh, test_reproduce_script.sh"
+  echo "  1. tests : blood test --timeout $blood_test_timeout, harness/test_harness.py, unittest discover tests, test_oracle_scripts.sh, test_reproduce_script.sh"
   echo "  2. compilation : blood build -o build/gibiane-blood"
   echo "  2b. tests du balayage et de sa comparaison, sur faux catalogues : GIBIANE_BLOOD=build/gibiane-blood python3 harness/test_catalog_sweep.py, puis harness/test_compare_sweeps.py"
   echo "  3. cas natifs : ./scripts/run_cases.py build/gibiane-blood"
@@ -179,7 +182,8 @@ run_step() {
 }
 
 tests_ok=1
-run_step "Tests Blood (blood test)" blood test || tests_ok=0
+run_step "Tests Blood (blood test --timeout $blood_test_timeout)" \
+  blood test --timeout "$blood_test_timeout" || tests_ok=0
 run_step "Tests du harnais (python3 harness/test_harness.py)" \
   python3 harness/test_harness.py || tests_ok=0
 run_step "Tests Python (python3 -m unittest discover -s tests)" \

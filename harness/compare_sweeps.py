@@ -37,7 +37,10 @@ import typing
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_catalog_sweep as sweep  # noqa: E402
 
-SCHEMA = "gibiane-catalog-sweep/v1"
+SCHEMA = "gibiane-catalog-sweep/v1"  # what is read
+# What is written, whatever the age of the sweeps. Change it when a key changes
+# its type or its meaning: harness/README.md says what each version changed.
+COMPARISON_SCHEMA = "gibiane-sweep-comparison/v2"
 CORPUS_ENTRIES = 1545
 FINISHED = "EXECUTED_NO_ERROR"
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -116,6 +119,21 @@ def rc0_diagnostic(record):
     return e["status"] == "ERROR" and e["exit_code"] == 0
 
 
+# What an entry may be told on the way, and how it reads. The last one is the
+# union: an entry with both counts once.
+MESSAGES = {"warnings": "a warning", "notes": "a note",
+            "drawing_notes": "a note about a drawing",
+            "warnings_or_notes": "a warning or a note"}
+
+
+def messages(record):
+    """Lines of each of MESSAGES; None when the sweep did not record them."""
+    e = record["execution"]
+    found = {k: e.get(k) for k in ("warnings", "notes", "drawing_notes")}
+    both = found["warnings"], found["notes"]
+    return {**found, "warnings_or_notes": None if None in both else sum(both)}
+
+
 def number(value, least=0):
     return type(value) in (int, float) and math.isfinite(value) and value >= least
 
@@ -185,6 +203,10 @@ def check_record(record, timeouts):
             and (fired or label != sweep.USER_ERROR)
             and (label == sweep.USER_ERROR) == (error == USER_CLASS)
             and ("warnings" not in e or count(e["warnings"]))
+            # The two notes came together, after the warnings.
+            and (("notes" not in e and "drawing_notes" not in e) or (
+                "warnings" in e and count(e["drawing_notes"])
+                and count(e["notes"], e["drawing_notes"])))
             and record["oracle"]["status"] == "BLOCKED"):
         raise ValueError
 
@@ -269,7 +291,14 @@ class Run:
         """The counts of one run, one entry one vote."""
         entries = self.entries.values()
         status = collections.Counter(r["execution"]["status"] for r in entries)
-        warned = [r["execution"].get("warnings") for r in entries]
+        told = [(messages(r), r["execution"]["status"] == FINISHED) for r in entries]
+
+        def lines(kind):
+            found = [(m[kind], finished) for m, finished in told]
+            return None if any(n is None for n, _ in found) else {
+                "lines": sum(n for n, _ in found),
+                "entries": sum(n > 0 for n, _ in found),
+                "finished_entries": sum(n > 0 and finished for n, finished in found)}
         blockers = collections.defaultdict(list)
         for r in entries:
             if r["execution"]["status"] != FINISHED:
@@ -291,13 +320,7 @@ class Run:
             "rc0_with_diagnostic": sum(map(rc0_diagnostic, entries)),
             "unrecognized_diagnostics": sum(
                 r["execution"]["error"] == sweep.UNRECOGNIZED for r in entries),
-            "warnings": {
-                "lines": sum(warned),
-                "entries": sum(w > 0 for w in warned),
-                "finished_entries": sum(
-                    r["execution"]["warnings"] > 0 for r in entries
-                    if r["execution"]["status"] == FINISHED),
-            } if None not in warned else None,
+            **{kind: lines(kind) for kind in MESSAGES},
             "assertions": {k: sum(r["assertions"][k] for r in entries)
                            for k in ("has_internal_test", "erre_fired",
                                      "test_present_reached_end")},
@@ -327,7 +350,7 @@ def compare(before, after, expected, publish, contradicted):
     """(aggregate, named details) of two runs."""
     wrong = [f"{r.label}: {p}" for r in (before, after)
              for p in r.problems(expected)]
-    doubts, notes = [], []
+    doubts, remarks = [], []
     only_before = before.identities - after.identities
     only_after = after.identities - before.identities
     if only_before or only_after:
@@ -362,12 +385,12 @@ def compare(before, after, expected, publish, contradicted):
             or before.info["commit"] != after.info.get("commit")):
         wrong.append("the runner's commit differs, and its digest is not recorded")
     if before.info.get("blood_sha256") == after.info.get("blood_sha256"):
-        notes.append("same binary twice: any change is noise, not progress")
+        remarks.append("same binary twice: any change is noise, not progress")
 
     matrix, moves = collections.Counter(), collections.Counter()
     named = {k: [] for k in ("newly_finished", "regressions", "moved_blockers",
                               "unclear_moves")}
-    timed, same, hidden, warned = 0, 0, 0, collections.Counter()
+    timed, same, hidden, told = 0, 0, 0, collections.Counter()
     changes = collections.Counter()
     usable = [k for k in common if k not in set(changed)]
     for key in usable:
@@ -395,14 +418,18 @@ def compare(before, after, expected, publish, contradicted):
                 continue
             changes[name, "gained"] += y and not x
             changes[name, "lost"] += x and not y
-        x, y = a["execution"].get("warnings"), b["execution"].get("warnings")
-        if x is None or y is None:
-            warned["unknown"] += 1
-        else:
-            warned["gained"] += y > 0 and x == 0
-            warned["lost"] += x > 0 and y == 0
-    if warned["unknown"]:
-        doubts.append(f"warnings are not recorded for {warned['unknown']} entries")
+        x, y = messages(a), messages(b)
+        for kind in MESSAGES:
+            if x[kind] is None or y[kind] is None:
+                told[kind, "unknown"] += 1
+                continue
+            told[kind, "gained"] += y[kind] > 0 and x[kind] == 0
+            told[kind, "lost"] += x[kind] > 0 and y[kind] == 0
+            told[kind, "newly_finished"] += (
+                y[kind] > 0 and old != FINISHED and new == FINISHED)
+    for kind in ("warnings", "notes"):
+        if told[kind, "unknown"]:
+            doubts.append(f"{kind} are not recorded for {told[kind, 'unknown']} entries")
     if timed:
         doubts.append(f"{timed} entries went into or out of TIMEOUT, which the "
                       "load of the machine can do")
@@ -413,7 +440,7 @@ def compare(before, after, expected, publish, contradicted):
     verdict = VERDICTS[2 if wrong else 1 if doubts else 0]
     result = {
         "before": before.label, "after": after.label, "verdict": verdict,
-        "not_reliable_because": wrong, "reserved_because": doubts, "notes": notes,
+        "not_reliable_because": wrong, "reserved_because": doubts, "remarks": remarks,
         "compared_entries": len(usable),
         "not_compared": {
             "only_before": len(only_before), "only_after": len(only_after),
@@ -427,8 +454,9 @@ def compare(before, after, expected, publish, contradicted):
         "status_transitions": [
             {"before": a, "after": b, "entries": n}
             for (a, b), n in sorted(matrix.items())],
-        "warnings": None if warned["unknown"] else {
-            k: warned[k] for k in ("gained", "lost")},
+        **{kind: None if told[kind, "unknown"] else {
+            k: told[kind, k] for k in ("gained", "lost", "newly_finished")}
+           for kind in MESSAGES},
         "changes": {name: {way: changes[name, way] for way in ("gained", "lost")}
                     for name in ("rc0_with_diagnostic", "erre_fired",
                                  "test_present_reached_end")},
@@ -518,9 +546,10 @@ def report(result, top):
         *((s, lambda r, s=s: r["execution"][s]) for s in sweep.STATUSES),
         ("Exit 0 with a diagnostic (in ERROR)", lambda r: r["rc0_with_diagnostic"]),
         ("Diagnostic not recognized", lambda r: r["unrecognized_diagnostics"]),
-        *((title, lambda r, k=k: r["warnings"][k] if r["warnings"] else "not recorded")
-          for title, k in (("Entries with a warning", "entries"),
-                           ("Finished with a warning", "finished_entries"))),
+        *((f"{title} {words}", lambda r, kind=kind, k=k: r[kind][k] if r[kind]
+           else "not recorded") for title, k in (
+               ("Entries with", "entries"), ("Finished with", "finished_entries"))
+          for kind, words in MESSAGES.items()),
         ("Has its own ERRE test", lambda r: r["assertions"]["has_internal_test"]),
         ("ERRE fired", lambda r: r["assertions"]["erre_fired"]),
         ("Has a test and finished", lambda r: r["assertions"]["test_present_reached_end"]),
@@ -532,7 +561,7 @@ def report(result, top):
         lines += [f"## {c['before']} to {c['after']}: {c['verdict']}", ""]
         lines += [f"- Not reliable: {w}." for w in c["not_reliable_because"]]
         lines += [f"- Reserve: {w}." for w in c["reserved_because"]]
-        lines += [f"- Note: {w}." for w in c["notes"]]
+        lines += [f"- Remark: {w}." for w in c["remarks"]]
         if lines[-1]:
             lines.append("")
         lines += table(["Entries", "Count"], [
@@ -552,9 +581,10 @@ def report(result, top):
                 ("ERRE fired", "erre_fired"),
                 ("Has a test and finished", "test_present_reached_end"))
               for way in ("gained", "lost")),
-            *((f"With a warning, {way}",
-               c["warnings"][way] if c["warnings"] else "not recorded")
-              for way in ("gained", "lost"))])
+            *((f"With {words}, {way.replace('_', ' ')}",
+               c[kind][way] if c[kind] else "not recorded")
+              for kind, words in MESSAGES.items()
+              for way in ("gained", "lost", "newly_finished"))])
         moves = c["blocker_transitions"]
         lines += table(["Before", "After", "Entries"],
                        [(show(m["before"]), show(m["after"]), m["entries"]) for m in moves[:top]])
@@ -650,7 +680,7 @@ def main(argv=None):
         links, left_out = chains(runs, publish)
         facts = [r.facts(publish) for r in runs]
         result = {
-            "schema": "gibiane-sweep-comparison/v1",
+            "schema": COMPARISON_SCHEMA,
             "verdict": max((c["verdict"] for c in comparisons), key=VERDICTS.index),
             "expected_entries": args.expected_entries,
             "partly_hidden_blockers": publish.hidden,

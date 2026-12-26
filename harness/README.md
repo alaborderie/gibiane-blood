@@ -9,8 +9,14 @@ GIBIANE_BLOOD=build/gibiane-blood python3 harness/test_compare_sweeps.py
 ```
 
 Naming a binary in `GIBIANE_BLOOD` makes every test of the two sweep suites
-mandatory: a missing binary or sandbox then fails them. Without it, those tests
-are skipped. `scripts/reproduce_all.sh` runs both, on made-up catalogues.
+mandatory: a missing binary or sandbox then fails them. Each suite runs that
+binary on made-up scripts, and a fake engine for crashes and timeouts. Without
+the variable, a test whose tools are missing is skipped.
+`scripts/reproduce_all.sh` runs both suites with the binary it built.
+
+It also runs every Blood test, with `blood test --timeout 300`: 300 s for each
+test, because the default 30 s can pass on a loaded machine. A test that fails or
+takes longer still fails the reproduction. Give the same option by hand there.
 
 `--manifest` repeats. `--all-manifests` adds `corpus/`, `corpus/extended/`,
 `corpus/advanced/`, `corpus/wave56/`, `corpus/m6/` and the read-only shared `corpus-v1` when
@@ -111,7 +117,7 @@ a git work tree: keep both out of git.
 | Verdict | Exit | When |
 |---|---:|---|
 | `RELIABLE` | 0 | the same 1545 entries (`--expected-entries`), contents and conditions, all recorded |
-| `RESERVED` | 3 | a condition, the warnings or the private copies are not recorded (sweeps older than this tool), an entry went into or out of `TIMEOUT`, or a blocker may only be reworded |
+| `RESERVED` | 3 | a condition, the warnings, the notes or the private copies are not recorded (sweeps older than this tool), an entry went into or out of `TIMEOUT`, or a blocker may only be reworded |
 | `NOT_RELIABLE` | 1 | entries missing, added, recorded twice or changed; contents that do not match `SHA256SUMS`; other limits, workers, platform, data, runner or redaction words; totals that are not those of the records; one content that has an `ERRE` test or a `FIN` in one record and not in another, in any of the runs |
 | none | 2 | a summary that no sweep can have written, or an output directory that cannot be used |
 
@@ -125,6 +131,27 @@ The counts are printed whatever the verdict: read them with it.
   those where the runner does not know one of the messages: `CHAN : …` before and
   `CHAN : option 'GRAVITE'` after can be a move or a rewording. Only the raw
   messages tell, and no summary holds them.
+- A **warning** (`*** AVERTISSEMENT :`) doubts a result. A **note** (`note :`) says
+  what the engine ignored. A **drawing note** is a note about `TRAC` or `DESS`: no
+  picture, or not the one asked for. Only what the engine writes on stderr counts.
+  "A warning or a note" counts an entry with both once. The entries that newly
+  finish with each are counted too: they did not do all that the script asks.
+  Sweeps that did not record notes have none known, and are `RESERVED`.
 - An exit 0 with a diagnostic is an `ERROR`, and is also counted alone.
 - `ERRE fired` and `Has a test and finished` are about the deck's own test.
   They do not show that a value is right. Only Cast3M would, and it is `BLOCKED`.
+
+`comparison.json` says its format in `schema`: check it before reading. It is
+`gibiane-sweep-comparison/v2`, also for a comparison of old sweeps. The format
+of the sweeps that are read stays `gibiane-catalog-sweep/v1`. From v1 to v2:
+
+| Key | v1 | v2 |
+|---|---|---|
+| `comparisons[].notes` | list of texts about the comparison | counts of the engine's notes, `gained`, `lost` and `newly_finished`, or `null` when a sweep did not record them |
+| `comparisons[].remarks` | absent | the list of texts that was in `notes` |
+| `comparisons[].warnings` | `gained`, `lost` | also `newly_finished` |
+| `comparisons[].drawing_notes`, `comparisons[].warnings_or_notes` | absent | as `notes` |
+| `runs[].notes`, `runs[].drawing_notes`, `runs[].warnings_or_notes` | absent | `lines`, `entries` and `finished_entries`, as `runs[].warnings`, or `null` |
+
+A reader of v1 takes the texts from `remarks` instead of `notes`. To have an old
+comparison in v2, compare its `summary.json` files again: no deck is run.

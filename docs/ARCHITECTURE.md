@@ -246,7 +246,7 @@ subsistent, notamment l'absence d'oracle Cast3M vérifié et de revue finale
 
 1. vérification des outils (`bash`, `python3`, `clang`, `blood`, `sha256sum`,
    `tar`, `flock`, `realpath`, `bwrap`, `prlimit`) ;
-2. tests Blood (`blood test`), tests du harnais
+2. tests Blood (`blood test --timeout 300`), tests du harnais
    (`python3 harness/test_harness.py`), tests Python
    (`python3 -m unittest discover -s tests`), tests des scripts d'oracle
    (`bash tests/test_oracle_scripts.sh`) et test du script de reproduction

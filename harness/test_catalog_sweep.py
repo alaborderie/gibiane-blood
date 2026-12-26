@@ -39,6 +39,9 @@ case $action in
   ok) echo done; echo "*** AVERTISSEMENT : printed by the deck" ;;
   warned) echo "*** AVERTISSEMENT : PRIVATE WARNING" >&2
     echo "*** AVERTISSEMENT : again" >&2 ;;
+  noted) echo "note : TRAC ignore, pas de sortie graphique sans OPTI 'TRAC' 'SVG'" >&2
+    echo "note : PRIVATE NOTE" >&2; echo "note : printed by the deck"
+    echo "*** AVERTISSEMENT : and a warning" >&2; echo " note : not at the start" >&2 ;;
   unknown) fail "OPERATEUR INCONNU" "'secretname' n'est ni un operateur, ni une procedure, ni un objet connu" ;;
   erre) fail "ERREUR UTILISATEUR" "private deck text" ;;
   ignored) echo "***** ERREUR [TYPE] ligne:2 : SI attend un LOGIQUE, pas un MOT"
@@ -137,7 +140,7 @@ class EndToEnd(unittest.TestCase):
         suites = {"verification_Cast3M": {"sub/probe": "probe"},
                   "dgibi": {a: a for a in ("ok", "unknown", "erre", "ignored",
                                            "usage", "trap", "signal", "sleep",
-                                           "warned")}}
+                                           "warned", "noted")}}
         for suite, decks in suites.items():
             for name, action in decks.items():
                 path = cls.catalog / suite / f"{name}.dgibi"
@@ -164,7 +167,7 @@ class EndToEnd(unittest.TestCase):
     def test_statuses(self):
         self.assertEqual(self.code, 0)
         self.assertEqual(self.summary["suites"]["dgibi"]["execution"],
-                         {"EXECUTED_NO_ERROR": 2, "ERROR": 4, "TIMEOUT": 1,
+                         {"EXECUTED_NO_ERROR": 3, "ERROR": 4, "TIMEOUT": 1,
                           "CRASH": 2})
         self.assertEqual(self.status("sleep"), "TIMEOUT")
         self.assertEqual(self.status("ignored"), "ERROR")
@@ -176,11 +179,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(crashes["trap.dgibi"]["exit_code"], 101)
         self.assertIn("SIGSEGV", crashes["signal.dgibi"]["error"])
 
-    def test_warnings_of_the_engine_are_counted(self):
-        warnings = {name: self.decks[f"{name}.dgibi"]["execution"]["warnings"]
-                    for name in ("ok", "warned")}
-        self.assertEqual(warnings, {"ok": 0, "warned": 2})
+    def test_warnings_and_notes_of_the_engine_are_counted(self):
+        found = {name: [self.decks[f"{name}.dgibi"]["execution"][k] for k in (
+            "warnings", "notes", "drawing_notes")] for name in ("ok", "warned", "noted")}
+        self.assertEqual(found, {"ok": [0, 0, 0], "warned": [2, 0, 0], "noted": [1, 2, 1]})
         self.assertNotIn("PRIVATE WARNING", self.text)
+        self.assertNotIn("PRIVATE NOTE", self.text)
 
     def test_the_conditions_are_recorded(self):
         run = self.summary["run"]

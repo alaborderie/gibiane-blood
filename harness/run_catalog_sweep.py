@@ -58,7 +58,13 @@ OUTPUT_LIMIT = 256 * 1024 * 1024  # largest file a deck may write
 # fault.Fault.render: "***** ERREUR [LABEL] PLACE : message", PLACE being the
 # deck path (a fatal error) or "ligne" (OPTI ERRE IGNORE), with ":N" if known.
 DIAGNOSTIC = r"^\*{5} ERREUR \[([^\]]*)\] (?:ligne|/deck/%s)(?::\d+)? : (.*)$"
-WARNING = b"*** AVERTISSEMENT : "
+# What the engine says on stderr of a run it goes on with: a warning about a
+# result, or a note about something it ignored. A drawing note is one of the
+# notes: TRAC or DESS made no picture, or not the one asked for.
+WARNING = re.compile(rb"\*\*\* AVERTISSEMENT : ")
+NOTE = re.compile(rb"note : ")
+DRAWING_NOTE = re.compile(rb"note : (?:TRAC, |\w+ ignore, pas de sortie graphique )")
+MESSAGES = {"warnings": WARNING, "notes": NOTE, "drawing_notes": DRAWING_NOTE}
 LABELS = frozenset(re.findall(
     r'\.\w+ => "([^"]+)"', (ROOT / "src" / "fault.blood").read_text("utf-8")))
 UNRECOGNIZED = "diagnostic non reconnu"
@@ -388,7 +394,7 @@ class Sandbox:
         """Runs the bytes `source` as the deck `name`; no name: --version.
 
         (returncode or None on timeout, first diagnostic, whether any
-        diagnostic is an ERRE, warnings, stderr head, seconds)."""
+        diagnostic is an ERRE, lines of each of MESSAGES, stderr head, seconds)."""
         with tempfile.TemporaryDirectory(prefix="catalog-sweep-") as tmp:
             tmp = pathlib.Path(tmp)
             work, data = tmp / "work", tmp / "data"
@@ -421,14 +427,16 @@ class Sandbox:
             seconds = time.monotonic() - start
             with open(err_path, "rb") as f:
                 stderr = f.read(4096).decode("utf-8", "replace")
-            diagnostic, erre, warnings = None, False, 0
+            diagnostic, erre, messages = None, False, dict.fromkeys(MESSAGES, 0)
             if deck is not None:
                 pattern = re.compile(DIAGNOSTIC % re.escape(deck.name))
                 for path in (out_path, err_path):
                     with open(path, "rb") as f:
                         for raw in f:
-                            # The engine warns on stderr; stdout is the deck's.
-                            warnings += path == err_path and raw.startswith(WARNING)
+                            # stderr is the engine's; the deck writes on stdout.
+                            if path == err_path:
+                                for kind, start in MESSAGES.items():
+                                    messages[kind] += start.match(raw) is not None
                             if not raw.startswith(b"***** ERREUR"):
                                 continue
                             m = pattern.match(raw.decode("utf-8", "replace").rstrip())
@@ -436,7 +444,7 @@ class Sandbox:
                                 label = m[1] if m[1] in LABELS else "INCONNU"
                                 diagnostic = diagnostic or (label, m[2])
                                 erre = erre or label == USER_ERROR
-            return code, diagnostic, erre, warnings, stderr, seconds
+            return code, diagnostic, erre, messages, stderr, seconds
 
 
 def classify(code, diagnostic):
@@ -468,7 +476,7 @@ def run_deck(sandbox, suite, root, deck, timeout):
     except UnicodeDecodeError:
         source = data.decode("cp1252", "replace")
     has_test, has_fin = scan_deck(source)
-    code, diagnostic, erre, warnings, stderr, seconds = sandbox.run(
+    code, diagnostic, erre, messages, stderr, seconds = sandbox.run(
         deck.name, data, timeout)
     if stderr.startswith("bwrap:"):
         raise RuntimeError(f"sandbox failure on {deck.name}: {stderr.strip()}")
@@ -478,7 +486,7 @@ def run_deck(sandbox, suite, root, deck, timeout):
         "deck": deck.relative_to(root).as_posix(),
         "sha256": hashlib.sha256(data).hexdigest(),
         "execution": {"status": status, "exit_code": code, "label": label,
-                      "error": message, "warnings": warnings,
+                      "error": message, **messages,
                       "seconds": round(seconds, 3)},
         "assertions": {
             "has_internal_test": has_test,
