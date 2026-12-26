@@ -245,13 +245,15 @@ subsistent, notamment l'absence d'oracle Cast3M vérifié et de revue finale
 `scripts/reproduce_all.sh` enchaîne les contrôles et écritures :
 
 1. vérification des outils (`bash`, `python3`, `clang`, `blood`, `sha256sum`,
-   `tar`, `flock`) ;
+   `tar`, `flock`, `realpath`, `bwrap`, `prlimit`) ;
 2. tests Blood (`blood test`), tests du harnais
    (`python3 harness/test_harness.py`), tests Python
    (`python3 -m unittest discover -s tests`), tests des scripts d'oracle
    (`bash tests/test_oracle_scripts.sh`) et test du script de reproduction
    (`bash tests/test_reproduce_script.sh`) ;
-3. compilation `blood build -o build/gibiane-blood` ;
+3. compilation `blood build -o build/gibiane-blood`, puis, avec ce binaire, tests
+   du balayage et de sa comparaison sur de faux catalogues
+   (`harness/test_catalog_sweep.py`, `harness/test_compare_sweeps.py`) ;
 4. cas natifs `./scripts/run_cases.py build/gibiane-blood` ;
 5. harnais différentiel `python3 harness/run_suite.py --blood
    build/gibiane-blood --cast3m scripts/run_cast3m_isolated.sh --repeats N`

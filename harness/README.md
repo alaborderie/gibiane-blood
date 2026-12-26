@@ -4,7 +4,13 @@
 python3 harness/run_suite.py --blood target/release/gibiane-blood \
     --cast3m scripts/run_cast3m_isolated.sh --repeats 5
 python3 harness/test_harness.py
+GIBIANE_BLOOD=build/gibiane-blood python3 harness/test_catalog_sweep.py
+GIBIANE_BLOOD=build/gibiane-blood python3 harness/test_compare_sweeps.py
 ```
+
+Naming a binary in `GIBIANE_BLOOD` makes every test of the two sweep suites
+mandatory: a missing binary or sandbox then fails them. Without it, those tests
+are skipped. `scripts/reproduce_all.sh` runs both, on made-up catalogues.
 
 `--manifest` repeats. `--all-manifests` adds `corpus/`, `corpus/extended/`,
 `corpus/advanced/`, `corpus/wave56/`, `corpus/m6/` and the read-only shared `corpus-v1` when
@@ -55,8 +61,70 @@ require some error diagnostic, not the same error code.
 ## Catalogue sweep (`run_catalog_sweep.py`)
 
 Runs every `.dgibi` of an external catalogue (`--catalog-dir`) in a network-less
-bwrap sandbox, without copying it, and writes `summary.json` and `report.md`
-into `--out-dir`. The engine gets `--env CASTEM_DIVERS=.`, which names the
+bwrap sandbox, and writes `summary.json` and `report.md`
+into `--out-dir`. The engine reads private temporary copies: of each deck, from
+the bytes that were hashed, and of the binary and `divers/`, made once per sweep.
+They are removed at the end. The engine gets `--env CASTEM_DIVERS=.`, which names the
 read-only `divers/`, and no other variable. Execution status, the decks' own `ERRE` tests and the Cast3M
-oracle (always `BLOCKED`) are reported apart. Needs `bwrap` and `prlimit`.
+oracle (always `BLOCKED`) are reported apart. Needs `bwrap` (bubblewrap) and
+`prlimit` (util-linux), and so do `scripts/reproduce_all.sh` and the sandboxed
+tests of the two sweep suites.
 Results of the Cast3M 2026 catalogue: `evidence/wave7a-catalog-sweep/`.
+
+## Comparison of sweeps (`compare_sweeps.py`)
+
+Compares two or more `summary.json` of the sweep, in the order given. It runs no
+deck. To compare revisions, use **one checkout of the harness for all of them**
+and change only `--blood-bin`: the classes of errors are rebuilt from the
+templates of that checkout, so another one can rename a blocker.
+
+```sh
+for r in before after; do
+  python3 -B harness/run_catalog_sweep.py --blood-bin <binary-$r> \
+    --catalog-dir <external-catalogue> --out-dir <outside-git>/$r \
+    --workers 4 --memory-mib 2048
+done
+python3 -B harness/compare_sweeps.py <outside-git>/before/summary.json \
+  <outside-git>/after/summary.json --out-dir <aggregates> \
+  --details-dir <outside-git>/names --follow "MANU :" --follow "CHAN :" \
+  --follow "'CHARGEMENT'"
+```
+
+Run the sweeps one after the other, on a machine with the same load. With three
+summaries or more, each is compared with the next, then the first with the last,
+and the chains of blockers over all of them are counted. `--follow TEXT` lists
+the chains with that text in a blocker.
+
+Each summary is checked first: conditions and results that no sweep can record
+are refused, even when they are the same in every run. A chain counts only the
+entries that every run holds once, with one content. `--follow` also gives the
+entries blocked there in each run: a blocker that no entry left has no chain.
+
+`comparison.json` and `comparison.md` hold no deck name and no path. A class of
+errors is shown as the redaction of the sweep gives it back, with the words of
+this checkout and of `--catalog-dir`. The rest is `…`, and classes that differ only
+there are told apart by `[hidden part N]`. The text of `--follow` is given back
+only when a blocker shows it. The names
+are in the `summary.json` files and in `--details-dir`, which is refused inside
+a git work tree: keep both out of git.
+
+| Verdict | Exit | When |
+|---|---:|---|
+| `RELIABLE` | 0 | the same 1545 entries (`--expected-entries`), contents and conditions, all recorded |
+| `RESERVED` | 3 | a condition, the warnings or the private copies are not recorded (sweeps older than this tool), an entry went into or out of `TIMEOUT`, or a blocker may only be reworded |
+| `NOT_RELIABLE` | 1 | entries missing, added, recorded twice or changed; contents that do not match `SHA256SUMS`; other limits, workers, platform, data, runner or redaction words; totals that are not those of the records; one content that has an `ERRE` test or a `FIN` in one record and not in another, in any of the runs |
+| none | 2 | a summary that no sweep can have written, or an output directory that cannot be used |
+
+The counts are printed whatever the verdict: read them with it.
+
+- An entry is a suite and a path. Two paths with one content are two entries;
+  the distinct contents are counted beside them.
+- `newly_finished`, `regressions` and `net` count entries whose script ends
+  without a diagnostic. Another first blocker is a move, never a success. The
+  list of options at the end of a message is ignored. `unclear_moves` counts
+  those where the runner does not know one of the messages: `CHAN : …` before and
+  `CHAN : option 'GRAVITE'` after can be a move or a rewording. Only the raw
+  messages tell, and no summary holds them.
+- An exit 0 with a diagnostic is an `ERROR`, and is also counted alone.
+- `ERRE fired` and `Has a test and finished` are about the deck's own test.
+  They do not show that a value is right. Only Cast3M would, and it is `BLOCKED`.

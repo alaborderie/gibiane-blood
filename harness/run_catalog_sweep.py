@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Black-box sweep of an external .dgibi catalogue through gibiane-blood.
 
-Every deck stays where it is: it is bound read-only into a network-less bwrap
-sandbox, next to a disposable working directory. Nothing is copied, and the
-outputs (summary.json, report.md) hold only file names, statuses, counts and
-error classes rebuilt from the engine's own message templates (src/*.blood) and
-public Gibiane words: no deck source, no user text, no crash output.
+Every deck is read once. Those bytes are hashed, then bound read-only into a
+network-less bwrap sandbox from a private temporary copy, next to a disposable
+working directory: what is hashed is what the engine reads. The binary and
+divers/ are copied and hashed the same way, once for the whole sweep. The
+copies are removed at the end. The outputs (summary.json, report.md) hold only
+file names, statuses, counts and error classes rebuilt from the engine's own
+message templates (src/*.blood) and public Gibiane words: no deck source, no
+user text, no crash output.
 
 Three registers are kept apart for every deck:
   execution   EXECUTED_NO_ERROR, ERROR, TIMEOUT or CRASH, from this run;
@@ -44,6 +47,7 @@ CATALOG = (str(pathlib.Path.home()) + "/.local/share/gibiane-benchmark/"
            "cast3m-2026-macos-arm64-dd882fe9")
 # Sub-directory of the catalogue -> default timeout in seconds.
 SUITES = {"verification_Cast3M": 30.0, "dgibi": 10.0}
+RUNNER_SHA256 = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
 STATUSES = ("EXECUTED_NO_ERROR", "ERROR", "TIMEOUT", "CRASH")
 # All that VENV may see: the variable naming divers/, which is mounted as the
 # data directory. The environment of the host never reaches the engine.
@@ -54,6 +58,7 @@ OUTPUT_LIMIT = 256 * 1024 * 1024  # largest file a deck may write
 # fault.Fault.render: "***** ERREUR [LABEL] PLACE : message", PLACE being the
 # deck path (a fatal error) or "ligne" (OPTI ERRE IGNORE), with ":N" if known.
 DIAGNOSTIC = r"^\*{5} ERREUR \[([^\]]*)\] (?:ligne|/deck/%s)(?::\d+)? : (.*)$"
+WARNING = b"*** AVERTISSEMENT : "
 LABELS = frozenset(re.findall(
     r'\.\w+ => "([^"]+)"', (ROOT / "src" / "fault.blood").read_text("utf-8")))
 UNRECOGNIZED = "diagnostic non reconnu"
@@ -61,6 +66,7 @@ QUOTED = re.compile(r"(?<!\w)'(.*?)'(?!\w)")
 NUMBER = re.compile(r"[-+]?\d+(?:\.\d*)?(?:[EeDd][-+]?\d+)?")
 # Machine.unassigned appends the deck's own names to a message.
 UNASSIGNED = " (nom(s) sans objet affecte, lu(s) comme MOT : "
+UNASSIGNED_CLASS = " (nom sans objet affecte)"
 # Public Cast3M keywords that are neither an operator of Blood nor a notice.
 KEYWORDS = frozenset("""
     ADVECTION ANISOTROPE ASSI ATTRIBUT AXIS BAEX BASSE BBAR BETON_DYNAR_LMT
@@ -155,9 +161,15 @@ def fill(value, before, unknown, depth):
     """What may be published of the text found in a template's hole."""
     if not value:
         return ""
+    # What this function returns is returned as it is: a class redacted once
+    # does not change when it is redacted again, which compare_sweeps.py checks.
+    if value == "N" or (len(value) == 5 and value[4] == "…"
+                        and any(len(w) > 8 and w[:4] == value[:4] for w in WORDS)):
+        return value
     if NUMBER.fullmatch(value):
         # The lexer's own "octet N" names a byte, not the deck's data.
-        return value if before.endswith("octet ") else "N"
+        return value if (before.endswith("octet ")
+                         and re.fullmatch(r"\d{1,3}", value)) else "N"
     upper = value.upper()
     # Gibiane names operators by their first four characters.
     if unknown:
@@ -211,12 +223,14 @@ def redact(label, message):
     """An error class that carries no text of the deck beyond Gibiane words."""
     if label == USER_ERROR:
         return "ERRE declenche par le jeu"
+    if message.endswith(UNASSIGNED_CLASS):
+        message = message.removesuffix(UNASSIGNED_CLASS) + UNASSIGNED
     message, unassigned, _ = message.partition(UNASSIGNED)
     out = rebuild(message.strip())
     if out is None:
         return UNRECOGNIZED
     out = out[:160]
-    return out + " (nom sans objet affecte)" if unassigned else out
+    return out + UNASSIGNED_CLASS if unassigned else out
 
 
 # A comment, a string, punctuation or a word, as src/lexer.blood splits them.
@@ -367,17 +381,24 @@ class Sandbox:
                "--ro-bind", self.data_dir or str(data), "/data",
                "--bind", str(work), "/work", "--chdir", "/work"]
         if deck is not None:
-            cmd += ["--ro-bind", str(deck.resolve()), f"/deck/{deck.name}"]
+            cmd += ["--ro-bind", str(deck), f"/deck/{deck.name}"]
         return cmd + ["--remount-ro", "/", "--", "/blood"] + args
 
-    def run(self, deck, timeout):
-        """(returncode or None on timeout, first diagnostic, whether any
-        diagnostic is an ERRE, stderr head, seconds)."""
+    def run(self, name, source, timeout):
+        """Runs the bytes `source` as the deck `name`; no name: --version.
+
+        (returncode or None on timeout, first diagnostic, whether any
+        diagnostic is an ERRE, warnings, stderr head, seconds)."""
         with tempfile.TemporaryDirectory(prefix="catalog-sweep-") as tmp:
             tmp = pathlib.Path(tmp)
             work, data = tmp / "work", tmp / "data"
             (work / "out").mkdir(parents=True)
             data.mkdir()
+            deck = None
+            if name is not None:
+                deck = tmp / "deck" / name
+                deck.parent.mkdir()
+                deck.write_bytes(source)
             args = ["--version"] if deck is None else [
                 "--data-dir", "/data", "--out-dir", "/work/out",
                 *(word for name, value in ENVIRONMENT.items()
@@ -400,12 +421,14 @@ class Sandbox:
             seconds = time.monotonic() - start
             with open(err_path, "rb") as f:
                 stderr = f.read(4096).decode("utf-8", "replace")
-            diagnostic, erre = None, False
+            diagnostic, erre, warnings = None, False, 0
             if deck is not None:
                 pattern = re.compile(DIAGNOSTIC % re.escape(deck.name))
                 for path in (out_path, err_path):
                     with open(path, "rb") as f:
                         for raw in f:
+                            # The engine warns on stderr; stdout is the deck's.
+                            warnings += path == err_path and raw.startswith(WARNING)
                             if not raw.startswith(b"***** ERREUR"):
                                 continue
                             m = pattern.match(raw.decode("utf-8", "replace").rstrip())
@@ -413,7 +436,7 @@ class Sandbox:
                                 label = m[1] if m[1] in LABELS else "INCONNU"
                                 diagnostic = diagnostic or (label, m[2])
                                 erre = erre or label == USER_ERROR
-            return code, diagnostic, erre, stderr, seconds
+            return code, diagnostic, erre, warnings, stderr, seconds
 
 
 def classify(code, diagnostic):
@@ -445,7 +468,8 @@ def run_deck(sandbox, suite, root, deck, timeout):
     except UnicodeDecodeError:
         source = data.decode("cp1252", "replace")
     has_test, has_fin = scan_deck(source)
-    code, diagnostic, erre, stderr, seconds = sandbox.run(deck, timeout)
+    code, diagnostic, erre, warnings, stderr, seconds = sandbox.run(
+        deck.name, data, timeout)
     if stderr.startswith("bwrap:"):
         raise RuntimeError(f"sandbox failure on {deck.name}: {stderr.strip()}")
     status, label, message = classify(code, diagnostic)
@@ -454,7 +478,8 @@ def run_deck(sandbox, suite, root, deck, timeout):
         "deck": deck.relative_to(root).as_posix(),
         "sha256": hashlib.sha256(data).hexdigest(),
         "execution": {"status": status, "exit_code": code, "label": label,
-                      "error": message, "seconds": round(seconds, 3)},
+                      "error": message, "warnings": warnings,
+                      "seconds": round(seconds, 3)},
         "assertions": {
             "has_internal_test": has_test,
             "has_fin": has_fin,
@@ -619,6 +644,37 @@ def publish(out_fd, name, text):
         raise
 
 
+def file_sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def private_copies(directory, blood, divers):
+    """The binary and divers/ that the whole sweep will use."""
+    binary = directory / "blood"
+    shutil.copy(blood, binary)
+    if divers is None:
+        return binary, None
+    return binary, pathlib.Path(shutil.copytree(divers, directory / "divers", symlinks=True))
+
+
+def tree_sha256(root):
+    """Names and contents of a data directory; None is the empty one."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")) if root else []:
+        kind = (f"link {os.readlink(path)}" if path.is_symlink()
+                else file_sha256(path) if path.is_file() else "other")
+        digest.update(f"{path.relative_to(root).as_posix()}\0{kind}\0".encode(
+            "utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def vocabulary_sha256():
+    """All that decides how a diagnostic is redacted into an error class."""
+    return hashlib.sha256(json.dumps([
+        sorted(WORDS), sorted(LABELS), sorted(CONSTANTS),
+        [pattern.pattern for _, pattern, _ in TEMPLATES]]).encode()).hexdigest()
+
+
 def git_head():
     r = subprocess.run(["git", "-C", str(pathlib.Path(__file__).parent),
                         "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -652,19 +708,27 @@ def main(argv=None):
     if out.is_relative_to(root):
         ap.error("--out-dir must be outside the catalogue")
     divers = None if args.no_divers or not (root / "divers").is_dir() else root / "divers"
+    with tempfile.TemporaryDirectory(prefix="catalog-sweep-inputs-") as private:
+        return run_sweep(args, root, suites, decks, divers, pathlib.Path(private))
+
+
+def run_sweep(args, root, suites, decks, divers, private):
     try:
-        sandbox = Sandbox(args.blood_bin, divers, args.memory_mib)
-        code, _, _, stderr, _ = sandbox.run(None, 30)
+        blood, data = private_copies(private, args.blood_bin, divers)
+        sandbox = Sandbox(blood, data, args.memory_mib)
+        code, _, _, _, stderr, _ = sandbox.run(None, None, 30)
         if code != 0:
             raise RuntimeError(f"--version fails in the sandbox ({code}): {stderr.strip()}")
+        blood_sha256, data_sha256 = file_sha256(blood), tree_sha256(data)
         out_fd = open_out_dir(args.out_dir)
-    except (RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, shutil.Error) as e:
         print(e, file=sys.stderr)
         return 2
     add_notice_words(root)
     timeouts = {s: args.timeout or SUITES[s] for s in suites}
     started = datetime.datetime.now(datetime.timezone.utc)
     start = time.monotonic()
+    load = [round(os.getloadavg()[0], 2)]
     records, lowest = [], mem_available_kib()
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         futures = [pool.submit(run_deck, sandbox, s, root / s, d, timeouts[s])
@@ -681,6 +745,7 @@ def main(argv=None):
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
+    load.append(round(os.getloadavg()[0], 2))
     records.sort(key=lambda r: (suites.index(r["suite"]), r["deck"]))
     hashes = catalogue_hashes(root)
     verified = sum(hashes.get(f"{r['suite']}/{r['deck']}") == r["sha256"]
@@ -692,13 +757,18 @@ def main(argv=None):
             "wall_seconds": round(time.monotonic() - start, 1),
             "commit": git_head(),
             "catalog": root.name,
-            "blood_sha256": hashlib.sha256(
-                pathlib.Path(sandbox.blood).read_bytes()).hexdigest(),
+            "blood_sha256": blood_sha256,
+            "runner_sha256": RUNNER_SHA256,
+            "vocabulary_sha256": vocabulary_sha256(),
+            "data_sha256": data_sha256,
+            # The digests are those of the bytes the engine was given.
+            "private_copies": True,
             "platform": platform.platform(),
             "workers": args.workers,
             "memory_mib": args.memory_mib,
             "timeouts": timeouts,
             "environment": dict(ENVIRONMENT),
+            "load_average": load,
             "min_mem_available_kib": lowest,
             "hashes_verified": f"{verified}/{len(records)}",
             "mounts": "bwrap --unshare-net; read-only /usr, binary (/blood), one "

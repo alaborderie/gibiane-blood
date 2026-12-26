@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_catalog_sweep as sweep  # noqa: E402
@@ -16,6 +17,8 @@ import run_catalog_sweep as sweep  # noqa: E402
 BLOOD = pathlib.Path(os.environ.get(
     "GIBIANE_BLOOD", sweep.ROOT / "build" / "gibiane-blood"))
 UNKNOWN = "n'est ni un operateur, ni une procedure, ni un objet connu"
+# Whoever names an engine wants every test: a missing tool then fails them.
+REQUIRED = "GIBIANE_BLOOD" in os.environ
 SANDBOXED = shutil.which("bwrap") and shutil.which("prlimit")
 
 
@@ -33,7 +36,9 @@ deck=$7
 read -r _ action < "$deck"
 fail() { echo "***** ERREUR [$1] $deck:2 : $2"; exit 1; }
 case $action in
-  ok) echo done ;;
+  ok) echo done; echo "*** AVERTISSEMENT : printed by the deck" ;;
+  warned) echo "*** AVERTISSEMENT : PRIVATE WARNING" >&2
+    echo "*** AVERTISSEMENT : again" >&2 ;;
   unknown) fail "OPERATEUR INCONNU" "'secretname' n'est ni un operateur, ni une procedure, ni un objet connu" ;;
   erre) fail "ERREUR UTILISATEUR" "private deck text" ;;
   ignored) echo "***** ERREUR [TYPE] ligne:2 : SI attend un LOGIQUE, pas un MOT"
@@ -118,7 +123,7 @@ class Pure(unittest.TestCase):
         self.assertEqual(sweep.classify(1, None)[:2], ("ERROR", "SANS DIAGNOSTIC"))
 
 
-@unittest.skipUnless(shutil.which("bwrap") and shutil.which("prlimit"),
+@unittest.skipUnless(SANDBOXED or REQUIRED,
                      "bwrap and prlimit are required")
 class EndToEnd(unittest.TestCase):
     @classmethod
@@ -131,7 +136,8 @@ class EndToEnd(unittest.TestCase):
         engine.chmod(0o755)
         suites = {"verification_Cast3M": {"sub/probe": "probe"},
                   "dgibi": {a: a for a in ("ok", "unknown", "erre", "ignored",
-                                           "usage", "trap", "signal", "sleep")}}
+                                           "usage", "trap", "signal", "sleep",
+                                           "warned")}}
         for suite, decks in suites.items():
             for name, action in decks.items():
                 path = cls.catalog / suite / f"{name}.dgibi"
@@ -158,7 +164,7 @@ class EndToEnd(unittest.TestCase):
     def test_statuses(self):
         self.assertEqual(self.code, 0)
         self.assertEqual(self.summary["suites"]["dgibi"]["execution"],
-                         {"EXECUTED_NO_ERROR": 1, "ERROR": 4, "TIMEOUT": 1,
+                         {"EXECUTED_NO_ERROR": 2, "ERROR": 4, "TIMEOUT": 1,
                           "CRASH": 2})
         self.assertEqual(self.status("sleep"), "TIMEOUT")
         self.assertEqual(self.status("ignored"), "ERROR")
@@ -170,7 +176,98 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(crashes["trap.dgibi"]["exit_code"], 101)
         self.assertIn("SIGSEGV", crashes["signal.dgibi"]["error"])
 
-    def test_isolation_without_copy(self):
+    def test_warnings_of_the_engine_are_counted(self):
+        warnings = {name: self.decks[f"{name}.dgibi"]["execution"]["warnings"]
+                    for name in ("ok", "warned")}
+        self.assertEqual(warnings, {"ok": 0, "warned": 2})
+        self.assertNotIn("PRIVATE WARNING", self.text)
+
+    def test_the_conditions_are_recorded(self):
+        run = self.summary["run"]
+        for key in ("runner_sha256", "vocabulary_sha256", "data_sha256"):
+            self.assertRegex(run[key], r"^[0-9a-f]{64}$")
+        self.assertEqual(len(run["load_average"]), 2)
+
+    def test_the_data_digest_sees_names_and_contents(self):
+        tmp = pathlib.Path(self.tmp.name) / "tree"
+        (tmp / "sub").mkdir(parents=True)
+        seen = [sweep.tree_sha256(tmp)]
+        for name, text in (("a", "1"), ("a", "2"), ("sub/a", "2")):
+            (tmp / name).write_text(text)
+            seen.append(sweep.tree_sha256(tmp))
+        self.assertEqual(len(set(seen)), 4)
+
+    def swept_while(self, change, name="swapped"):
+        """A sweep of `* erre` where `change` runs just before each engine."""
+        tmp = pathlib.Path(self.tmp.name) / name
+        deck, engine = tmp / "catalog" / "dgibi" / "a.dgibi", tmp / "engine"
+        table = tmp / "catalog" / "divers" / "table"
+        for path, text in ((deck, "* erre\nFIN;\n"), (table, "old\n"), (engine, ENGINE)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        engine.chmod(0o755)
+        digests = {p: sweep.file_sha256(p) for p in (deck, engine)}
+        data = sweep.tree_sha256(table.parent)
+        (tmp / "catalog" / "SHA256SUMS").write_text(f"{digests[deck]}  dgibi/a.dgibi\n")
+        run = sweep.Sandbox.run
+
+        def changed(sandbox, name, *args):
+            if name is not None:
+                change(deck, engine, table)
+            return run(sandbox, name, *args)
+        with unittest.mock.patch.object(sweep.Sandbox, "run", changed):
+            self.assertEqual(run_sweep(tmp / "catalog", tmp / "out", engine,
+                                       "--suite", "dgibi"), 0)
+        found = json.loads((tmp / "out" / "summary.json").read_text())
+        record, run = found["decks"][0], found["run"]
+        self.assertEqual((record["sha256"], run["blood_sha256"], run["data_sha256"],
+                          run["hashes_verified"], run["private_copies"]),
+                         (digests[deck], digests[engine], data, "1/1", True))
+        return record["execution"]["label"]
+
+    def test_the_engine_reads_the_bytes_that_were_hashed(self):
+        fired = "ERREUR UTILISATEUR"
+        self.assertEqual(self.swept_while(lambda *paths: None, "still"), fired)
+
+        def swap(deck, engine, table):
+            deck.write_text("* ok\nFIN;\n")
+            engine.write_text("#!/bin/sh\nexit 0\n")
+            table.write_text("new\n")
+        self.assertEqual(self.swept_while(swap), fired)
+
+    def test_the_engine_reads_the_data_that_was_hashed(self):
+        engine = ENGINE.replace("  erre) fail", """  erre)
+    [ "$(cat /data/table)" = old ] || exit 9
+    fail""")
+        with unittest.mock.patch.dict(globals(), ENGINE=engine):
+            self.assertEqual(self.swept_while(
+                lambda deck, engine, table: table.write_text("new\n"), "data"),
+                "ERREUR UTILISATEUR")
+
+    def test_no_copy_is_left(self):
+        tmp = pathlib.Path(self.tmp.name) / "left"
+        tmp.mkdir()
+        with unittest.mock.patch.object(tempfile, "tempdir", str(tmp)):
+            self.assertEqual(run_sweep(self.catalog, self.out, pathlib.Path(
+                self.tmp.name) / "engine", "--timeout", "2"), 0)
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_a_redacted_class_is_redacted_to_itself(self):
+        for label, message in (
+                ("NON SUPPORTE", "MODE : modele ou element 'VISCOPLASTIQUE'"),
+                ("NON SUPPORTE", "MODE : modele ou element 'PRIVATE'"),
+                ("VALEUR", "CERC : les deux extremites ne sont pas a la meme distance "
+                           "du centre (1.5 et 2)"),
+                ("SYNTAXE", "caractere inattendu (octet 194)"),
+                ("OPERATEUR INCONNU", f"'BRUIT' {UNKNOWN}"),
+                ("TYPE", "SI attend un LOGIQUE, pas un MOT (nom(s) sans objet affecte, "
+                         "lu(s) comme MOT : PRIVATE)")):
+            once = sweep.redact(label, message)
+            self.assertNotEqual(once, sweep.UNRECOGNIZED)
+            self.assertNotIn("PRIVATE", once)
+            self.assertEqual(sweep.redact(label, once), once)
+
+    def test_isolation(self):
         self.assertEqual(self.status("sub/probe"), "EXECUTED_NO_ERROR",
                          self.decks["sub/probe.dgibi"]["execution"])
 
@@ -237,7 +334,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([p.name for p in out.iterdir()], ["summary.json"])
 
 
-@unittest.skipUnless(SANDBOXED and BLOOD.is_file(),
+@unittest.skipUnless(REQUIRED or (SANDBOXED and BLOOD.is_file()),
                      "needs bwrap, prlimit and a built gibiane-blood")
 class RealEngine(unittest.TestCase):
     """The review's reproducers, against the engine's own output."""

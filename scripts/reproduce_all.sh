@@ -126,7 +126,7 @@ if ((evidence_bad)); then
 fi
 evidence_base=$evidence_path
 
-required=(bash python3 clang blood sha256sum tar flock realpath)
+required=(bash python3 clang blood sha256sum tar flock realpath bwrap prlimit)
 missing=0
 echo "==> Verification des outils"
 for tool in "${required[@]}"; do
@@ -138,7 +138,7 @@ for tool in "${required[@]}"; do
   fi
 done
 if ((missing)); then
-  echo "Installez Blood avec ./scripts/install_blood.sh, clang 16+ et python3." >&2
+  echo "Installez Blood avec ./scripts/install_blood.sh, clang 16+, python3, bubblewrap et util-linux (prlimit)." >&2
   exit 1
 fi
 
@@ -153,6 +153,7 @@ if ((check_only)); then
   echo "plan :"
   echo "  1. tests : blood test, harness/test_harness.py, unittest discover tests, test_oracle_scripts.sh, test_reproduce_script.sh"
   echo "  2. compilation : blood build -o build/gibiane-blood"
+  echo "  2b. tests du balayage et de sa comparaison, sur faux catalogues : GIBIANE_BLOOD=build/gibiane-blood python3 harness/test_catalog_sweep.py, puis harness/test_compare_sweeps.py"
   echo "  3. cas natifs : ./scripts/run_cases.py build/gibiane-blood"
   echo "  4. harnais : $harness_plan"
   echo "  5. papier : python3 paper/build_paper.py --out $paper_out"
@@ -193,6 +194,17 @@ mkdir -p build
 if run_step "Compilation de gibiane-blood (blood build -o build/gibiane-blood)" \
   blood build -o build/gibiane-blood; then
   build_ok=1
+fi
+
+# GIBIANE_BLOOD rend obligatoires les tests qui demandent le binaire ou le bac a
+# sable. Les catalogues sont factices : aucun jeu officiel n'est lance ici.
+if ((build_ok)); then
+  for suite in test_catalog_sweep test_compare_sweeps; do
+    run_step "Tests du balayage (python3 harness/$suite.py)" \
+      env GIBIANE_BLOOD="$root/build/gibiane-blood" python3 "harness/$suite.py" || tests_ok=0
+  done
+else
+  tests_ok=0
 fi
 
 cases_status="non execute"

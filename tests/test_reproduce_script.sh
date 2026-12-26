@@ -71,7 +71,7 @@ grep -q 'lien symbolique' "$out/symlink.err" || fail "symlinked evidence lacks e
 # --check-only: exit 0 when all required tools are present, 1 with a clear
 # MANQUANT message otherwise. It must print the plan and the oracle caveat.
 missing=0
-for tool in bash python3 clang blood sha256sum tar flock realpath; do
+for tool in bash python3 clang blood sha256sum tar flock realpath bwrap prlimit; do
   command -v "$tool" >/dev/null || missing=1
 done
 before=$(git -C "$repo" status --porcelain --untracked-files=all)
@@ -86,6 +86,9 @@ else
   grep -q 'BLOQUE' "$out/check" || fail "--check-only lacks BLOQUE caveat"
   grep -q 'repeats 5' "$out/check" || fail "--check-only lacks default repeats"
   grep -q 'blood build -o build/gibiane-blood' "$out/check" || fail "plan lacks build"
+  for suite in test_catalog_sweep test_compare_sweeps; do
+    grep -q "harness/$suite.py" "$out/check" || fail "plan lacks $suite"
+  done
   grep -q 'harness/run_suite.py' "$out/check" || fail "plan lacks harness"
   grep -q 'paper/build_paper.py --out paper/paper.html' "$out/check" || fail "plan lacks paper"
 
@@ -114,7 +117,7 @@ cat >"$fake/repo/scripts/run_cases.py" <<'SH'
 exit 0
 SH
 chmod +x "$fake/repo/scripts/run_cases.py"
-for tool in blood clang bash; do
+for tool in blood clang bash bwrap prlimit; do
   cat >"$fake/bin/$tool" <<'SH'
 #!/bin/sh
 exit 0
@@ -161,6 +164,20 @@ exit 77
 SH
 chmod +x "$custom/scripts/run_cases.py" "$custom/scripts/run_cast3m_isolated.sh"
 printf 'raise SystemExit(0)\n' >"$custom/harness/test_harness.py"
+for suite in test_catalog_sweep test_compare_sweeps; do
+  cat >"$custom/harness/$suite.py" <<'PY'
+import os
+import pathlib
+import sys
+
+engine = pathlib.Path(os.environ["GIBIANE_BLOOD"])
+root = pathlib.Path(__file__).resolve().parent.parent
+if engine != root / "build" / "gibiane-blood" or not engine.is_file():
+    sys.exit("not the binary just built")
+(root / (pathlib.Path(__file__).stem + ".ran")).touch()
+sys.exit((root / (pathlib.Path(__file__).stem + ".fails")).exists())
+PY
+done
 cat >"$custom/tests/test_oracle_scripts.sh" <<'SH'
 #!/bin/sh
 exit 0
@@ -199,6 +216,9 @@ PATH="$custom/bin:$PATH" /bin/bash "$custom/scripts/reproduce_all.sh" \
   --out "$custom/paper/custom.html" >"$out/custom.log" 2>&1 || rc=$?
 ((rc == 0)) || fail "custom inside evidence-dir gave $rc: $(cat "$out/custom.log")"
 grep -q 'STATUT : reproduction terminee' "$out/custom.log" || fail "custom run did not finish"
+for suite in test_catalog_sweep test_compare_sweeps; do
+  [[ -e $custom/$suite.ran ]] || fail "reproduction did not run $suite"
+done
 paper_html=$custom/paper/custom.html
 [[ -s $paper_html ]] || fail "custom run wrote no paper"
 grep -q 'href="../evidence/custom-repro/' "$paper_html" ||
@@ -207,5 +227,17 @@ grep -q '<tr><td>case1</td><td><span class="tag ok">PASS</span></td>' "$paper_ht
   fail "paper lacks measured blood PASS"
 grep -q '<tr><td>case1</td><td>X</td><td>-</td><td>2</td><td>2</td>' "$paper_html" ||
   fail "paper lacks measured value"
+
+# A failure of either sweep suite fails the reproduction.
+for suite in test_catalog_sweep test_compare_sweeps; do
+  touch "$custom/$suite.fails"
+  rc=0
+  PATH="$custom/bin:$PATH" /bin/bash "$custom/scripts/reproduce_all.sh" \
+    --repeats 1 --evidence-dir "$custom/evidence/$suite" \
+    --out "$custom/paper/$suite.html" >"$out/$suite.log" 2>&1 || rc=$?
+  ((rc == 1)) || fail "a failing $suite gave $rc, wanted 1"
+  grep -q 'tests unitaires : ECHEC' "$out/$suite.log" || fail "failing $suite not reported"
+  rm "$custom/$suite.fails"
+done
 
 echo "PASS"
